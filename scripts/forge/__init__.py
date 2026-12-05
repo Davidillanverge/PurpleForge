@@ -38,6 +38,7 @@ from .core import (
     GENERATED_DIR,
     HARDENING_DIR,
     IANA_TO_WINDOWS_TIMEZONE,
+    PRIMITIVES_DIR,
     PROFILES_DIR,
     REPO_ROOT,
     SCHEMA_V2_PATH,
@@ -79,15 +80,25 @@ from .lifecycle import (
     verify_aws_teardown,
     verify_azure_teardown,
 )
+from .primitives import (
+    PrimitiveDef,
+    compile_primitive_rollback,
+    compile_primitive_step,
+    get_primitive,
+    list_primitives,
+    load_primitives_catalog,
+)
 from .spec import (
     DeploymentProfile,
     LabSpecV2,
     ParsedSpec,
+    PrimitiveStep,
     SpecValidationError,
     parse_deployment_profile,
     parse_spec,
     reconcile_defense,
 )
+from .translator import TranslationResult, load_spec_unvalidated, translate_lab
 from .state import (
     ActualStateSnapshot,
     DriftReport,
@@ -148,36 +159,30 @@ def cmd_check(args: argparse.Namespace) -> int:
 
 
 def cmd_generate(args: argparse.Namespace) -> int:
+    """Pure deterministic translator: spec + primitives -> Terraform + Ansible (no static validation)."""
     spec_path = Path(args.spec).resolve()
     if not spec_path.is_file():
         print(f"error: spec file not found: {spec_path}", file=sys.stderr)
         return 2
     try:
-        parsed = parse_spec(spec_path)
         profile = _resolve_profile(args)
-    except (SpecError, SpecValidationError) as exc:
+        parsed = load_spec_unvalidated(spec_path)
+    except Exception as exc:
         print(f"FAIL: {exc}", file=sys.stderr)
         return 1
 
     out_dir = Path(args.out_dir) if args.out_dir else GENERATED_DIR / parsed.spec.metadata.id
-    out_dir.mkdir(parents=True, exist_ok=True)
-
-    secrets = derive_v2_secrets(parsed.spec)
-    resolver = ArtifactResolver(REPO_ROOT)
-    resolved_artifacts = resolver.resolve_all(parsed.spec, out_dir)
-
-    tf_dir = generate_infrastructure(parsed, profile, out_dir, secrets=secrets, spec_path=spec_path)
-    ansible_dir = generate_configuration(parsed, resolved_artifacts, out_dir, secrets=secrets, profile=profile)
+    res = translate_lab(spec_path, profile, out_dir, spec_path=spec_path)
 
     rel_out = out_dir.relative_to(REPO_ROOT) if out_dir.is_relative_to(REPO_ROOT) else out_dir
-    print(f"OK: generated {spec_path.name} -> {rel_out} (provider={profile.provider}, region={profile.region})")
-    print(f"  terraform: {tf_dir}")
-    print(f"  ansible:   {ansible_dir}")
+    print(f"OK: translated {spec_path.name} -> {rel_out} (provider={profile.provider}, region={profile.region})")
+    print(f"  terraform: {res.terraform_dir}")
+    print(f"  ansible:   {res.ansible_dir}")
     print(f"  manifest:  {out_dir / 'lab-manifest-v2.json'}")
-    print(f"  artifacts: {len(resolved_artifacts)} resolved")
+    print(f"  artifacts: {len(res.artifacts)} resolved")
 
     if getattr(args, "plan", False):
-        return run_terraform_plan(tf_dir)
+        return run_terraform_plan(res.terraform_dir)
     return 0
 
 
@@ -359,11 +364,16 @@ def main() -> int:
 __all__ = [
     # core
     "CONTROL_CIS_RULES_PATH", "DEFENSE_PROFILES_DIR", "EDR_DIR", "ENDPOINT_PROBES",
-    "GENERATED_DIR", "HARDENING_DIR", "IANA_TO_WINDOWS_TIMEZONE", "PROFILES_DIR",
+    "GENERATED_DIR", "HARDENING_DIR", "IANA_TO_WINDOWS_TIMEZONE", "PRIMITIVES_DIR", "PROFILES_DIR",
     "REPO_ROOT", "SCHEMA_V2_PATH", "SSH_PORT", "TEMPLATES_DIR", "THEMES_DIR",
     "WINDOWS_ADMIN_USERNAME", "WINRM_AUTOMATION_USERNAME", "WINRM_PORT",
     "SpecError", "deep_merge", "generate_password", "load_v2_schema", "load_yaml",
     "parse_auto_shutdown", "parse_auto_shutdown_cron", "stable_octet", "yaml_scalar",
+    # primitives & pure translator
+    "PrimitiveDef", "PrimitiveStep", "TranslationResult",
+    "compile_primitive_rollback", "compile_primitive_step",
+    "get_primitive", "list_primitives", "load_primitives_catalog",
+    "load_spec_unvalidated", "translate_lab",
     # spec
     "DeploymentProfile", "LabSpecV2", "ParsedSpec", "SpecValidationError",
     "parse_deployment_profile", "parse_spec", "reconcile_defense",

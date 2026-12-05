@@ -1,6 +1,8 @@
-"""PurpleForge CrewAI crews: DesignCrew (crew-design) and DeployCrew (crew-deploy)."""
+"""PurpleForge 4-Crew package: design_crew, architect_crew, validation_crew, deploy_crew."""
 
-from crew.crews.deploy_crew.deploy_crew import DeployCrew
-from crew.crews.design_crew.design_crew import DesignCrew
+from .architect_crew.architect_crew import ArchitectCrew
+from .deploy_crew.deploy_crew import DeployCrew
+from .design_crew.design_crew import DesignCrew
+from .validation_crew.validation_crew import ValidationCrew
 
-__all__ = ["DeployCrew", "DesignCrew"]
+__all__ = ["ArchitectCrew", "DeployCrew", "DesignCrew", "ValidationCrew"]

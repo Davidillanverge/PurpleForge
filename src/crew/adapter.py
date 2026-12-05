@@ -1,8 +1,4 @@
-"""CrewAI adapter — clean entrypoints for DesignFlow, DeployFlow, and independent report-writer.
-
-Ready to be wired into the FastAPI runner in the API integration phase, while
-usable standalone from CLI and tests right now.
-"""
+"""CrewAI adapter — clean entrypoints for PurpleForge's 4-Crew Flows and independent report_writer."""
 
 from __future__ import annotations
 
@@ -14,35 +10,47 @@ from typing import Any
 from core.approvals import ApprovalGate
 from core.events import EventEmitter
 from crew.agents.report_writer import run_report_writer
-from crew.flows import DeployFlow, DeployFlowState, DesignFlow, DesignFlowState
+from crew.flows import BuildFlowState, BuildLabFlow, OperateFlowState, OperateLabFlow
 from crew.schemas import ReportOutput, ReportType
 from forge.spec import DeploymentProfile
 
 BRAIN = "crewai"
 
 
-def run_design_flow(
+def run_build_flow(
     repo_root: Path,
     lab_id: str,
     request: str,
     *,
     profile: DeploymentProfile | None = None,
+    auto_deploy: bool = False,
+    environ: Mapping[str, str] | None = None,
     llm: Any = None,
+    approval_gate: ApprovalGate | None = None,
     emitter: EventEmitter | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
-) -> DesignFlowState:
-    flow = DesignFlow(
+) -> BuildFlowState:
+    flow = BuildLabFlow(
         repo_root,
+        lab_id,
+        request,
         profile=profile,
+        auto_deploy=auto_deploy,
+        environ=environ,
         llm=llm,
+        approval_gate=approval_gate,
         emitter=emitter,
         event_loop=event_loop,
     )
-    flow.kickoff(inputs={"lab_id": lab_id, "request": request})
+    flow.kickoff()
     return flow.state
 
 
-def run_deploy_flow(
+# Backwards-friendly alias used by src/api/registry.py
+run_design_flow = run_build_flow
+
+
+def run_operate_flow(
     repo_root: Path,
     spec_rel: str,
     *,
@@ -54,24 +62,25 @@ def run_deploy_flow(
     approval_gate: ApprovalGate | None = None,
     emitter: EventEmitter | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
-) -> DeployFlowState:
-    flow = DeployFlow(
+) -> OperateFlowState:
+    flow = OperateLabFlow(
         repo_root,
+        spec_rel,
+        change_request=change_request,
+        mode=mode,  # type: ignore[arg-type]
+        provider=provider,
         environ=environ,
         llm=llm,
         approval_gate=approval_gate,
         emitter=emitter,
         event_loop=event_loop,
     )
-    flow.kickoff(
-        inputs={
-            "spec_path": spec_rel,
-            "change_request": change_request,
-            "mode": mode,
-            "provider": provider,
-        }
-    )
+    flow.kickoff()
     return flow.state
+
+
+# Backwards-friendly alias used by src/api/registry.py
+run_deploy_flow = run_operate_flow
 
 
 def run_report(

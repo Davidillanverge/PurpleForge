@@ -270,20 +270,21 @@ def _build_dependency_graph(spec: LabSpecV2, errors: list[str]) -> dict[str, lis
                 errors.append(f"vulnerabilities[{v.id}]: unknown target machine {t!r}")
             else:
                 vdeps.append(f"machine:{t}")
-                # OS / driver compatibility check
+                # OS / driver compatibility check when legacy implementation is used
                 fam = machines_by_id[t].os.family
-                if v.implementation.driver in ("powershell", "registry") and fam != "windows":
-                    errors.append(
-                        f"vulnerabilities[{v.id}]: driver {v.implementation.driver!r} cannot target linux machine {t!r}"
-                    )
-                if v.implementation.driver == "bash" and fam != "linux":
-                    errors.append(
-                        f"vulnerabilities[{v.id}]: driver 'bash' cannot target windows machine {t!r}"
-                    )
-                if v.implementation.driver == "ad_declarative" and spec.active_directory is None:
-                    errors.append(
-                        f"vulnerabilities[{v.id}]: driver 'ad_declarative' requires active_directory block"
-                    )
+                if v.implementation is not None:
+                    if v.implementation.driver in ("powershell", "registry") and fam != "windows":
+                        errors.append(
+                            f"vulnerabilities[{v.id}]: driver {v.implementation.driver!r} cannot target linux machine {t!r}"
+                        )
+                    if v.implementation.driver == "bash" and fam != "linux":
+                        errors.append(
+                            f"vulnerabilities[{v.id}]: driver 'bash' cannot target windows machine {t!r}"
+                        )
+                    if v.implementation.driver == "ad_declarative" and spec.active_directory is None:
+                        errors.append(
+                            f"vulnerabilities[{v.id}]: driver 'ad_declarative' requires active_directory block"
+                        )
 
         # Validate typed depends_on references
         for dep in v.depends_on:
@@ -299,14 +300,17 @@ def _build_dependency_graph(spec: LabSpecV2, errors: list[str]) -> dict[str, lis
                 errors.append(f"vulnerabilities[{v.id}].depends_on: unknown {dep!r}")
             vdeps.append(dep)
 
-        # Implementation payload presence checks
-        drv = v.implementation.driver
-        if drv in ("powershell", "bash") and not v.implementation.script:
-            errors.append(f"vulnerabilities[{v.id}]: driver {drv!r} requires implementation.script")
-        elif drv == "ansible_tasks" and not v.implementation.tasks:
-            errors.append(f"vulnerabilities[{v.id}]: driver 'ansible_tasks' requires implementation.tasks")
-        elif drv == "file_template" and not v.implementation.files:
-            errors.append(f"vulnerabilities[{v.id}]: driver 'file_template' requires implementation.files")
+        # Implementation / primitive steps presence checks
+        if not v.steps and v.implementation is None:
+            errors.append(f"vulnerabilities[{v.id}]: must declare primitive 'steps' or 'implementation'")
+        elif v.implementation is not None:
+            drv = v.implementation.driver
+            if drv in ("powershell", "bash") and not v.implementation.script:
+                errors.append(f"vulnerabilities[{v.id}]: driver {drv!r} requires implementation.script")
+            elif drv == "ansible_tasks" and not v.implementation.tasks:
+                errors.append(f"vulnerabilities[{v.id}]: driver 'ansible_tasks' requires implementation.tasks")
+            elif drv == "file_template" and not v.implementation.files:
+                errors.append(f"vulnerabilities[{v.id}]: driver 'file_template' requires implementation.files")
 
         graph[f"vuln:{v.id}"] = vdeps
 

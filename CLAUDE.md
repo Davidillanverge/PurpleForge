@@ -12,12 +12,17 @@ AD ni hardening base.
 
 - `README.md` — guía de uso y despliegue.
 - `.claude/agents/README.md` — prompts de agentes usados por los CLI brains y MCP.
-- `src/crew/` — **motor agéntico principal basado en CrewAI Flows + Crews** (Python 3.12):
-  - `DesignFlow` + `crew-design` (`lab-designer` → `ctf-designer` → `spec-creator`) → produce `LabSpec v2` open-world (sin catálogo obligatorio de vulnerabilidades), valida con `SpecParser`, genera Terraform/Ansible/artefactos y produce reporte con `report-writer`.
-  - `DeployFlow` + `crew-deploy` (`lab-validator` 3 niveles, `lab-manager` Desired vs Actual + `ChangePlan`, `deploy-operator` detrás de `ApprovalGate` fail-closed + `READONLY_BASH`) + `report-writer` independiente basado únicamente en evidencia.
-  - `llm_bridge.py`: resuelve `crewai.LLM` desde `ProviderConfig` del tenant en BD/UI (Anthropic / Gemini / Ollama, con fallback a `.env`).
+- `src/crew/` — **motor agéntico principal basado en CrewAI Flows + 4 Crews** (Python 3.12):
+  - **`design_crew`**: `lab_designer` (infraestructura) → `ctf_designer` (contexto CTF, vulnerabilidades y cadenas coherentes).
+  - **`architect_crew`**: `design_validator` (compatibilidad vulnerabilidades vs controles defensivos) → `spec_creator` (especificación del laboratorio) → `vuln_creator` (diseña vulnerabilidades componiendo primitivas atómicas de `catalog/primitives/`).
+  - **`validation_crew`**: `lab_monitor` (primer despliegue detrás de `ApprovalGate` + diagnóstico de errores `spec_error` / `vulnerability_error` / `translator_error` con bucle acotado) → `lab_validator` (verifica configuración y explotabilidad real en 3 niveles).
+  - **`deploy_crew`**: `lab_manager` (viabilidad de cambios humanos, conflictos y `ChangePlan` con primitivas; nunca ejecuta) → `deploy_operator` (ejecuta el plan aprobado con herramientas deterministas detrás de `ApprovalGate` fail-closed + `READONLY_BASH`).
+  - **`report_writer`** independiente (solo evidencia real) + `llm_bridge.py` (resuelve `crewai.LLM` desde `ProviderConfig` del tenant en BD/UI o `.env`).
+- `catalog/primitives/` — **catálogo de 22 primitivas genéricas atómicas** (`software`, `ad`, `windows`, `linux`, `filesystem`, `network`, `system`). Cero vulnerabilidades predefinidas: cada vulnerabilidad se construye componiendo primitivas.
 - `src/core/` — contratos compartidos (`events.py`, `approvals.py`, `policies.py`, `security.py`, `outcomes.py`) consumidos por CrewAI, los CLI brains (`claude-subscription`, `copilot-subscription` sobre `src/agents/`), el servidor MCP (`src/mcp_server/`) y la API/BD (`src/api/`, `src/db/`).
-- `scripts/forge/` — **motor determinista v2 puro** (sin código v1 ni catálogo estático de vulnerabilidades):
+- `scripts/forge/` — **traductor determinista puro (sin validación estática)** que convierte especificación + recetas de primitivas directamente en Terraform y Ansible:
+  - `translator.py` — traductor puro (`load_spec_unvalidated`, `translate_lab`) sin validación estática de reglas de negocio ni conflictos.
+  - `primitives/` — registro (`list_primitives`, `get_primitive`) y compilador determinista de primitivas (`compile_primitive_step`, `compile_primitive_rollback`) a tareas Ansible idempotentes.
   - `core.py` — rutas, constantes compartidas, `ENDPOINT_PROBES` (Windows + Linux), helpers de auto-shutdown y passwords.
   - `spec/` — `LabSpecV2`, `DeploymentProfile`, `SpecParser`, `reconcile_defense`.
   - `artifacts/` — `ArtifactResolver` con verificación SHA-256 y procedencia (infra/apps únicamente, estrictamente separado del dominio Red Team).

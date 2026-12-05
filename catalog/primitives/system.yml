@@ -1,0 +1,13 @@
+category: system
+description: Controlled escape-hatch primitive for edge cases not covered by typed primitives.
+primitives:
+  - id: exec_script
+    description: Execute an explicit PowerShell (Windows) or Bash (Linux) script ONLY when no typed primitive can express the operation. Requires explicit justification.
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      script: { type: string, required: true, description: "Idempotent PowerShell or Bash script" }
+      rollback_script: { type: string, required: false, description: "Optional rollback script" }
+      justification: { type: string, required: true, description: "Why no typed primitive in catalog/primitives/ suffices" }
+      become: { type: boolean, default: true, description: "Run elevated on Linux" }

@@ -1,0 +1,42 @@
+category: linux
+description: Generic Linux host administration operations (local users, sudoers, systemd, cron).
+primitives:
+  - id: create_local_user
+    description: Create or update a local OS user (Linux or Windows) with optional group membership and sudo rules.
+    os_families: [linux, windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      username: { type: string, required: true }
+      groups: { type: array, items: string, default: [] }
+      password_policy: { type: string, default: "generated_strong", enum: ["generated_strong", "crackable_wordlist", "explicit"] }
+      explicit_password: { type: string, required: false }
+      shell: { type: string, default: "/bin/bash" }
+      sudo_rules: { type: array, items: string, default: [], description: "Linux sudoers rules (e.g. 'ALL=(root) NOPASSWD: /usr/bin/env')" }
+
+  - id: configure_systemd_service
+    description: Install or update a Linux systemd service unit and manage its running state.
+    os_families: [linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      name: { type: string, required: true }
+      exec_start: { type: string, required: true }
+      user: { type: string, default: "root" }
+      working_dir: { type: string, default: "/opt" }
+      environment: { type: object, default: {} }
+      enabled: { type: boolean, default: true }
+      state: { type: string, default: "started", enum: ["started", "stopped", "restarted"] }
+
+  - id: configure_cron
+    description: Create or remove a scheduled cron job on Linux.
+    os_families: [linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      name: { type: string, required: true }
+      user: { type: string, default: "root" }
+      minute: { type: string, default: "*/5" }
+      hour: { type: string, default: "*" }
+      job: { type: string, required: true }
+      state: { type: string, default: "present", enum: ["present", "absent"] }

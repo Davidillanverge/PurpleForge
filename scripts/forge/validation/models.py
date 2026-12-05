@@ -43,7 +43,7 @@ class StageValidationResult(BaseModel):
 class ValidationReport(BaseModel):
     lab_id: str
     spec_hash: str
-    phase: Literal["initial", "final", "ad_hoc"] = "ad_hoc"
+    phase: Literal["initial", "final", "ad_hoc", "post_deploy", "post_change"] = "ad_hoc"
     overall_status: ValidationStatus
     infrastructure: list[ProbeEvidence] = Field(default_factory=list)
     configuration: list[ProbeEvidence] = Field(default_factory=list)

@@ -130,12 +130,19 @@ vulnerabilities:
       - artifact:portal-app
     mitigate:
       summary: Remove world-readable configuration backups from web roots and enforce least-privilege file permissions.
-    implementation:
-      driver: file_template
-      files:
-        - dest: /opt/portal/config.bak
+    steps:
+      - primitive: create_file
+        target: web-01
+        params:
+          path: /opt/portal/config.bak
           content: "portal_service_account=CITADEL\\svc-portal\n"
           mode: "0644"
+      - primitive: expose_service
+        target: web-01
+        params:
+          service_name: portal-web
+          port: 8080
+          protocol: tcp
     validation:
       config_checks:
         - id: cfg-portal-bak
@@ -163,11 +170,13 @@ vulnerabilities:
       - ad_user:svc-portal
     mitigate:
       summary: Migrate service accounts to gMSA or enforce 25+ character randomized passwords with AES-only Kerberos encryption.
-    implementation:
-      driver: ad_declarative
-      params:
-        domain: citadel.local
-        verify_spn_user: svc-portal
+    steps:
+      - primitive: configure_spn
+        target: dc-01
+        params:
+          domain: citadel.local
+          account: svc-portal
+          spns: ["HTTP/portal.citadel.local"]
     validation:
       config_checks:
         - id: cfg-spn-ldap

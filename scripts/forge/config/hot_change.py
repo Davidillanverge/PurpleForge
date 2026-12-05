@@ -1,8 +1,9 @@
 """Incremental Hot-Change Playbook Generator.
 
-Compiles approved ``hot_change`` steps (users, groups, permissions, policies,
-service/app configs, vulnerabilities) into a targeted Ansible playbook +
-paired rollback playbook, avoiding Terraform or full-lab redeployment.
+Compiles approved ``hot_change`` steps — either atomic primitives from
+``catalog/primitives/`` or explicit ``ImplementationSpec`` — into a targeted
+Ansible playbook + paired rollback playbook, avoiding Terraform or full-lab
+redeployment.
 """
 
 from __future__ import annotations
@@ -13,6 +14,7 @@ from typing import Any
 import yaml
 from pydantic import BaseModel, Field
 
+from forge.primitives import compile_primitive_rollback, compile_primitive_step
 from forge.spec.models import ImplementationSpec, ParsedSpec
 
 from .drivers import compile_implementation, compile_rollback, wrap_block_rescue
@@ -22,7 +24,9 @@ class HotChangeStep(BaseModel):
     id: str
     target_machine: str
     description: str
-    implementation: ImplementationSpec
+    primitive: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    implementation: ImplementationSpec | None = None
 
 
 def generate_hot_change_playbook(
@@ -32,6 +36,7 @@ def generate_hot_change_playbook(
     out_dir: Path,
     *,
     env_vars: dict[str, str] | None = None,
+    secrets: dict[str, Any] | None = None,
 ) -> tuple[Path, Path]:
     """Emit ``hot-change-<plan_id>.yml`` and ``hot-change-<plan_id>-rollback.yml``."""
     machines_by_id = {m.id: m for m in parsed.spec.machines}
@@ -45,12 +50,33 @@ def generate_hot_change_playbook(
         m = machines_by_id.get(step.target_machine)
         if m is None:
             raise ValueError(f"hot-change step {step.id!r} targets unknown machine {step.target_machine!r}")
-        tasks = compile_implementation(
-            step.implementation,
-            label=f"hot:{plan_id}:{step.id}",
-            os_family=m.os.family,
-            env_vars=env_vars,
-        )
+        if step.primitive:
+            tasks = compile_primitive_step(
+                step.primitive,
+                step.params,
+                label=f"hot:{plan_id}:{step.id}:{step.primitive}",
+                os_family=m.os.family,
+                secrets=secrets,
+                env_vars=env_vars,
+                supernet=parsed.spec.network.supernet,
+            )
+            rb_tasks = compile_primitive_rollback(
+                step.primitive,
+                step.params,
+                label=f"hot:{plan_id}:{step.id}:{step.primitive}",
+                os_family=m.os.family,
+            )
+        elif step.implementation is not None:
+            tasks = compile_implementation(
+                step.implementation,
+                label=f"hot:{plan_id}:{step.id}",
+                os_family=m.os.family,
+                env_vars=env_vars,
+            )
+            rb_tasks = compile_rollback(step.implementation, label=f"hot:{plan_id}:{step.id}", os_family=m.os.family)
+        else:
+            raise ValueError(f"hot-change step {step.id!r} requires either 'primitive' or 'implementation'")
+
         apply_plays.append(
             {
                 "name": f"PurpleForge | hot-change {plan_id} | {step.id} -> {m.id}",
@@ -59,7 +85,6 @@ def generate_hot_change_playbook(
                 "tasks": wrap_block_rescue(tasks, label=f"hot:{step.id}"),
             }
         )
-        rb_tasks = compile_rollback(step.implementation, label=f"hot:{plan_id}:{step.id}", os_family=m.os.family)
         if rb_tasks:
             rollback_plays.append(
                 {

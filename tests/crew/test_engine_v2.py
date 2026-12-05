@@ -427,3 +427,80 @@ def test_state_discovery_merges_windows_and_linux_terraform_outputs(tmp_path):
     assert snap.machines["dc01"].ip == "10.42.20.10"
     assert snap.machines["web01"].ip == "10.42.10.10"
 
+
+def test_primitives_catalog_compiles_all_generic_actions_and_hot_change(tmp_path):
+    from forge.primitives import compile_primitive_rollback, compile_primitive_step, list_primitives
+
+    prims = list_primitives()
+    assert len(prims) >= 20
+
+    # Sample compilation across every category (Windows + Linux)
+    cases = [
+        ("install_software", {"name": "nginx"}, "linux", "ansible.builtin.package"),
+        ("configure_software", {"config_path": "/etc/app.ini", "format": "ini", "section": "s", "option": "k", "value": "v"}, "linux", "community.general.ini_file"),
+        ("create_user", {"domain": "corp.local", "username": "svc-app", "dont_require_preauth": True}, "windows", "ansible.windows.win_shell"),
+        ("create_group", {"domain": "corp.local", "name": "Ops"}, "windows", "ansible.windows.win_shell"),
+        ("add_group_member", {"domain": "corp.local", "group": "Ops", "members": ["svc-app"]}, "windows", "ansible.windows.win_shell"),
+        ("set_ad_permission", {"domain": "corp.local", "principal": "svc-app", "target_dn": "DC=corp,DC=local", "rights": ["GenericAll"]}, "windows", "ansible.windows.win_shell"),
+        ("configure_spn", {"domain": "corp.local", "account": "svc-app", "spns": ["HTTP/app.corp.local"]}, "windows", "ansible.windows.win_shell"),
+        ("configure_trust", {"source_domain": "a.local", "target_domain": "b.local"}, "windows", "ansible.windows.win_shell"),
+        ("modify_registry", {"path": "HKLM:\\SOFTWARE\\Test", "name": "Flag", "data": 1, "type": "dword"}, "windows", "ansible.windows.win_regedit"),
+        ("configure_service", {"name": "CorpSvc", "bin_path": "C:\\Corp App\\svc.exe", "state": "started"}, "windows", "ansible.windows.win_service"),
+        ("configure_firewall", {"rule_name": "Allow8080", "local_port": "8080"}, "windows", "community.windows.win_firewall_rule"),
+        ("create_scheduled_task", {"name": "Maint", "executable": "powershell.exe"}, "windows", "community.windows.win_scheduled_task"),
+        ("set_file_permissions", {"path": "C:\\Corp App", "principal": "Authenticated Users", "rights": "Modify"}, "windows", "ansible.windows.win_acl"),
+        ("create_file", {"path": "/opt/portal/test.txt", "content": "hi"}, "linux", "ansible.builtin.copy"),
+        ("expose_service", {"service_name": "portal", "port": 8080}, "windows", "community.windows.win_firewall_rule"),
+        ("configure_dns", {"zone": "corp.local", "record_name": "portal", "value": "10.42.10.10"}, "windows", "ansible.windows.win_shell"),
+    ]
+    for pid, params, os_fam, expected_mod in cases:
+        tasks = compile_primitive_step(pid, params, label=f"t:{pid}", os_family=os_fam)
+        assert tasks and any(expected_mod in t for t in tasks), (pid, tasks)
+
+    # Rollback compilation for create_file
+    rb = compile_primitive_rollback("create_file", {"path": "/opt/portal/test.txt"}, label="rb", os_family="linux")
+    assert rb and rb[0]["ansible.builtin.file"]["state"] == "absent"
+
+    # Primitive-based hot-change playbook generation
+    parsed = parse_spec(sample_hybrid_spec())
+    apply_pb, rb_pb = generate_hot_change_playbook(
+        "prim-hc-1",
+        [
+            HotChangeStep(
+                id="create-cfg",
+                target_machine="web01",
+                description="Write config via create_file primitive",
+                primitive="create_file",
+                params={"path": "/opt/portal/hot.conf", "content": "ENABLED=true\n"},
+            )
+        ],
+        parsed,
+        tmp_path,
+    )
+    assert "ENABLED=true" in apply_pb.read_text()
+    assert "absent" in rb_pb.read_text()
+
+
+def test_pure_translator_translates_without_static_validation(tmp_path):
+    """Pure translator emits Terraform + Ansible directly without blocking on static semantic/conflict rules."""
+    from forge.translator import translate_lab
+
+    doc = sample_hybrid_spec()
+    # Deliberately set on_conflict=fail with a conflicting control AND a custom non-ATT&CK label:
+    # parse_spec (static checker) would reject this, but translate_lab MUST translate without static validation!
+    doc["defense"]["on_conflict"] = "fail"
+    doc["defense"]["hardening"]["controls"] = {"smb_signing": "enforce"}
+    doc["vulnerabilities"][0]["neutralized_by"] = ["hardening.controls.smb_signing"]
+    doc["vulnerabilities"][0]["mitre_attack"] = ["CUSTOM-TECH"]
+    doc["vulnerabilities"][0].pop("implementation", None)
+    doc["vulnerabilities"][0]["steps"] = [
+        {"primitive": "create_file", "target": "web01", "params": {"path": "/opt/portal/x.txt", "content": "v\n"}}
+    ]
+
+    out_dir = tmp_path / "translated"
+    res = translate_lab(doc, DeploymentProfile(provider="aws", region="eu-west-1"), out_dir)
+    assert (res.terraform_dir / "terraform.tfvars.json").is_file()
+    assert (res.ansible_dir / "playbooks" / "05-vulnerabilities.yml").is_file()
+    assert "create_file" in (res.ansible_dir / "playbooks" / "05-vulnerabilities.yml").read_text()
+
+

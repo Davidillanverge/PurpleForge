@@ -24,6 +24,7 @@ from forge.artifacts import ArtifactResolutionError, ArtifactResolver
 from forge.config import HotChangeStep, generate_hot_change_playbook
 from forge.spec import SpecValidationError, parse_spec
 from forge.state import discover_actual_state, load_actual_state, reconcile_states
+from forge.translator import load_spec_unvalidated
 from forge.validation import ProbeRunner, ValidationExecutor
 
 
@@ -99,9 +100,9 @@ class PFStateDiffTool(BaseTool):
 
     def _run(self, spec_path: str) -> str:
         try:
-            parsed = parse_spec((self._repo_root / spec_path).resolve())
-        except SpecValidationError as exc:
-            return f"INVALID SPEC:\n{exc}"
+            parsed = load_spec_unvalidated((self._repo_root / spec_path).resolve())
+        except Exception as exc:  # noqa: BLE001
+            return f"UNREADABLE SPEC:\n{exc}"
         lab_dir = self._repo_root / "generated" / parsed.spec.metadata.id
         actual = load_actual_state(lab_dir) or discover_actual_state(lab_dir, parsed)
         drift = reconcile_states(parsed, actual)
@@ -134,9 +135,9 @@ class PFValidationProbeTool(BaseTool):
 
     def _run(self, spec_path: str, phase: str = "ad_hoc") -> str:
         try:
-            parsed = parse_spec((self._repo_root / spec_path).resolve())
-        except SpecValidationError as exc:
-            return f"INVALID SPEC:\n{exc}"
+            parsed = load_spec_unvalidated((self._repo_root / spec_path).resolve())
+        except Exception as exc:  # noqa: BLE001
+            return f"UNREADABLE SPEC:\n{exc}"
         lab_dir = self._repo_root / "generated" / parsed.spec.metadata.id
         executor = ValidationExecutor(lab_dir, parsed, probe_runner=self._probe_runner)
         report = executor.run(phase=phase)
@@ -207,7 +208,7 @@ class PFHotChangeTool(BaseTool):
             return msg
 
         try:
-            parsed = parse_spec((self._repo_root / spec_path).resolve())
+            parsed = load_spec_unvalidated((self._repo_root / spec_path).resolve())
             typed_steps = [HotChangeStep.model_validate(s) for s in steps]
             lab_dir = self._repo_root / "generated" / parsed.spec.metadata.id
             apply_pb, rollback_pb = generate_hot_change_playbook(plan_id, typed_steps, parsed, lab_dir)

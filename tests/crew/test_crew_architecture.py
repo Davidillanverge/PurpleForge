@@ -1,9 +1,17 @@
-"""Tests for the redesigned CrewAI architecture:
-- Security lanes (fail-closed ApprovalGate, READONLY_BASH, SSRF redirect guard, PathGuard)
+"""Tests for the 4-Crew + Primitives Catalog + Pure Translator CrewAI architecture:
+- Security lanes for all 9 crew agents + report_writer (fail-closed ApprovalGate, READONLY_BASH, SSRF redirect guard)
 - Per-tenant DB/UI LLM provider bridge (ProviderConfig -> crewai.LLM)
-- DesignFlow E2E (valid + invalid spec)
-- DeployFlow E2E (initial deploy approved, approval denied fail-closed, incremental hot-change, validate_only)
-- Independent report-writer grounding (no invented data)
+- Exact 4-Crew wiring: design_crew (2), architect_crew (3), validation_crew (2), deploy_crew (2)
+- Primitives catalog & tools (PFListPrimitivesTool, PFGetPrimitiveSchemaTool)
+- BuildLabFlow E2E:
+  * design_crew -> design_validator conflict retry -> spec_creator -> vuln_creator -> pure translator
+  * lab_monitor bounded remediation loops: spec_error -> spec_creator, vulnerability_error -> vuln_creator
+  * lab_monitor translator_error -> immediate stop + deployment_diagnosis report
+- OperateLabFlow E2E:
+  * initial deploy via validation_crew (lab_monitor -> lab_validator)
+  * modify via deploy_crew (lab_manager feasibility + primitive hot_change -> deploy_operator -> lab_validator)
+  * infeasible request refused before deploy_operator ever runs
+- Independent report_writer grounding (no invented data)
 """
 
 from __future__ import annotations
@@ -12,75 +20,132 @@ import json
 from pathlib import Path
 
 import httpx
-import pytest
 import yaml
 
 from core.approvals import ApprovalDecision, ApprovalGate
 from core.events import EventEmitter, EventType
 from crew.agents.report_writer import render_deterministic_report
-from crew.crews import DeployCrew, DesignCrew
-from crew.flows import DeployFlow, DesignFlow
-from crew.llm_bridge import TenantLLMConfigError, primary_tenant_crew_llm, resolve_tenant_crew_llms
+from crew.crews import ArchitectCrew, DeployCrew, DesignCrew, ValidationCrew
+from crew.flows import BuildLabFlow, OperateLabFlow
+from crew.llm_bridge import primary_tenant_crew_llm, resolve_tenant_crew_llms
 from crew.schemas import (
+    CTFDesign,
     ChangePlan,
     ChangeStep,
+    DesignConflict,
+    DesignValidationReport,
     ExecutionEvidence,
     ExecutionStepResult,
+    InfraDesign,
+    MonitorDiagnosis,
     SpecCreationResult,
+    VulnCreationResult,
 )
 from crew.tools import PFBashTool, PFForgeTool, PFWebFetchTool
+from crew.tools.primitive_tools import PFGetPrimitiveSchemaTool, PFListPrimitivesTool
 from crew.toolsets import (
     DEPLOY_BASH_DENY,
     READONLY_BASH,
     ctf_designer_tools,
+    design_validator_tools,
     lab_designer_tools,
     lab_manager_tools,
+    lab_monitor_tools,
     report_writer_tools,
+    spec_creator_tools,
+    vuln_creator_tools,
 )
 from db.crypto import SecretCipher
 from db.models import ProviderConfig
 from db.states import ProviderKind
-from forge.spec import DeploymentProfile, ImplementationSpec, parse_spec
-from forge.validation import ProbeEvidence, ValidationReport
+from forge.spec import DeploymentProfile, LabSpecV2, MachineSpec, NetworkSegment, NetworkSpec, OSSpec
+from forge.validation import ProbeEvidence, ValidationExecutor, ValidationReport
 
 from .test_engine_v2 import sample_hybrid_spec
 
 
-# --------------------------------------------------------------------------- Security Lanes
+# --------------------------------------------------------------------------- Security Lanes & Primitives Tools
 
 
 def test_agent_tool_lane_separation(tmp_path):
     assert {t.name for t in lab_designer_tools(tmp_path)} == {"read_file", "grep", "glob"}
     assert "bash" not in {t.name for t in ctf_designer_tools(tmp_path)}
     assert "write_file" not in {t.name for t in ctf_designer_tools(tmp_path)}
-    # lab-manager NEVER executes infra changes
+
+    # architect_crew lanes
+    dv_names = {t.name for t in design_validator_tools(tmp_path)}
+    assert {"list_primitives", "get_primitive_schema", "read_file"} <= dv_names
+    assert not ({"write_file", "bash", "forge"} & dv_names)
+
+    sc_names = {t.name for t in spec_creator_tools(tmp_path, "demo")}
+    assert {"read_file", "write_file", "edit_file"} == sc_names
+    assert "spec_validate" not in sc_names  # no static blocking validation in translator path
+
+    vc_names = {t.name for t in vuln_creator_tools(tmp_path, "demo")}
+    assert {"list_primitives", "get_primitive_schema", "write_file", "edit_file"} <= vc_names
+    assert not ({"bash", "forge"} & vc_names)
+
+    # validation_crew: lab_monitor has forge + READONLY_BASH behind ApprovalGate
+    mon_names = {t.name for t in lab_monitor_tools(tmp_path, "specs/demo.spec.yml")}
+    assert {"forge", "bash", "read_file"} <= mon_names
+    assert "write_file" not in mon_names
+
+    # deploy_crew: lab_manager NEVER executes infra changes
     mgr_names = {t.name for t in lab_manager_tools(tmp_path)}
-    assert {"state_diff", "spec_validate", "read_file"} <= mgr_names
+    assert {"state_diff", "list_primitives", "get_primitive_schema", "read_file"} <= mgr_names
     assert not ({"bash", "forge", "write_file", "compile_hot_change"} & mgr_names)
-    # report-writer NEVER runs shell or forge
+
+    # report_writer NEVER runs shell or forge
     rw_names = {t.name for t in report_writer_tools(tmp_path, lab_id="demo")}
     assert not ({"bash", "forge"} & rw_names)
+
+
+def test_primitives_tools_expose_generic_actions_without_vulns():
+    repo_root = Path(__file__).resolve().parents[2]
+    listed = json.loads(PFListPrimitivesTool(repo_root)._run())
+    ids = {p["id"] for p in listed}
+    expected = {
+        "install_software",
+        "configure_software",
+        "create_user",
+        "create_group",
+        "set_ad_permission",
+        "add_group_member",
+        "configure_spn",
+        "configure_trust",
+        "modify_registry",
+        "configure_service",
+        "configure_firewall",
+        "create_scheduled_task",
+        "set_file_permissions",
+        "create_file",
+        "expose_service",
+        "configure_dns",
+        "exec_script",
+    }
+    assert expected <= ids
+    # Zero legacy vulnerability IDs in primitives catalog
+    assert not ({"kerberoasting", "asreproast", "dcsync-acl", "adcs-esc1"} & ids)
+
+    schema = json.loads(PFGetPrimitiveSchemaTool(repo_root)._run("configure_spn"))
+    assert schema["category"] == "ad"
+    assert "spns" in schema["params"]
 
 
 def test_forge_tool_fail_closed_and_approval_events(tmp_path):
     events = []
     emitter = EventEmitter("run-1", "deploy-operator", lambda e: events.append(e))
 
-    # 1. No approval gate -> infra subcommand MUST fail closed
     tool_no_gate = PFForgeTool(
         tmp_path,
         allowed_subcommands=["deploy"],
-        spec_lock="specs/lab.yml",
+        spec_lock="specs/lab.spec.yml",
         emitter=emitter,
     )
-    out = tool_no_gate._run("deploy", ["specs/lab.yml"])
-    assert "fail closed" in out.lower()
+    assert "fail closed" in tool_no_gate._run("deploy", ["specs/lab.spec.yml"]).lower()
+    assert "only act on `specs/lab.spec.yml`" in tool_no_gate._run("deploy", ["specs/other.spec.yml"])
+    assert "--out-dir" in tool_no_gate._run("deploy", ["specs/lab.spec.yml", "--out-dir", "/tmp/x"])
 
-    # 2. Spec lock refuses other specs & --out-dir
-    assert "only act on `specs/lab.yml`" in tool_no_gate._run("deploy", ["specs/other.yml"])
-    assert "--out-dir" in tool_no_gate._run("deploy", ["specs/lab.yml", "--out-dir", "/tmp/x"])
-
-    # 3. Explicit denial records APPROVAL_REQUESTED + APPROVAL_RESOLVED(approved=False)
     gate_deny = ApprovalGate(
         run_id="run-1",
         agent="deploy-operator",
@@ -90,12 +155,11 @@ def test_forge_tool_fail_closed_and_approval_events(tmp_path):
     tool_deny = PFForgeTool(
         tmp_path,
         allowed_subcommands=["deploy"],
-        spec_lock="specs/lab.yml",
+        spec_lock="specs/lab.spec.yml",
         approval_gate=gate_deny,
         emitter=emitter,
     )
-    out_deny = tool_deny._run("deploy", ["specs/lab.yml"])
-    assert "denied" in out_deny.lower()
+    assert "denied" in tool_deny._run("deploy", ["specs/lab.spec.yml"]).lower()
     ev_types = [e.type for e in events]
     assert EventType.APPROVAL_REQUESTED in ev_types
     assert EventType.APPROVAL_RESOLVED in ev_types
@@ -114,15 +178,10 @@ def test_bash_tool_readonly_and_chaining_approval_gate(tmp_path):
         approve_unless_readonly=READONLY_BASH,
         approval_gate=gate,
     )
-    # Denied outright (secret exfiltration) -> never pages human
     assert "refused:" in bash._run("printenv")
     assert not called_approval
-
-    # Simple readonly command runs without approval
     assert "exit code: 0" in bash._run("pwd")
     assert not called_approval
-
-    # Chained command or mutating command requires approval -> denied by gate
     assert "denied" in bash._run("ls; id").lower()
     assert len(called_approval) == 1
 
@@ -177,204 +236,310 @@ def test_tenant_llm_bridge_resolves_priority_and_decrypts_key():
     assert resolved[0].llm.provider == "anthropic"
     assert resolved[0].llm.model == "claude-sonnet-4-5"
     assert resolved[0].llm.api_key == "sk-ant-tenant-key"
-    assert "qwen3:8b" in resolved[1].llm.model
 
     primary = primary_tenant_crew_llm([c_ollama, c_anth], cipher=cipher)
     assert primary.provider == "corp-claude"
 
 
-# --------------------------------------------------------------------------- Crew Instantiation
+# --------------------------------------------------------------------------- Exact 4-Crew Instantiation
 
 
 def test_crews_wire_exact_target_agents(tmp_path):
+    # 1. design_crew: lab_designer + ctf_designer (2 agents)
     dc = DesignCrew(tmp_path, "demo-lab").crew()
-    assert len(dc.agents) == 3
-    assert len(dc.tasks) == 3
+    assert len(dc.agents) == 2
+    assert len(dc.tasks) == 2
 
+    # 2. architect_crew: design_validator + spec_creator + vuln_creator (3 agents)
+    ac = ArchitectCrew(tmp_path, "demo-lab")
+    assert len(ac.crew().agents) == 3
+    assert len(ac.validator_crew().agents) == 1
+    assert len(ac.spec_crew().agents) == 1
+    assert len(ac.vuln_crew().agents) == 1
+
+    # 3. validation_crew: lab_monitor + lab_validator (2 agents)
+    vc = ValidationCrew(tmp_path, "specs/demo-lab.spec.yml", "demo-lab")
+    assert len(vc.crew().agents) == 2
+    assert len(vc.monitor_crew().agents) == 1
+    assert len(vc.validator_crew().agents) == 1
+
+    # 4. deploy_crew: lab_manager + deploy_operator (2 agents)
     dpc = DeployCrew(tmp_path, "specs/demo-lab.spec.yml", "demo-lab")
-    assert len(dpc.crew().agents) == 3
-    assert len(dpc.validation_crew().agents) == 1
+    assert len(dpc.crew().agents) == 2
     assert len(dpc.manager_crew().agents) == 1
     assert len(dpc.operator_crew().agents) == 1
 
 
-# --------------------------------------------------------------------------- DesignFlow E2E
+# --------------------------------------------------------------------------- BuildLabFlow E2E
 
 
-def test_design_flow_end_to_end_generates_tf_ansible_and_report(tmp_path):
-    events = []
-    emitter = EventEmitter("run-design-1", "design-flow", lambda e: events.append(e))
-
-    def fake_design_crew(repo_root: Path, lab_id: str, _req: str, _llm) -> SpecCreationResult:
-        spec_rel = f"specs/{lab_id}.spec.yml"
-        spec_file = repo_root / spec_rel
-        spec_file.parent.mkdir(parents=True, exist_ok=True)
-        doc = sample_hybrid_spec()
-        doc["metadata"]["id"] = lab_id
-        spec_file.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
-        return SpecCreationResult(lab_id=lab_id, spec_path=spec_rel, valid=True, summary="designed ok")
-
-    profile = DeploymentProfile(provider="aws", region="eu-west-1")
-    flow = DesignFlow(tmp_path, profile=profile, emitter=emitter, design_runner=fake_design_crew)
-    flow.kickoff(inputs={"lab_id": "citadel-hybrid", "request": "Hybrid Linux+AD CTF"})
-
-    assert flow.state.status == "completed"
-    assert flow.state.spec_hash
-    assert (tmp_path / flow.state.terraform_dir / "linux.tf").is_file()
-    assert (tmp_path / flow.state.ansible_dir / "playbooks" / "site.yml").is_file()
-    assert (tmp_path / flow.state.report_path).is_file()
-    assert [e.type for e in events] == [EventType.RUN_STARTED, EventType.RUN_COMPLETED]
+def _mini_infra(lab_id: str) -> InfraDesign:
+    return InfraDesign(
+        lab_id=lab_id,
+        lab_name=f"Lab {lab_id}",
+        summary="Hybrid lab",
+        network=NetworkSpec(
+            supernet="10.42.0.0/16",
+            segments=[NetworkSegment(id="dmz", cidr="10.42.10.0/24")],
+        ),
+        machines=[
+            MachineSpec(id="web01", os=OSSpec(family="linux", distro="ubuntu-24.04"), role="app-server", segment="dmz")
+        ],
+    )
 
 
-def test_design_flow_fails_cleanly_on_invalid_spec(tmp_path):
-    def bad_design_crew(repo_root: Path, lab_id: str, _req: str, _llm) -> SpecCreationResult:
-        p = repo_root / f"specs/{lab_id}.spec.yml"
-        p.parent.mkdir(parents=True, exist_ok=True)
-        p.write_text("schema_version: '2.0'\nmetadata: {}\n", encoding="utf-8")
-        return SpecCreationResult(lab_id=lab_id, spec_path=f"specs/{lab_id}.spec.yml", valid=False)
-
-    flow = DesignFlow(tmp_path, design_runner=bad_design_crew)
-    flow.kickoff(inputs={"lab_id": "broken-lab", "request": "bad"})
-    assert flow.state.status == "failed"
-    assert flow.state.validation_errors
-    assert not flow.state.ansible_dir
-    assert (tmp_path / flow.state.report_path).is_file()
+def _mini_ctf() -> CTFDesign:
+    return CTFDesign(scenario_name="Demo CTF", narrative="Find config leak")
 
 
-# --------------------------------------------------------------------------- DeployFlow E2E
-
-
-def _write_spec(tmp_path: Path) -> str:
-    rel = "specs/citadel-hybrid.spec.yml"
-    p = tmp_path / rel
+def _write_primitive_spec(root: Path, lab_id: str) -> str:
+    rel = f"specs/{lab_id}.spec.yml"
+    p = root / rel
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(yaml.safe_dump(sample_hybrid_spec(), sort_keys=False), encoding="utf-8")
+    doc = sample_hybrid_spec()
+    doc["metadata"]["id"] = lab_id
+    # Replace vuln implementation with atomic primitives!
+    doc["vulnerabilities"][0].pop("implementation", None)
+    doc["vulnerabilities"][0]["steps"] = [
+        {"primitive": "create_file", "target": "web01", "params": {"path": "/opt/portal/leak.txt", "content": "ok\n"}},
+        {"primitive": "expose_service", "target": "web01", "params": {"service_name": "portal", "port": 8080}},
+    ]
+    p.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     return rel
 
 
-def test_deploy_flow_approval_denied_never_executes_operator(tmp_path):
-    spec_rel = _write_spec(tmp_path)
-    operator_called = False
+def test_build_flow_design_conflict_loop_and_monitor_vuln_remediation(tmp_path):
+    """Proves full 4-Crew orchestration:
+    1. design_validator rejects attempt 1 -> loops back to design_crew -> attempt 2 compatible
+    2. spec_creator + vuln_creator materialize primitive-based spec -> pure translator renders TF + Ansible
+    3. lab_monitor hits vulnerability_error on deploy 1 -> triggers vuln_creator + re-translate -> deploy 2 succeeds
+    4. lab_validator confirms live exploitability -> report_writer emits grounded validation report.
+    """
+    design_calls = 0
+    vuln_calls = 0
+    monitor_calls = 0
 
-    def fake_manager(_root, parsed, _actual, _drift, _req, _llm) -> ChangePlan:
-        return ChangePlan(
-            plan_id="plan-deny-1",
-            lab_id=parsed.spec.metadata.id,
-            request_summary="Initial deploy",
-            change_kind="initial_deploy",
-            steps=[
-                ChangeStep(
-                    id="tf-apply",
-                    scope="infra_change",
-                    target="all",
-                    action="terraform_apply",
-                    description="Create infra",
-                    requires_approval=True,
-                )
-            ],
-            requires_human_approval=True,
+    def fake_design(lab_id, _req, _fb):
+        nonlocal design_calls
+        design_calls += 1
+        return _mini_infra(lab_id), _mini_ctf()
+
+    def fake_design_validator(_infra, _ctf):
+        if design_calls == 1:
+            return DesignValidationReport(
+                lab_id="citadel-hybrid",
+                compatible=False,
+                conflicts=[
+                    DesignConflict(
+                        vulnerability_id="custom-ssti-leak",
+                        control_or_component="firewall",
+                        detail="Port 8080 blocked by baseline",
+                        recommended_resolution="Expose 8080 inside supernet",
+                    )
+                ],
+                summary="blocking conflict on attempt 1",
+            )
+        return DesignValidationReport(lab_id="citadel-hybrid", compatible=True, summary="compatible")
+
+    def fake_spec_creator(_infra, _ctf, _fix):
+        rel = _write_primitive_spec(tmp_path, "citadel-hybrid")
+        return SpecCreationResult(lab_id="citadel-hybrid", spec_path=rel, summary="spec written")
+
+    def fake_vuln_creator(_ctf, _fix):
+        nonlocal vuln_calls
+        vuln_calls += 1
+        return VulnCreationResult(
+            lab_id="citadel-hybrid",
+            spec_path="specs/citadel-hybrid.spec.yml",
+            primitives_used=["create_file", "expose_service"],
+            summary=f"vulns built #{vuln_calls}",
         )
 
-    def fake_operator(*_args):
+    def fake_monitor(_spec_rel):
+        nonlocal monitor_calls
+        monitor_calls += 1
+        if monitor_calls == 1:
+            return MonitorDiagnosis(
+                lab_id="citadel-hybrid",
+                deployed_ok=False,
+                failure_category="vulnerability_error",
+                failed_phase="05-vulnerabilities.yml",
+                root_cause="Missing parent dir parameter",
+                target_component="custom-ssti-leak",
+            )
+        return MonitorDiagnosis(lab_id="citadel-hybrid", deployed_ok=True, failure_category="none")
+
+    def fake_validator(_spec_rel):
+        return ValidationReport(
+            lab_id="citadel-hybrid",
+            spec_hash="abc",
+            phase="post_deploy",
+            overall_status="passed",
+            summary="all checks passed",
+        )
+
+    flow = BuildLabFlow(
+        tmp_path,
+        "citadel-hybrid",
+        "Build hybrid CTF",
+        profile=DeploymentProfile(provider="aws", region="eu-west-1"),
+        auto_deploy=True,
+        design_runner=fake_design,
+        design_validator_runner=fake_design_validator,
+        spec_creator_runner=fake_spec_creator,
+        vuln_creator_runner=fake_vuln_creator,
+        monitor_runner=fake_monitor,
+        validator_runner=fake_validator,
+    )
+    flow.kickoff()
+
+    assert flow.state.status == "completed"
+    assert design_calls == 2  # conflict feedback loop worked
+    assert vuln_calls == 2    # lab_monitor vulnerability_error remediation loop worked
+    assert monitor_calls == 2
+    assert (tmp_path / flow.state.terraform_dir / "linux.tf").is_file()
+    vulns_pb = (tmp_path / flow.state.ansible_dir / "playbooks" / "05-vulnerabilities.yml").read_text()
+    assert "create_file" in vulns_pb and "expose_service" in vulns_pb
+    assert (tmp_path / "generated" / "citadel-hybrid" / "reports" / "validation.md").is_file()
+
+
+def test_build_flow_stops_on_translator_error_and_writes_diagnosis(tmp_path):
+    """When lab_monitor classifies a failure as translator_error, it stops immediately without retrying agents."""
+    monitor_calls = 0
+
+    def fake_monitor(_spec_rel):
+        nonlocal monitor_calls
+        monitor_calls += 1
+        return MonitorDiagnosis(
+            lab_id="citadel-hybrid",
+            deployed_ok=False,
+            failure_category="translator_error",
+            failed_phase="terraform validate",
+            root_cause="Invalid HCL syntax in template",
+            target_component="templates/terraform/aws/linux.tf",
+        )
+
+    flow = BuildLabFlow(
+        tmp_path,
+        "citadel-hybrid",
+        "Build lab",
+        auto_deploy=True,
+        design_runner=lambda lid, _r, _f: (_mini_infra(lid), _mini_ctf()),
+        design_validator_runner=lambda _i, _c: DesignValidationReport(lab_id="citadel-hybrid", compatible=True),
+        spec_creator_runner=lambda _i, _c, _f: SpecCreationResult(
+            lab_id="citadel-hybrid", spec_path=_write_primitive_spec(tmp_path, "citadel-hybrid")
+        ),
+        vuln_creator_runner=lambda _c, _f: VulnCreationResult(
+            lab_id="citadel-hybrid", spec_path="specs/citadel-hybrid.spec.yml"
+        ),
+        monitor_runner=fake_monitor,
+    )
+    flow.kickoff()
+
+    assert flow.state.status == "failed"
+    assert monitor_calls == 1
+    assert "translator_error" in flow.state.error
+    assert flow.state.report["report_type"] == "deployment_diagnosis"
+    assert (tmp_path / "generated" / "citadel-hybrid" / "reports" / "deployment_diagnosis.md").is_file()
+
+
+# --------------------------------------------------------------------------- OperateLabFlow E2E
+
+
+def test_operate_flow_infeasible_change_never_calls_deploy_operator(tmp_path):
+    spec_rel = _write_primitive_spec(tmp_path, "citadel-hybrid")
+    operator_called = False
+
+    def fake_manager(_ctx):
+        return ChangePlan(
+            plan_id="plan-inf-1",
+            lab_id="citadel-hybrid",
+            request_summary="Expose RDP to 0.0.0.0/0",
+            feasible=False,
+            infeasibility_reason="Violates vpn-only isolation invariant",
+            change_kind="noop",
+            conflicts_and_risks=["Direct internet exposure forbidden"],
+        )
+
+    def fake_operator(_plan):
         nonlocal operator_called
         operator_called = True
-        raise AssertionError("deploy-operator must never run when approval is denied")
+        raise AssertionError("deploy_operator must never run on an infeasible ChangePlan")
 
-    deny_gate = ApprovalGate(
-        run_id="run-d1",
-        agent="deploy-operator",
-        approver=lambda _r: ApprovalDecision(approved=False, by="user:alice", comment="rejected"),
-    )
-    flow = DeployFlow(
+    flow = OperateLabFlow(
         tmp_path,
-        approval_gate=deny_gate,
+        spec_rel,
+        mode="modify",
+        change_request="Expose RDP publicly",
         manager_runner=fake_manager,
         operator_runner=fake_operator,
     )
-    flow.kickoff(inputs={"spec_path": spec_rel, "mode": "deploy"})
+    flow.kickoff()
+
     assert flow.state.status == "refused"
     assert not operator_called
-    assert flow.state.execution_evidence["overall_status"] == "denied"
-    assert (tmp_path / flow.state.report_path).is_file()
+    assert "vpn-only" in flow.state.error
 
 
-def test_deploy_flow_hot_change_initial_and_final_validation_distinct(tmp_path):
-    spec_rel = _write_spec(tmp_path)
+def test_operate_flow_primitive_hot_change_and_revalidation(tmp_path):
+    spec_rel = _write_primitive_spec(tmp_path, "citadel-hybrid")
     lab_dir = tmp_path / "generated" / "citadel-hybrid"
     lab_dir.mkdir(parents=True, exist_ok=True)
     (lab_dir / "terraform-outputs.json").write_text(
         json.dumps({"hosts": {"web01": "10.42.10.10", "dc01": "10.42.20.10"}}), encoding="utf-8"
     )
 
-    phases_seen: list[str] = []
-    hot_fixed = False
-
-    def probe_runner(probe, _parsed, _dir):
-        # Before hot change, scn-ssti-eval fails; after hot change, all pass!
-        status = "passed" if (hot_fixed or probe.id != "scn-ssti-eval") else "failed"
-        return ProbeEvidence(
-            probe_id=probe.id,
-            level=probe.level,
-            target=probe.target,
-            driver=probe.driver,
-            status=status,
-            summary=f"probe {status}",
-        )
-
-    def fake_validator(root, parsed, phase, _llm) -> ValidationReport:
-        phases_seen.append(phase)
-        from forge.validation import ValidationExecutor
-
-        return ValidationExecutor(root / "generated" / parsed.spec.metadata.id, parsed, probe_runner=probe_runner).run(
-            phase=phase
-        )
-
-    def fake_manager(_root, parsed, _actual, drift, _req, _llm) -> ChangePlan:
-        assert drift.requires_hot_change and not drift.requires_infra_change
+    def fake_manager(_ctx):
         return ChangePlan(
-            plan_id="plan-hot-1",
-            lab_id=parsed.spec.metadata.id,
-            request_summary="Fix SSTI config via hot change",
+            plan_id="plan-prim-1",
+            lab_id="citadel-hybrid",
+            request_summary="Add a new debug file via create_file primitive",
+            feasible=True,
             change_kind="hot_only",
             steps=[
                 ChangeStep(
-                    id="fix-ssti",
+                    id="step-1",
                     scope="hot_change",
                     target="web01",
-                    action="ansible_hot_change",
-                    description="Re-apply SSTI env",
-                    implementation=ImplementationSpec(driver="bash", script="echo ok"),
-                    requires_approval=False,
+                    action="primitive_action",
+                    primitive="create_file",
+                    params={"path": "/opt/portal/debug.conf", "content": "DEBUG=1\n"},
+                    description="Create debug config",
                 )
             ],
             requires_human_approval=False,
         )
 
-    def fake_operator(_root, parsed, plan, _llm) -> ExecutionEvidence:
-        nonlocal hot_fixed
-        hot_fixed = True
+    def fake_operator(plan):
         return ExecutionEvidence(
             plan_id=plan.plan_id,
-            lab_id=parsed.spec.metadata.id,
+            lab_id="citadel-hybrid",
             overall_status="succeeded",
-            step_results=[ExecutionStepResult(step_id="fix-ssti", scope="hot_change", action="ansible_hot_change", status="succeeded", exit_code=0)],
-            summary="Hot change applied without touching Terraform",
+            step_results=[
+                ExecutionStepResult(step_id="step-1", scope="hot_change", action="primitive_action", status="succeeded", exit_code=0)
+            ],
+            summary="Primitive hot-change applied",
         )
 
-    flow = DeployFlow(
+    def pass_probe(probe, _parsed, _dir):
+        return ProbeEvidence(
+            probe_id=probe.id, level=probe.level, target=probe.target, driver=probe.driver, status="passed", summary="ok"
+        )
+
+    flow = OperateLabFlow(
         tmp_path,
-        validator_runner=fake_validator,
+        spec_rel,
+        mode="modify",
+        change_request="Add debug file",
+        probe_runner=pass_probe,
         manager_runner=fake_manager,
         operator_runner=fake_operator,
     )
-    flow.kickoff(inputs={"spec_path": spec_rel, "mode": "modify", "change_request": "Repair SSTI vuln"})
+    flow.kickoff()
 
-    assert phases_seen == ["initial", "final"]
     assert flow.state.status == "completed"
-    assert flow.state.initial_drift["in_sync"] is False
-    assert flow.state.final_drift["in_sync"] is True
+    assert flow.state.final_validation["overall_status"] == "passed"
     assert flow.state.report["report_type"] == "configuration_change"
-    assert (lab_dir / "actual-state.json").is_file()
 
 
 def test_report_writer_never_invents_missing_evidence():

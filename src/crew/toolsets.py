@@ -1,14 +1,20 @@
-"""Central toolset factory for the redesigned CrewAI architecture.
+"""Central toolset factory for the 4-Crew PurpleForge architecture.
 
 Strict security lanes enforced by tool construction (never by prompt alone):
-- lab-designer:     read-only repo access (no write, no shell, no cloud creds)
-- ctf-designer:     read-only + allowlisted https web_fetch (no write, no shell, no cloud creds)
-- spec-creator:     write confined ONLY to specs/<lab>.spec.* + spec_validate (no shell, no cloud creds)
-- lab-validator:    validation_probe + VALIDATOR_BASH_DENY bash + read-only (no cloud creds, no infra mutations)
-- lab-manager:      state_diff + spec_validate + read-only (NEVER executes changes, no shell, no cloud creds)
-- deploy-operator:  ONLY agent with cloud creds; forge + compile_hot_change + READONLY_BASH-gated bash,
-                    all infra/mutating operations behind fail-closed ApprovalGate + EventEmitter
-- report-writer:    read-only over evidence/artifacts (no shell, no write outside optional report dir, no cloud creds)
+1. design_crew:
+   - lab_designer:     read-only repo inspection (no write, no shell, no cloud creds)
+   - ctf_designer:     read-only + allowlisted https web_fetch (no write, no shell, no cloud creds)
+2. architect_crew:
+   - design_validator: read-only + list_primitives (evaluates defense vs vuln compatibility)
+   - spec_creator:     write confined ONLY to specs/<lab>.spec.* (no shell, no cloud creds)
+   - vuln_creator:     list_primitives + get_primitive_schema + edit confined ONLY to specs/<lab>.spec.*
+3. validation_crew:
+   - lab_monitor:      initial deploy (`generate`/`deploy` behind fail-closed ApprovalGate) + READONLY_BASH + read-only logs/forge
+   - lab_validator:    3-level validation_probe + VALIDATOR_BASH_DENY bash + read-only (never mutates infra)
+4. deploy_crew:
+   - lab_manager:      state_diff + list_primitives + get_primitive_schema + read-only (NEVER executes changes)
+   - deploy_operator:  forge + compile_hot_change + READONLY_BASH-gated bash behind fail-closed ApprovalGate
+5. report_writer:      read-only over evidence + optional write inside generated/<lab>/reports/
 """
 
 from __future__ import annotations
@@ -31,13 +37,17 @@ from crew.tools.engine_tools import (
 )
 from crew.tools.file_tools import PFFileEditTool, PFFileReadTool, PFFileWriteTool
 from crew.tools.forge_tool import PFForgeTool
+from crew.tools.primitive_tools import PFGetPrimitiveSchemaTool, PFListPrimitivesTool
 from crew.tools.search_tools import PFGlobTool, PFGrepTool
 from crew.tools.web_fetch_tool import PFWebFetchTool
 from forge.validation import ProbeRunner
 
 
+# --------------------------------------------------------------------------- 1. design_crew
+
+
 def lab_designer_tools(repo_root: Path) -> list[BaseTool]:
-    """lab-designer: read-only inspection of defense profiles, themes, and repo capabilities."""
+    """lab_designer: read-only inspection of defense profiles, themes, and repo capabilities."""
     return [
         PFFileReadTool(repo_root, [repo_root]),
         PFGrepTool(repo_root, [repo_root]),
@@ -46,7 +56,7 @@ def lab_designer_tools(repo_root: Path) -> list[BaseTool]:
 
 
 def ctf_designer_tools(repo_root: Path) -> list[BaseTool]:
-    """ctf-designer: read-only + hardened https web_fetch (no mandatory vuln catalog)."""
+    """ctf_designer: read-only + hardened https web_fetch (no mandatory vuln catalog)."""
     return [
         PFFileReadTool(repo_root, [repo_root]),
         PFGrepTool(repo_root, [repo_root]),
@@ -55,8 +65,22 @@ def ctf_designer_tools(repo_root: Path) -> list[BaseTool]:
     ]
 
 
+# --------------------------------------------------------------------------- 2. architect_crew
+
+
+def design_validator_tools(repo_root: Path) -> list[BaseTool]:
+    """design_validator: inspects defense profiles, CIS rules, and available primitives (read-only)."""
+    return [
+        PFListPrimitivesTool(repo_root),
+        PFGetPrimitiveSchemaTool(repo_root),
+        PFFileReadTool(repo_root, [repo_root]),
+        PFGrepTool(repo_root, [repo_root]),
+        PFGlobTool(repo_root, [repo_root]),
+    ]
+
+
 def spec_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
-    """spec-creator: writes ONLY specs/<lab_id>.spec.{yml,json} and validates via SpecParser."""
+    """spec_creator: writes ONLY specs/<lab_id>.spec.{yml,json} (no static blocking gate, no shell)."""
     writable = [
         repo_root / f"specs/{lab_id}.spec.yml",
         repo_root / f"specs/{lab_id}.spec.json",
@@ -66,7 +90,62 @@ def spec_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
         PFFileReadTool(repo_root, [repo_root]),
         PFFileWriteTool(repo_root, writable),
         PFFileEditTool(repo_root, writable),
-        PFSpecValidateTool(repo_root),
+    ]
+
+
+def vuln_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
+    """vuln_creator: queries catalog/primitives/ and writes primitive vulnerability recipes into specs/<lab_id>.spec.*."""
+    writable = [
+        repo_root / f"specs/{lab_id}.spec.yml",
+        repo_root / f"specs/{lab_id}.spec.json",
+    ]
+    return [
+        PFListPrimitivesTool(repo_root),
+        PFGetPrimitiveSchemaTool(repo_root),
+        PFFileReadTool(repo_root, [repo_root]),
+        PFFileWriteTool(repo_root, writable),
+        PFFileEditTool(repo_root, writable),
+    ]
+
+
+# --------------------------------------------------------------------------- 3. validation_crew
+
+
+def lab_monitor_tools(
+    repo_root: Path,
+    spec_rel: str,
+    *,
+    environ: Mapping[str, str] | None = None,
+    approval_gate: ApprovalGate | None = None,
+    emitter: EventEmitter | None = None,
+    event_loop: asyncio.AbstractEventLoop | None = None,
+) -> list[BaseTool]:
+    """lab_monitor: executes initial deploy behind fail-closed ApprovalGate and diagnoses logs/errors."""
+    return [
+        PFForgeTool(
+            repo_root,
+            allowed_subcommands=["generate", "deploy", "state"],
+            spec_lock=spec_rel,
+            forbidden_flags=["--skip-guardrail"],
+            allow_cloud_credentials=True,
+            environ=environ,
+            approval_gate=approval_gate,
+            emitter=emitter,
+            event_loop=event_loop,
+        ),
+        PFBashTool(
+            repo_root,
+            deny_patterns=DEPLOY_BASH_DENY,
+            approve_unless_readonly=READONLY_BASH,
+            allow_cloud_credentials=True,
+            environ=environ,
+            approval_gate=approval_gate,
+            emitter=emitter,
+            event_loop=event_loop,
+        ),
+        PFFileReadTool(repo_root, [repo_root]),
+        PFGrepTool(repo_root, [repo_root]),
+        PFGlobTool(repo_root, [repo_root]),
     ]
 
 
@@ -77,7 +156,7 @@ def lab_validator_tools(
     emitter: EventEmitter | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> list[BaseTool]:
-    """lab-validator: 3-level deterministic probe executor + non-mutating bash (no cloud creds)."""
+    """lab_validator: 3-level deterministic probe executor + non-mutating bash (no cloud creds)."""
     return [
         PFValidationProbeTool(repo_root, probe_runner=probe_runner),
         PFBashTool(repo_root, deny_patterns=VALIDATOR_BASH_DENY, emitter=emitter, event_loop=event_loop),
@@ -87,10 +166,15 @@ def lab_validator_tools(
     ]
 
 
+# --------------------------------------------------------------------------- 4. deploy_crew
+
+
 def lab_manager_tools(repo_root: Path) -> list[BaseTool]:
-    """lab-manager: Desired vs Actual diff + spec validation + read-only (NEVER executes infra changes)."""
+    """lab_manager: Desired vs Actual diff + primitives inspection + read-only (NEVER executes changes)."""
     return [
         PFStateDiffTool(repo_root),
+        PFListPrimitivesTool(repo_root),
+        PFGetPrimitiveSchemaTool(repo_root),
         PFSpecValidateTool(repo_root),
         PFFileReadTool(repo_root, [repo_root]),
         PFGrepTool(repo_root, [repo_root]),
@@ -108,8 +192,8 @@ def deploy_operator_tools(
     emitter: EventEmitter | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> list[BaseTool]:
-    """deploy-operator: ONLY agent with cloud creds; every infra/non-readonly action is approval-gated."""
-    allowed = ["teardown"] if mode == "teardown" else ["check", "generate", "guardrail", "deploy", "reset"]
+    """deploy_operator: executes approved plans behind fail-closed ApprovalGate + primitive hot-change compiler."""
+    allowed = ["teardown"] if mode == "teardown" else ["check", "generate", "guardrail", "deploy", "reset", "state"]
     required = {"teardown": ["--force"]} if mode == "teardown" else None
     return [
         PFForgeTool(
@@ -147,8 +231,11 @@ def deploy_operator_tools(
     ]
 
 
+# --------------------------------------------------------------------------- 5. report_writer
+
+
 def report_writer_tools(repo_root: Path, lab_id: str | None = None) -> list[BaseTool]:
-    """report-writer: read-only over evidence/artifacts + optional write inside generated/<lab>/reports/."""
+    """report_writer: read-only over evidence/artifacts + optional write inside generated/<lab>/reports/."""
     tools: list[BaseTool] = [
         PFFileReadTool(repo_root, [repo_root]),
         PFGlobTool(repo_root, [repo_root]),

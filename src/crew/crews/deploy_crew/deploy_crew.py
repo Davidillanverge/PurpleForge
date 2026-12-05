@@ -1,9 +1,10 @@
-"""crew-deploy — operational crew for validation, change planning, and gated execution.
+"""deploy_crew — continuous laboratory management and controlled change execution (2 agents).
 
-Agents:
-1. ``lab-validator``   -> 3-level validation (infra, config, scenario) with evidence
-2. ``lab-manager``     -> Desired vs Actual reconciliation -> ChangePlan (NEVER executes)
-3. ``deploy-operator`` -> executes ONLY approved ChangePlan steps behind fail-closed ApprovalGate
+1. ``lab_manager``     -> evaluates feasibility & conflicts of human change requests against
+                          Desired vs Actual state, and builds a structured ``ChangePlan``
+                          using atomic primitives (NEVER executes changes).
+2. ``deploy_operator`` -> executes ONLY the approved ``ChangePlan`` behind fail-closed
+                          ``ApprovalGate`` using deterministic tools.
 """
 
 from __future__ import annotations
@@ -19,13 +20,12 @@ from crewai.project import CrewBase, agent, crew, task
 from core.approvals import ApprovalGate
 from core.events import EventEmitter
 from crew.schemas import ChangePlan, ExecutionEvidence
-from crew.toolsets import deploy_operator_tools, lab_manager_tools, lab_validator_tools
-from forge.validation import ProbeRunner, ValidationReport
+from crew.toolsets import deploy_operator_tools, lab_manager_tools
 
 
 @CrewBase
 class DeployCrew:
-    """Builds focused single-purpose or paired crews for DeployFlow stages."""
+    """Plans and executes controlled changes over deployed laboratories (2 specialized agents)."""
 
     agents_config = "config/agents.yaml"
     tasks_config = "config/tasks.yaml"
@@ -36,13 +36,12 @@ class DeployCrew:
         spec_rel: str,
         lab_id: str,
         *,
-        mode: str = "deploy",
+        mode: str = "modify",
         environ: Mapping[str, str] | None = None,
         llm: Any = None,
         approval_gate: ApprovalGate | None = None,
         emitter: EventEmitter | None = None,
         event_loop: asyncio.AbstractEventLoop | None = None,
-        probe_runner: ProbeRunner | None = None,
         max_iter: int = 15,
     ) -> None:
         self._repo_root = Path(repo_root).resolve()
@@ -54,24 +53,7 @@ class DeployCrew:
         self._approval_gate = approval_gate
         self._emitter = emitter
         self._event_loop = event_loop
-        self._probe_runner = probe_runner
         self._max_iter = max_iter
-
-    @agent
-    def lab_validator(self) -> Agent:
-        return Agent(
-            config=self.agents_config["lab_validator"],
-            tools=lab_validator_tools(
-                self._repo_root,
-                probe_runner=self._probe_runner,
-                emitter=self._emitter,
-                event_loop=self._event_loop,
-            ),
-            llm=self._llm,
-            max_iter=self._max_iter,
-            allow_delegation=False,
-            verbose=False,
-        )
 
     @agent
     def lab_manager(self) -> Agent:
@@ -104,14 +86,6 @@ class DeployCrew:
         )
 
     @task
-    def validate_laboratory(self) -> Task:
-        return Task(
-            config=self.tasks_config["validate_laboratory"],
-            agent=self.lab_validator(),
-            output_pydantic=ValidationReport,
-        )
-
-    @task
     def plan_laboratory_changes(self) -> Task:
         return Task(
             config=self.tasks_config["plan_laboratory_changes"],
@@ -125,14 +99,6 @@ class DeployCrew:
             config=self.tasks_config["execute_approved_plan"],
             agent=self.deploy_operator(),
             output_pydantic=ExecutionEvidence,
-        )
-
-    def validation_crew(self) -> Crew:
-        return Crew(
-            agents=[self.lab_validator()],
-            tasks=[self.validate_laboratory()],
-            process=Process.sequential,
-            verbose=False,
         )
 
     def manager_crew(self) -> Crew:
@@ -153,14 +119,17 @@ class DeployCrew:
 
     @crew
     def crew(self) -> Crew:
-        """Default full operational crew (validate -> plan -> execute)."""
+        """Sequential operational crew: lab_manager (plan) -> deploy_operator (execute)."""
+        t_plan = self.plan_laboratory_changes()
+        t_exec = Task(
+            config=self.tasks_config["execute_approved_plan"],
+            agent=self.deploy_operator(),
+            context=[t_plan],
+            output_pydantic=ExecutionEvidence,
+        )
         return Crew(
-            agents=[self.lab_validator(), self.lab_manager(), self.deploy_operator()],
-            tasks=[
-                self.validate_laboratory(),
-                self.plan_laboratory_changes(),
-                self.execute_approved_plan(),
-            ],
+            agents=[self.lab_manager(), self.deploy_operator()],
+            tasks=[t_plan, t_exec],
             process=Process.sequential,
             verbose=False,
         )

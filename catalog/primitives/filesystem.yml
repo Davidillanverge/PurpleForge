@@ -1,0 +1,31 @@
+category: filesystem
+description: Generic file creation and NTFS/POSIX permission management operations.
+primitives:
+  - id: create_file
+    description: Create or overwrite a file (or directory) with specified content and permissions.
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      path: { type: string, required: true, description: "Absolute destination path" }
+      content: { type: string, default: "", description: "File text content" }
+      mode: { type: string, default: "0644", description: "POSIX mode on Linux" }
+      owner: { type: string, required: false }
+      group: { type: string, required: false }
+      ensure_parent: { type: boolean, default: true }
+
+  - id: set_file_permissions
+    description: Modify NTFS ACL permissions (Windows) or POSIX owner/group/mode bits (Linux) on a file or directory.
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: false
+    params:
+      path: { type: string, required: true }
+      principal: { type: string, required: false, description: "Windows NTFS principal (e.g. 'Authenticated Users', 'BUILTIN\\Users')" }
+      rights: { type: string, required: false, description: "Windows NTFS rights (e.g. FullControl, Modify, ReadAndExecute)" }
+      type: { type: string, default: "allow", enum: ["allow", "deny"] }
+      state: { type: string, default: "present", enum: ["present", "absent"] }
+      owner: { type: string, required: false, description: "Linux owner" }
+      group: { type: string, required: false, description: "Linux group" }
+      mode: { type: string, required: false, description: "Linux octal mode (e.g. '0644', '4755')" }
+      recurse: { type: boolean, default: false }

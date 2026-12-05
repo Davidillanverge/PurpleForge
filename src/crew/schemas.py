@@ -1,7 +1,12 @@
-"""Structured Pydantic contracts exchanged between CrewAI agents and Flows.
+"""Structured Pydantic contracts exchanged between CrewAI Crews and Flows.
 
-Passing compact, typed Pydantic models (and disk artifact paths) between agents
-minimizes token usage and prevents context bloat or hallucinated state.
+4-Crew architecture contracts:
+- design_crew:     InfraDesign (lab_designer), CTFDesign (ctf_designer)
+- architect_crew:  DesignValidationReport (design_validator), SpecCreationResult (spec_creator),
+                   VulnCreationResult (vuln_creator)
+- validation_crew: MonitorDiagnosis (lab_monitor), ValidationReport (lab_validator)
+- deploy_crew:     ChangePlan (lab_manager), ExecutionEvidence (deploy_operator)
+- report_writer:   ReportOutput
 """
 
 from __future__ import annotations
@@ -19,15 +24,16 @@ from forge.spec.models import (
     LabValidationCriteria,
     MachineSpec,
     NetworkSpec,
+    PrimitiveStep,
     VulnerabilitySpec,
 )
 
 
-# --------------------------------------------------------------------------- crew-design outputs
+# --------------------------------------------------------------------------- 1. design_crew outputs
 
 
 class InfraDesign(BaseModel):
-    """Structured output of ``lab-designer`` (infrastructure ONLY — zero vulns/chains)."""
+    """Structured output of ``lab_designer`` (infrastructure + defense ONLY — zero vulns/chains)."""
 
     lab_id: str
     lab_name: str
@@ -40,35 +46,105 @@ class InfraDesign(BaseModel):
     deployment_constraints: list[str] = Field(default_factory=list)
 
 
+class ConceptualVulnerability(BaseModel):
+    """High-level vulnerability/misconfiguration designed by ``ctf_designer`` before primitive synthesis."""
+
+    id: str
+    name: str
+    severity: Literal["low", "medium", "high", "critical"] = "high"
+    mitre_attack: list[str] = Field(default_factory=list)
+    targets: list[str] = Field(min_length=1)
+    description: str = ""
+    preconditions: list[str] = Field(default_factory=list)
+    expected_configuration: str = ""
+    expected_validation: str = ""
+    neutralized_by: list[str] = Field(default_factory=list)
+    mitigation_summary: str = ""
+
+
 class CTFDesign(BaseModel):
-    """Structured output of ``ctf-designer`` (open-world vulnerabilities + coherent attack chains)."""
+    """Structured output of ``ctf_designer`` (coherent attack chains + conceptual vulnerabilities)."""
 
     scenario_name: str
     narrative: str
     difficulty: Literal["easy", "medium", "hard", "insane"] = "medium"
     required_infra_additions: list[str] = Field(
         default_factory=list,
-        description="Any extra users, groups, services, packages, or ports spec-creator must add to InfraDesign.",
+        description="Extra users, groups, services, packages, or ports spec_creator must merge into the lab.",
     )
     additional_artifacts: list[ArtifactSpec] = Field(default_factory=list)
+    conceptual_vulnerabilities: list[ConceptualVulnerability] = Field(default_factory=list)
     vulnerabilities: list[VulnerabilitySpec] = Field(default_factory=list)
     attack_chains: list[AttackChainSpec] = Field(default_factory=list)
     validation_criteria: LabValidationCriteria = Field(default_factory=LabValidationCriteria)
 
 
+# --------------------------------------------------------------------------- 2. architect_crew outputs
+
+
+class DesignConflict(BaseModel):
+    vulnerability_id: str
+    control_or_component: str
+    severity: Literal["blocking", "warning"] = "blocking"
+    detail: str
+    recommended_resolution: str = ""
+
+
+class DesignValidationReport(BaseModel):
+    """Structured output of ``design_validator`` checking vulns vs defensive controls & infra compatibility."""
+
+    lab_id: str
+    compatible: bool = True
+    conflicts: list[DesignConflict] = Field(default_factory=list)
+    required_defense_adjustments: list[str] = Field(default_factory=list)
+    missing_prerequisites: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
 class SpecCreationResult(BaseModel):
-    """Structured output of ``spec-creator`` after consolidating InfraDesign + CTFDesign."""
+    """Structured output of ``spec_creator`` after producing the provider-independent LabSpec."""
 
     lab_id: str
     spec_path: str
     spec_hash: str = ""
-    valid: bool = False
     resolved_inconsistencies: list[str] = Field(default_factory=list)
     warnings: list[str] = Field(default_factory=list)
     summary: str = ""
 
 
-# --------------------------------------------------------------------------- crew-deploy outputs
+class VulnCreationResult(BaseModel):
+    """Structured output of ``vuln_creator`` composing vulnerabilities purely from atomic primitives."""
+
+    lab_id: str
+    spec_path: str
+    vulnerabilities: list[VulnerabilitySpec] = Field(default_factory=list)
+    primitives_used: list[str] = Field(default_factory=list)
+    summary: str = ""
+
+
+# --------------------------------------------------------------------------- 3. validation_crew outputs
+
+
+FailureCategory = Literal["none", "spec_error", "vulnerability_error", "translator_error"]
+
+
+class MonitorDiagnosis(BaseModel):
+    """Structured output of ``lab_monitor`` after executing & observing the initial deployment."""
+
+    lab_id: str
+    deployed_ok: bool
+    failure_category: FailureCategory = "none"
+    failed_phase: str = ""
+    root_cause: str = ""
+    evidence_excerpt: str = ""
+    suggested_fix: str = ""
+    target_component: str = Field(
+        default="",
+        description="Specific component to fix (e.g. spec section, vulnerability id, or scripts/forge file).",
+    )
+
+
+# --------------------------------------------------------------------------- 4. deploy_crew outputs
 
 
 class ChangeStep(BaseModel):
@@ -80,21 +156,27 @@ class ChangeStep(BaseModel):
         "terraform_destroy",
         "ansible_site",
         "ansible_hot_change",
+        "primitive_action",
         "snapshot_clean",
         "custom_script",
     ]
     description: str
+    primitive: str | None = None
+    params: dict[str, Any] = Field(default_factory=dict)
+    primitive_steps: list[PrimitiveStep] = Field(default_factory=list)
     implementation: ImplementationSpec | None = None
     requires_approval: bool = True
     rollback_hint: str = ""
 
 
 class ChangePlan(BaseModel):
-    """Structured output of ``lab-manager`` (never executes changes directly)."""
+    """Structured output of ``lab_manager`` (evaluates feasibility & conflicts; NEVER executes)."""
 
     plan_id: str
     lab_id: str
     request_summary: str
+    feasible: bool = True
+    infeasibility_reason: str = ""
     change_kind: Literal["noop", "hot_only", "infra_and_config", "initial_deploy", "teardown"]
     affected_components: list[str] = Field(default_factory=list)
     conflicts_and_risks: list[str] = Field(default_factory=list)
@@ -115,7 +197,7 @@ class ExecutionStepResult(BaseModel):
 
 
 class ExecutionEvidence(BaseModel):
-    """Structured output of ``deploy-operator``."""
+    """Structured output of ``deploy_operator``."""
 
     plan_id: str
     lab_id: str
@@ -125,13 +207,14 @@ class ExecutionEvidence(BaseModel):
     summary: str = ""
 
 
-# --------------------------------------------------------------------------- report-writer output
+# --------------------------------------------------------------------------- report_writer output
 
 
 ReportType = Literal[
     "lab_design",
     "ctf_design",
     "deployment",
+    "deployment_diagnosis",
     "validation",
     "configuration_change",
     "deployment_failure",
@@ -141,7 +224,7 @@ ReportType = Literal[
 
 
 class ReportOutput(BaseModel):
-    """Structured output of the independent ``report-writer`` agent."""
+    """Structured output of the independent ``report_writer`` agent."""
 
     report_type: ReportType
     lab_id: str

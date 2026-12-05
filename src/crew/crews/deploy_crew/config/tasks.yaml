@@ -1,57 +1,39 @@
-validate_laboratory:
-  description: >
-    Perform `{phase}` 3-level validation for laboratory `{lab_id}` (spec `{spec_rel}`).
-
-    1. Run `validation_probe` with `spec_path="{spec_rel}"` and `phase="{phase}"`.
-    2. If any probe returns `unable_to_verify`, run targeted read-only verification
-       checks (within your allowed tools) to gather concrete evidence without mutating
-       infrastructure.
-    3. Return a complete `ValidationReport` covering:
-       - Level 1 (Infrastructure): host reachability, IPs, segmentation, services, AD health.
-       - Level 2 (Configuration): users, groups, ACLs, policies, apps, vulnerable configs.
-       - Level 3 (Scenario): vulnerability presence, preconditions, attack-chain viability, flags.
-    Never invent results or claim `passed` solely because Terraform/Ansible succeeded.
-  expected_output: >
-    A structured ValidationReport JSON with explicit evidence and per-check statuses
-    (passed | failed | partially_satisfied | unable_to_verify).
-  agent: lab_validator
-
 plan_laboratory_changes:
   description: >
-    Analyze the requested operation/change for laboratory `{lab_id}` (spec `{spec_rel}`).
+    Analyze the operator's change request for `{lab_id}` (`{spec_rel}`):
 
     Change request: {change_request}
-    Initial validation / drift context:
-    {state_context}
+    Drift report: {drift_json}
+    Latest validation: {validation_json}
 
     Steps:
-    1. Run `state_diff` on `{spec_rel}` and inspect any relevant spec/state files.
-    2. Identify affected components, dependencies, conflicts, and side effects.
-    3. Classify every required step as either `hot_change` (users, groups, permissions,
-       policies, service/app config, vulns) or `infra_change` (new/removed machines,
-       network/routing changes, storage, initial deploy, teardown).
-    4. Avoid full redeployment whenever incremental hot changes suffice.
-    5. Define expected post-change state and required post-change validations.
-    STRICT RULE: Do NOT execute any infrastructure or configuration changes.
+    1. Call `state_diff` on `{spec_rel}` and `list_primitives` / `get_primitive_schema` to
+       evaluate feasibility and identify exact atomic primitives needed.
+    2. Assess whether the request is feasible (`feasible: true/false`), what conflicts or
+       side effects it could cause (hardening controls, existing attack chains, VM downtime),
+       and whether it is a `hot_only` change or requires `infra_and_config`.
+    3. Emit a structured `ChangePlan` with concrete ordered `steps` (using `primitive` +
+       `params` for hot changes), `expected_post_state`, and `required_post_validations`.
+    4. NEVER execute any change yourself.
   expected_output: >
-    A structured ChangePlan JSON ready for human approval and deploy-operator execution.
+    A structured ChangePlan JSON stating feasibility, conflicts_and_risks, ordered steps,
+    expected_post_state, and required_post_validations.
   agent: lab_manager
 
 execute_approved_plan:
   description: >
-    Execute the APPROVED `ChangePlan` for laboratory `{lab_id}` (spec `{spec_rel}`).
+    Execute the approved `ChangePlan` for `{lab_id}` (`{spec_rel}`):
 
     Approved ChangePlan:
-    {approved_plan_json}
+    {change_plan_json}
 
     Rules:
-    - Execute ONLY the steps listed in the approved ChangePlan, in order.
-    - For `hot_change` steps, use `compile_hot_change` and execute only the targeted
-      incremental playbook — do NOT trigger a full Terraform redeployment.
-    - For `infra_change` steps, drive deterministic `forge` commands (approval-gated).
-    - If a step fails, perform rollback when supported and collect exact error evidence.
-    - Never bypass guardrails or invent unapproved operations.
+    - Execute ONLY the steps in the approved ChangePlan; never invent extra operations.
+    - For `hot_change` steps with primitives, use `compile_hot_change` to emit the
+      incremental Ansible playbook + rollback playbook before running it.
+    - For `infra_change` / `teardown` / `deploy`, use `forge` (human approval gate enforced).
+    - Return structured `ExecutionEvidence` with per-step statuses, exit codes, and output excerpts.
   expected_output: >
-    A structured ExecutionEvidence JSON recording every executed step, exit code,
-    output excerpt, and whether rollback was performed.
+    A structured ExecutionEvidence JSON documenting every executed step, status, rollback,
+    and evidence excerpt.
   agent: deploy_operator

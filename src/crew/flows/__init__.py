@@ -1,6 +1,21 @@
-"""CrewAI Flows orchestrating PurpleForge lifecycle: DesignFlow and DeployFlow."""
+"""CrewAI Flows orchestrating PurpleForge's 4-Crew lifecycle."""
 
-from .deploy_flow import DeployFlow, DeployFlowState
-from .design_flow import DesignFlow, DesignFlowState
+from .build_flow import BuildFlowState, BuildLabFlow
+from .operate_flow import OperateFlowState, OperateLabFlow
 
-__all__ = ["DeployFlow", "DeployFlowState", "DesignFlow", "DesignFlowState"]
+# Aliases for clean backwards imports
+DesignFlow = BuildLabFlow
+DesignFlowState = BuildFlowState
+DeployFlow = OperateLabFlow
+DeployFlowState = OperateFlowState
+
+__all__ = [
+    "BuildFlowState",
+    "BuildLabFlow",
+    "DeployFlow",
+    "DeployFlowState",
+    "DesignFlow",
+    "DesignFlowState",
+    "OperateFlowState",
+    "OperateLabFlow",
+]

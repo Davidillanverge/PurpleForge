@@ -20,6 +20,7 @@ import yaml
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
 SCHEMA_V2_PATH = REPO_ROOT / "specs" / "schema" / "lab-spec-v2.schema.json"
 PROFILES_DIR = REPO_ROOT / "profiles"
+PRIMITIVES_DIR = REPO_ROOT / "catalog" / "primitives"
 THEMES_DIR = REPO_ROOT / "catalog" / "themes"
 CATALOG_SCHEMA_DIR = REPO_ROOT / "catalog" / "schema"
 THEME_SCHEMA_PATH = CATALOG_SCHEMA_DIR / "theme.schema.json"

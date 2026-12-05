@@ -1,0 +1,31 @@
+category: software
+description: Generic software installation and configuration operations (OS-agnostic).
+primitives:
+  - id: install_software
+    description: Install a software package or installer on Windows or Linux.
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      name: { type: string, required: true, description: "Package name or display identifier" }
+      source: { type: string, default: "package", enum: ["package", "chocolatey", "apt", "url", "artifact"], description: "Installation source" }
+      version: { type: string, required: false, description: "Optional pinned version" }
+      url: { type: string, required: false, description: "Installer URL when source=url" }
+      args: { type: string, required: false, description: "Silent installer arguments (Windows)" }
+      state: { type: string, default: "present", enum: ["present", "absent"] }
+
+  - id: configure_software
+    description: Modify an application or service configuration file and optionally restart the service.
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: false
+    params:
+      config_path: { type: string, required: true, description: "Absolute path to config file" }
+      format: { type: string, default: "raw", enum: ["raw", "line", "ini", "json"], description: "Edit strategy" }
+      content: { type: string, required: false, description: "Full content for format=raw or format=json" }
+      line: { type: string, required: false, description: "Line to ensure when format=line" }
+      regexp: { type: string, required: false, description: "Regex to replace when format=line" }
+      section: { type: string, required: false, description: "INI section when format=ini" }
+      option: { type: string, required: false, description: "INI option when format=ini" }
+      value: { type: string, required: false, description: "INI value when format=ini" }
+      restart_service: { type: string, required: false, description: "Service name to restart after change" }

@@ -1,9 +1,7 @@
-"""crew-design — collaborative laboratory & CTF design crew.
+"""design_crew — conceptual laboratory & CTF design crew (2 agents).
 
-Agents (strict separation of concerns):
-1. ``lab-designer``  -> InfraDesign (infrastructure only; no vulns/chains)
-2. ``ctf-designer``  -> CTFDesign (coherent attack chains + open-world vulns, using InfraDesign as context)
-3. ``spec-creator``  -> consolidates & resolves conflicts -> writes & validates LabSpec v2
+1. ``lab_designer`` -> InfraDesign (infrastructure & defense baseline only)
+2. ``ctf_designer`` -> CTFDesign (coherent attack chains & conceptual vulnerabilities)
 """
 
 from __future__ import annotations
@@ -14,13 +12,13 @@ from typing import Any
 from crewai import Agent, Crew, Process, Task
 from crewai.project import CrewBase, agent, crew, task
 
-from crew.schemas import CTFDesign, InfraDesign, SpecCreationResult
-from crew.toolsets import ctf_designer_tools, lab_designer_tools, spec_creator_tools
+from crew.schemas import CTFDesign, InfraDesign
+from crew.toolsets import ctf_designer_tools, lab_designer_tools
 
 
 @CrewBase
 class DesignCrew:
-    """Designs a complete PurpleForge LabSpec v2 through 3 specialized agents."""
+    """Designs conceptual infrastructure + coherent CTF scenario (2 specialized agents)."""
 
     agents_config = "config/agents.yaml"
     tasks_config = "config/tasks.yaml"
@@ -60,17 +58,6 @@ class DesignCrew:
             verbose=False,
         )
 
-    @agent
-    def spec_creator(self) -> Agent:
-        return Agent(
-            config=self.agents_config["spec_creator"],
-            tools=spec_creator_tools(self._repo_root, self._lab_id),
-            llm=self._llm,
-            max_iter=self._max_iter,
-            allow_delegation=False,
-            verbose=False,
-        )
-
     @task
     def design_infrastructure(self) -> Task:
         return Task(
@@ -88,24 +75,11 @@ class DesignCrew:
             output_pydantic=CTFDesign,
         )
 
-    @task
-    def consolidate_lab_spec(self) -> Task:
-        return Task(
-            config=self.tasks_config["consolidate_lab_spec"],
-            agent=self.spec_creator(),
-            context=[self.design_infrastructure(), self.design_ctf_scenario()],
-            output_pydantic=SpecCreationResult,
-        )
-
     @crew
     def crew(self) -> Crew:
         return Crew(
-            agents=[self.lab_designer(), self.ctf_designer(), self.spec_creator()],
-            tasks=[
-                self.design_infrastructure(),
-                self.design_ctf_scenario(),
-                self.consolidate_lab_spec(),
-            ],
+            agents=[self.lab_designer(), self.ctf_designer()],
+            tasks=[self.design_infrastructure(), self.design_ctf_scenario()],
             process=Process.sequential,
             verbose=False,
         )

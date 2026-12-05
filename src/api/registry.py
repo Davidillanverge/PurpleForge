@@ -240,7 +240,7 @@ async def _designer_outcome(ctx: OutcomeContext) -> Outcome:
 
 DESIGNER = AgentSpec(
     name="lab-designer",
-    description="Design lab & CTF scenario via CrewAI DesignFlow (lab-designer → ctf-designer → spec-creator)",
+    description="Design lab & CTF scenario via design_crew (lab_designer → ctf_designer) + architect_crew (design_validator → spec_creator → vuln_creator) + pure translator",
     prepare=_prepare_designer,
     allowed_states=frozenset(
         {LabState.DRAFT, LabState.DESIGNED, LabState.COMPILED, LabState.READY, LabState.APPROVED, LabState.DESTROYED}
@@ -334,7 +334,7 @@ async def _teardown_outcome(ctx: OutcomeContext) -> Outcome:
 
 DEPLOYER = AgentSpec(
     name="deploy-operator",
-    description="Deploy an APPROVED lab via CrewAI DeployFlow (approval-gated)",
+    description="Initial deploy + root-cause diagnosis + exploitability validation via validation_crew (lab_monitor → lab_validator, approval-gated)",
     prepare=_prepare_deploy("deploy"),
     allowed_states=frozenset({LabState.APPROVED}),
     running_state=LabState.DEPLOYING,
@@ -527,6 +527,7 @@ def _prepare_report_writer(ctx: AgentContext) -> PreparedRun:
         "lab_design",
         "ctf_design",
         "deployment",
+        "deployment_diagnosis",
         "validation",
         "configuration_change",
         "deployment_failure",

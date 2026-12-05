@@ -1,0 +1,26 @@
+category: network
+description: Generic service exposure (within lab supernet) and DNS record configuration.
+primitives:
+  - id: expose_service
+    description: Expose a network service port inside the isolated lab supernet (firewall rule).
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      service_name: { type: string, required: true }
+      port: { type: integer, required: true }
+      protocol: { type: string, default: "tcp", enum: ["tcp", "udp"] }
+      allowed_cidr: { type: string, required: false, description: "Defaults to lab supernet" }
+      state: { type: string, default: "present", enum: ["present", "absent"] }
+
+  - id: configure_dns
+    description: Add or remove a DNS record on Windows DNS Server (DC) or local hosts/dnsmasq on Linux.
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      zone: { type: string, required: true, description: "DNS zone / domain (e.g. corp.local)" }
+      record_name: { type: string, required: true, description: "Hostname or relative record name" }
+      record_type: { type: string, default: "A", enum: ["A", "CNAME", "TXT", "SRV"] }
+      value: { type: string, required: true, description: "Target IP or record data" }
+      state: { type: string, default: "present", enum: ["present", "absent"] }

@@ -85,12 +85,19 @@ vulnerabilities:
       - artifact:demo-api-src
     mitigate:
       summary: Restrict diagnostic endpoints to localhost or require authentication.
-    implementation:
-      driver: file_template
-      files:
-        - dest: /opt/demo-api/status.txt
+    steps:
+      - primitive: create_file
+        target: web-app-01
+        params:
+          path: /opt/demo-api/status.txt
           content: "service=demo-api\nenv=staging\n"
           mode: "0644"
+      - primitive: expose_service
+        target: web-app-01
+        params:
+          service_name: demo-api
+          port: 8000
+          protocol: tcp
     validation:
       config_checks:
         - id: cfg-status-file

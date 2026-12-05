@@ -183,14 +183,41 @@ async def test_design_flow_via_api_uses_tenant_db_llm_and_emits_events(crew_clie
     seen_llm = {}
 
     def fake_run_design_flow(root, name, request, *, profile=None, llm=None, emitter=None, event_loop=None):
+        from crew.schemas import CTFDesign, DesignValidationReport, InfraDesign, VulnCreationResult
+        from forge.spec import MachineSpec, NetworkSegment, NetworkSpec, OSSpec
+
         seen_llm["llm"] = llm
 
-        def fake_crew(r, lid, _req, _llm):
-            rel = _write_v2_spec(r, lid)
-            return SpecCreationResult(lab_id=lid, spec_path=rel, valid=True, summary="designed via crew")
+        def fake_design(lid, _req, _fb):
+            return (
+                InfraDesign(
+                    lab_id=lid,
+                    lab_name=lid,
+                    summary="Hybrid",
+                    network=NetworkSpec(supernet="10.42.0.0/16", segments=[NetworkSegment(id="dmz", cidr="10.42.10.0/24")]),
+                    machines=[MachineSpec(id="web01", os=OSSpec(family="linux", distro="ubuntu-24.04"), role="app-server", segment="dmz")],
+                ),
+                CTFDesign(scenario_name="Hybrid CTF", narrative="Test"),
+            )
 
-        flow = DesignFlow(root, profile=profile, llm=llm, emitter=emitter, event_loop=event_loop, design_runner=fake_crew)
-        flow.kickoff(inputs={"lab_id": name, "request": request})
+        def fake_spec(_i, _c, _f):
+            rel = _write_v2_spec(root, name)
+            return SpecCreationResult(lab_id=name, spec_path=rel, summary="designed via crew")
+
+        flow = DesignFlow(
+            root,
+            name,
+            request,
+            profile=profile,
+            llm=llm,
+            emitter=emitter,
+            event_loop=event_loop,
+            design_runner=fake_design,
+            design_validator_runner=lambda _i, _c: DesignValidationReport(lab_id=name, compatible=True),
+            spec_creator_runner=fake_spec,
+            vuln_creator_runner=lambda _c, _f: VulnCreationResult(lab_id=name, spec_path=f"specs/{name}.spec.yml"),
+        )
+        flow.kickoff()
         return flow.state
 
     monkeypatch.setattr("crew.adapter.run_design_flow", fake_run_design_flow)
@@ -250,47 +277,56 @@ async def test_lab_manager_hot_change_with_human_approval_gate_end_to_end(crew_c
             status = "passed" if (hot_applied or p.id != "scn-ssti-eval") else "failed"
             return ProbeEvidence(probe_id=p.id, level=p.level, target=p.target, driver=p.driver, status=status, summary=status)
 
-        def fake_val(r, parsed, phase, _llm):
-            ex = ValidationExecutor(r / "generated" / parsed.spec.metadata.id, parsed, probe_runner=probe)
+        def fake_val(_spec_rel, phase):
+            from forge.translator import load_spec_unvalidated
+
+            parsed = load_spec_unvalidated(root / spec_path)
+            ex = ValidationExecutor(root / "generated" / parsed.spec.metadata.id, parsed, probe_runner=probe)
             rep = ex.run(phase=phase)
             ex.save(rep)
             return rep
 
-        def fake_mgr(_r, parsed, _act, _drift, req, _llm):
+        def fake_mgr(ctx):
             return ChangePlan(
                 plan_id="hc-api-1",
-                lab_id=parsed.spec.metadata.id,
-                request_summary=req,
+                lab_id=ctx["lab_id"],
+                request_summary=ctx["change_request"],
+                feasible=True,
                 change_kind="hot_only",
                 steps=[
                     ChangeStep(
                         id="patch-ssti",
                         scope="hot_change",
                         target="web01",
-                        action="ansible_hot_change",
+                        action="primitive_action",
+                        primitive="create_file",
+                        params={"path": "/opt/portal/fixed.conf", "content": "ok\n"},
                         description="Fix SSTI config",
-                        implementation=ImplementationSpec(driver="bash", script="echo fixed"),
                         requires_approval=True,
                     )
                 ],
                 requires_human_approval=True,
             )
 
-        def fake_op(_r, parsed, plan, _llm):
+        def fake_op(plan):
             nonlocal hot_applied
             hot_applied = True
             return ExecutionEvidence(
                 plan_id=plan.plan_id,
-                lab_id=parsed.spec.metadata.id,
+                lab_id=plan.lab_id,
                 overall_status="succeeded",
                 step_results=[
-                    ExecutionStepResult(step_id="patch-ssti", scope="hot_change", action="ansible_hot_change", status="succeeded", exit_code=0)
+                    ExecutionStepResult(step_id="patch-ssti", scope="hot_change", action="primitive_action", status="succeeded", exit_code=0)
                 ],
                 summary="hot change applied",
             )
 
         flow = DeployFlow(
             root,
+            spec_path,
+            change_request=change_request,
+            mode=mode,
+            provider=provider,
             environ=environ,
             llm=llm,
             approval_gate=approval_gate,
@@ -300,7 +336,7 @@ async def test_lab_manager_hot_change_with_human_approval_gate_end_to_end(crew_c
             manager_runner=fake_mgr,
             operator_runner=fake_op,
         )
-        flow.kickoff(inputs={"spec_path": spec_path, "change_request": change_request, "mode": mode, "provider": provider})
+        flow.kickoff()
         return flow.state
 
     monkeypatch.setattr("crew.adapter.run_deploy_flow", fake_run_deploy_flow)

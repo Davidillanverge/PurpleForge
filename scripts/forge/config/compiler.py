@@ -31,6 +31,7 @@ from forge.core import (
     yaml_scalar,
 )
 from forge.infra.base import derive_v2_secrets
+from forge.primitives import compile_primitive_step
 from forge.spec.models import DeploymentProfile, LabSpecV2, MachineSpec, ParsedSpec
 
 from .drivers import compile_implementation, wrap_block_rescue
@@ -700,25 +701,52 @@ def _render_vulnerability_plays(
     parsed: ParsedSpec,
     machines_by_id: dict[str, MachineSpec],
     env_map: dict[str, str],
+    secrets: dict[str, Any] | None = None,
 ) -> list[dict[str, Any]]:
     plays: list[dict[str, Any]] = []
     for vuln in parsed.spec.vulnerabilities:
-        for mid in vuln.targets:
-            m = machines_by_id[mid]
-            tasks = compile_implementation(
-                vuln.implementation,
-                label=f"vuln:{vuln.id}->{mid}",
-                os_family=m.os.family,
-                env_vars=env_map,
-            )
-            plays.append(
-                {
-                    "name": f"PurpleForge | vuln | {vuln.id} ({','.join(vuln.mitre_attack)}) -> {mid}",
-                    "hosts": mid,
-                    "gather_facts": False,
-                    "tasks": wrap_block_rescue(tasks, label=f"vuln:{vuln.id}"),
-                }
-            )
+        if vuln.steps:
+            # Group sequential primitive steps by target machine while preserving order
+            for step_idx, step in enumerate(vuln.steps):
+                target_ids = [step.target] if step.target else list(vuln.targets)
+                for mid in target_ids:
+                    m = machines_by_id.get(mid)
+                    os_family = m.os.family if m else "linux"
+                    tasks = compile_primitive_step(
+                        step.primitive,
+                        step.params,
+                        label=f"vuln:{vuln.id}:step{step_idx}:{step.primitive}->{mid}",
+                        os_family=os_family,
+                        secrets=secrets,
+                        env_vars=env_map,
+                        supernet=parsed.spec.network.supernet,
+                    )
+                    plays.append(
+                        {
+                            "name": f"PurpleForge | vuln | {vuln.id} | {step.primitive} -> {mid}",
+                            "hosts": mid,
+                            "gather_facts": False,
+                            "tasks": wrap_block_rescue(tasks, label=f"vuln:{vuln.id}:{step.primitive}"),
+                        }
+                    )
+        elif vuln.implementation is not None:
+            for mid in vuln.targets:
+                m = machines_by_id.get(mid)
+                os_family = m.os.family if m else "linux"
+                tasks = compile_implementation(
+                    vuln.implementation,
+                    label=f"vuln:{vuln.id}->{mid}",
+                    os_family=os_family,
+                    env_vars=env_map,
+                )
+                plays.append(
+                    {
+                        "name": f"PurpleForge | vuln | {vuln.id} ({','.join(vuln.mitre_attack)}) -> {mid}",
+                        "hosts": mid,
+                        "gather_facts": False,
+                        "tasks": wrap_block_rescue(tasks, label=f"vuln:{vuln.id}"),
+                    }
+                )
     return plays
 
 
@@ -896,7 +924,7 @@ def generate_configuration(
 
     # Phase 5 & 6: Vulnerabilities & Flags
     late_phases: list[tuple[str, list[dict[str, Any]]]] = [
-        ("05-vulnerabilities.yml", _render_vulnerability_plays(parsed, machines_by_id, env_map)),
+        ("05-vulnerabilities.yml", _render_vulnerability_plays(parsed, machines_by_id, env_map, secrets=sec)),
         ("06-flags.yml", _render_flag_plays(parsed, machines_by_id, sec)),
     ]
     for filename, plays in late_phases:

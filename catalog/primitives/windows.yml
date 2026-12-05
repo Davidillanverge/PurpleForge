@@ -1,0 +1,57 @@
+category: windows
+description: Generic Windows host administration operations (registry, services, firewall, scheduled tasks).
+primitives:
+  - id: modify_registry
+    description: Create, modify, or delete a Windows registry value.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      path: { type: string, required: true, description: "Registry key path (e.g. HKLM:\\SYSTEM\\...)" }
+      name: { type: string, required: true, description: "Registry value name" }
+      data: { type: string, required: false, description: "Registry value data" }
+      type: { type: string, default: "dword", enum: ["dword", "qword", "string", "expandstring", "multistring", "binary"] }
+      state: { type: string, default: "present", enum: ["present", "absent"] }
+
+  - id: configure_service
+    description: Create, reconfigure, start, stop, or adjust permissions on a Windows service.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      name: { type: string, required: true, description: "Windows service name" }
+      display_name: { type: string, required: false }
+      bin_path: { type: string, required: false, description: "Executable path and arguments" }
+      start_mode: { type: string, default: "auto", enum: ["auto", "manual", "disabled", "delayed"] }
+      state: { type: string, default: "started", enum: ["started", "stopped", "restarted", "absent"] }
+      run_as: { type: string, required: false, description: "Service account (e.g. LocalSystem)" }
+      dacl_sddl: { type: string, required: false, description: "Optional SDDL descriptor applied via sc.exe sdset" }
+
+  - id: configure_firewall
+    description: Create or remove a Windows Defender Firewall rule.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      rule_name: { type: string, required: true }
+      direction: { type: string, default: "in", enum: ["in", "out"] }
+      action: { type: string, default: "allow", enum: ["allow", "block"] }
+      protocol: { type: string, default: "tcp", enum: ["tcp", "udp", "any"] }
+      local_port: { type: string, required: false }
+      remote_ip: { type: string, default: "any" }
+      profiles: { type: array, items: string, default: ["domain", "private", "public"] }
+      state: { type: string, default: "present", enum: ["present", "absent"] }
+
+  - id: create_scheduled_task
+    description: Create or update a Windows Scheduled Task.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      name: { type: string, required: true }
+      executable: { type: string, required: true }
+      arguments: { type: string, default: "" }
+      run_as: { type: string, default: "SYSTEM" }
+      frequency: { type: string, default: "minute", enum: ["minute", "hourly", "daily", "boot", "logon"] }
+      interval: { type: integer, default: 5 }
+      state: { type: string, default: "present", enum: ["present", "absent"] }

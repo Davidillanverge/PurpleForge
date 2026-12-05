@@ -134,3 +134,6 @@ def run_report_writer(
         fallback.markdown = result.raw
         fallback.metadata["mode"] = "llm_raw"
     return fallback
+
+
+generate_report = run_report_writer

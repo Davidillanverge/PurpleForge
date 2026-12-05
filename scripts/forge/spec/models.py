@@ -293,11 +293,21 @@ class MitigationSpec(_Strict):
     summary: str = Field(min_length=1)
 
 
+class PrimitiveStep(_Strict):
+    """One atomic action from ``catalog/primitives/`` composed by ``vuln_creator`` or ``lab_manager``."""
+
+    primitive: str = Field(min_length=1, description="Primitive id from catalog/primitives/ (e.g. create_user, configure_spn, modify_registry)")
+    target: str | None = Field(default=None, description="Optional machine id override; defaults to vulnerability targets")
+    params: dict[str, Any] = Field(default_factory=dict)
+    rollback_params: dict[str, Any] | None = None
+    description: str = ""
+
+
 class VulnerabilitySpec(_Strict):
     id: str = Field(pattern=r"^[a-z0-9][a-z0-9-]*$")
     name: str = Field(min_length=1)
     severity: Literal["low", "medium", "high", "critical"] = "high"
-    mitre_attack: list[str] = Field(min_length=1)
+    mitre_attack: list[str] = Field(default_factory=list)
     targets: list[str] = Field(min_length=1, description="Machine IDs where this vuln/misconfig lands")
     depends_on: list[str] = Field(
         default_factory=list,
@@ -306,7 +316,11 @@ class VulnerabilitySpec(_Strict):
     change_scope: Literal["hot_change", "infra_change"] = "hot_change"
     neutralized_by: list[str] = Field(default_factory=list)
     mitigate: MitigationSpec
-    implementation: ImplementationSpec
+    steps: list[PrimitiveStep] = Field(
+        default_factory=list,
+        description="Ordered atomic primitives from catalog/primitives/ that materialize this vulnerability",
+    )
+    implementation: ImplementationSpec | None = None
     validation: VulnValidationSpec = Field(default_factory=VulnValidationSpec)
 
 

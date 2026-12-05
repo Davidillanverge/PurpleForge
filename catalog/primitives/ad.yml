@@ -1,0 +1,107 @@
+category: ad
+description: Generic Active Directory directory-object, permission, SPN, trust, GPO, and ADCS operations.
+primitives:
+  - id: create_user
+    description: Create or update an Active Directory domain user with configurable flags and password policy.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      domain: { type: string, required: true, description: "AD domain FQDN (e.g. corp.local)" }
+      username: { type: string, required: true, description: "sAMAccountName" }
+      display_name: { type: string, required: false }
+      ou: { type: string, required: false, description: "Target OU distinguished name" }
+      description: { type: string, default: "" }
+      password_policy: { type: string, default: "generated_strong", enum: ["generated_strong", "crackable_wordlist", "explicit"] }
+      explicit_password: { type: string, required: false }
+      dont_require_preauth: { type: boolean, default: false }
+      trusted_for_delegation: { type: boolean, default: false }
+      password_never_expires: { type: boolean, default: true }
+      enabled: { type: boolean, default: true }
+
+  - id: create_group
+    description: Create an Active Directory security or distribution group.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      domain: { type: string, required: true }
+      name: { type: string, required: true }
+      ou: { type: string, required: false }
+      scope: { type: string, default: "Global", enum: ["DomainLocal", "Global", "Universal"] }
+      category: { type: string, default: "Security", enum: ["Security", "Distribution"] }
+      description: { type: string, default: "" }
+
+  - id: add_group_member
+    description: Add one or more AD principals (users, groups, computers) to an Active Directory group.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      domain: { type: string, required: true }
+      group: { type: string, required: true }
+      members: { type: array, items: string, required: true }
+
+  - id: set_ad_permission
+    description: Grant or revoke Active Directory ACL permissions on a target object DN.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      domain: { type: string, required: true }
+      principal: { type: string, required: true, description: "sAMAccountName of user or group receiving permission" }
+      target_dn: { type: string, required: true, description: "DistinguishedName of target AD object" }
+      rights: { type: array, items: string, required: true, description: "ActiveDirectoryRights values (e.g. GenericAll, WriteDacl, ExtendedRight)" }
+      access_type: { type: string, default: "Allow", enum: ["Allow", "Deny"] }
+      extended_right_guid: { type: string, required: false, description: "Optional ObjectType GUID for extended/property rights" }
+
+  - id: configure_spn
+    description: Add or remove Service Principal Names (SPNs) on an AD user or computer account.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      domain: { type: string, required: true }
+      account: { type: string, required: true, description: "sAMAccountName of account" }
+      spns: { type: array, items: string, required: true }
+      state: { type: string, default: "present", enum: ["present", "absent"] }
+
+  - id: configure_trust
+    description: Configure an Active Directory domain or forest trust relationship.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: false
+    params:
+      source_domain: { type: string, required: true }
+      target_domain: { type: string, required: true }
+      trust_type: { type: string, default: "external", enum: ["external", "forest", "shortcut"] }
+      direction: { type: string, default: "bidirectional", enum: ["bidirectional", "inbound", "outbound"] }
+      sid_filtering: { type: boolean, default: true }
+      trust_password: { type: string, required: false }
+
+  - id: configure_gpo
+    description: Create or update a Group Policy Object, apply registry values, and link to an OU/domain.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: true
+    params:
+      domain: { type: string, required: true }
+      gpo_name: { type: string, required: true }
+      link_target: { type: string, required: false, description: "OU or Domain DN to link GPO" }
+      registry_key: { type: string, required: false }
+      value_name: { type: string, required: false }
+      value_type: { type: string, default: "DWord" }
+      value: { type: string, required: false }
+
+  - id: configure_adcs_template
+    description: Create or modify an AD Certificate Services (ADCS) certificate template attribute/ACL.
+    os_families: [windows]
+    idempotent: true
+    rollback_supported: false
+    params:
+      template_name: { type: string, required: true }
+      base_template: { type: string, default: "User" }
+      name_flag: { type: integer, required: false, description: "msPKI-Certificate-Name-Flag value" }
+      enrollment_flag: { type: integer, required: false, description: "msPKI-Enrollment-Flag value" }
+      enroll_principals: { type: array, items: string, required: false }
+      publish: { type: boolean, default: true }
