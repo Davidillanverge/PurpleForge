@@ -71,13 +71,21 @@ async def create_lab(
 ) -> Lab:
     if await repo.get_lab_by_name(session, principal.tenant, name):
         raise LabExists(f"lab {name!r} already exists")
+    explicit_spec = bool(spec_path)
     for candidate in (f"specs/{name}.spec.yml", f"specs/{name}.yml"):
         if not spec_path and (settings.repo_root / candidate).is_file():
             spec_path = candidate
             break
     data = None
     if spec_path:
-        _, data = resolve_spec(settings.repo_root, spec_path, name)
+        try:
+            _, data = resolve_spec(settings.repo_root, spec_path, name)
+        except SpecError:
+            if explicit_spec:
+                raise
+            # Stale/broken auto-discovered file from a failed previous run: ignore and start as draft
+            spec_path = None
+            data = None
     lab = await repo.create_lab(
         session,
         principal.tenant,

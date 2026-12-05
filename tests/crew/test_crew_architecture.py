@@ -78,7 +78,7 @@ def test_agent_tool_lane_separation(tmp_path):
     assert not ({"write_file", "bash", "forge"} & dv_names)
 
     sc_names = {t.name for t in spec_creator_tools(tmp_path, "demo")}
-    assert {"read_file", "write_file", "edit_file"} == sc_names
+    assert {"read_file", "write_file", "edit_file", "spec_schema_check"} == sc_names
     assert "spec_validate" not in sc_names  # no static blocking validation in translator path
 
     vc_names = {t.name for t in vuln_creator_tools(tmp_path, "demo")}

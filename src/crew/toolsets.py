@@ -31,6 +31,7 @@ from core.policies import DEPLOY_BASH_DENY, READONLY_BASH, REFERENCE_HOSTS, VALI
 from crew.tools.bash_tool import PFBashTool
 from crew.tools.engine_tools import (
     PFHotChangeTool,
+    PFSpecSchemaCheckTool,
     PFSpecValidateTool,
     PFStateDiffTool,
     PFValidationProbeTool,
@@ -90,6 +91,7 @@ def spec_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
         PFFileReadTool(repo_root, [repo_root]),
         PFFileWriteTool(repo_root, writable),
         PFFileEditTool(repo_root, writable),
+        PFSpecSchemaCheckTool(repo_root),
     ]
 
 
@@ -105,6 +107,7 @@ def vuln_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
         PFFileReadTool(repo_root, [repo_root]),
         PFFileWriteTool(repo_root, writable),
         PFFileEditTool(repo_root, writable),
+        PFSpecSchemaCheckTool(repo_root),
     ]
 
 

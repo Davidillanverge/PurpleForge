@@ -40,6 +40,33 @@ def write_json_schema(path: Path) -> Path:
     return path
 
 
+def _safe_load_yaml_with_backslash_repair(text: str) -> Any:
+    """Parse YAML, surgically escaping unescaped Windows/AD backslashes (e.g. ``CORP\\svc``)
+    inside double-quoted scalars when PyYAML reports ``found unknown escape character``."""
+    try:
+        return yaml.safe_load(text)
+    except yaml.scanner.ScannerError as exc:
+        if "unknown escape character" not in str(exc):
+            raise
+        cur = text
+        for _ in range(500):
+            try:
+                return yaml.safe_load(cur)
+            except yaml.scanner.ScannerError as inner:
+                if "unknown escape character" not in str(inner) or inner.problem_mark is None:
+                    raise
+                idx = inner.problem_mark.index
+                # PyYAML points either at the backslash or the char right after it
+                if 0 <= idx < len(cur) and cur[idx] == "\\":
+                    pos = idx
+                elif idx > 0 and cur[idx - 1] == "\\":
+                    pos = idx - 1
+                else:
+                    raise
+                cur = cur[:pos] + "\\" + cur[pos:]
+        return yaml.safe_load(cur)
+
+
 def load_raw_spec(source: Path | str | dict[str, Any]) -> dict[str, Any]:
     if isinstance(source, dict):
         return source
@@ -48,7 +75,7 @@ def load_raw_spec(source: Path | str | dict[str, Any]) -> dict[str, Any]:
         raise SpecValidationError([f"spec file not found: {source}"])
     text = p.read_text(encoding="utf-8")
     try:
-        data = json.loads(text) if p.suffix.lower() == ".json" else yaml.safe_load(text)
+        data = json.loads(text) if p.suffix.lower() == ".json" else _safe_load_yaml_with_backslash_repair(text)
     except Exception as exc:
         raise SpecValidationError([f"failed to parse {p}: {exc}"]) from exc
     if not isinstance(data, dict):

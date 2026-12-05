@@ -77,6 +77,44 @@ class PFSpecValidateTool(BaseTool):
         )
 
 
+class PFSpecSchemaCheckTool(BaseTool):
+    """Pure LabSpecV2 Pydantic schema check (no static business-rule or defense-reconciliation blocking)."""
+
+    name: str = "spec_schema_check"
+    description: str = (
+        "Check YAML syntax and LabSpecV2 Pydantic field names/types (no static defense or business-rule blocking). "
+        "Always call this after writing or editing specs/<lab_id>.spec.yml and fix any reported field errors."
+    )
+    args_schema: type[BaseModel] = SpecValidateInput
+
+    _repo_root: Path = PrivateAttr()
+    _guard: PathGuard = PrivateAttr()
+
+    def __init__(self, repo_root: Path, **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        self._repo_root = Path(repo_root).resolve()
+        self._guard = PathGuard(self._repo_root, [self._repo_root / "specs", self._repo_root / "generated"])
+
+    def _run(self, spec_path: str) -> str:
+        try:
+            resolved = self._guard.resolve(spec_path)
+        except PermissionError as exc:
+            return f"refused: {exc}"
+        try:
+            parsed = load_spec_unvalidated(resolved)
+        except Exception as exc:  # noqa: BLE001
+            return f"SCHEMA_ERROR:\n{truncate(str(exc), 4000)}"
+        return json.dumps(
+            {
+                "schema_ok": True,
+                "lab_id": parsed.spec.metadata.id,
+                "machines": len(parsed.spec.machines),
+                "vulnerabilities": len(parsed.spec.vulnerabilities),
+            },
+            indent=2,
+        )
+
+
 # --------------------------------------------------------------------------- State Diff
 
 
