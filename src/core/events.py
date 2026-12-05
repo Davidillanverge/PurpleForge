@@ -19,6 +19,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from llm.provider import Message, Usage
+
 log = logging.getLogger(__name__)
 
 
@@ -28,6 +30,17 @@ class RunStatus(str, Enum):
     REFUSED = "refused"
     FAILED = "failed"
     CANCELLED = "cancelled"
+
+
+class AgentResult(BaseModel):
+    run_id: str
+    agent: str
+    status: RunStatus
+    output: str = ""
+    error: str | None = None
+    turns: int = 0
+    usage: Usage = Field(default_factory=Usage)
+    messages: list[Message] = Field(default_factory=list)
 
 
 class EventType(str, Enum):

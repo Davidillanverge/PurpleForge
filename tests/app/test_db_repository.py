@@ -98,7 +98,7 @@ async def test_failure_records_error_and_only_exit_is_teardown(session):
 
 def test_failed_is_only_entered_from_live_operations():
     sources = {s for s, t in LAB_TRANSITIONS.items() if LabState.FAILED in t}
-    assert sources == {LabState.DEPLOYING, LabState.VALIDATING, LabState.DESTROYING}
+    assert sources == {LabState.DEPLOYING, LabState.VALIDATING, LabState.MODIFYING, LabState.DESTROYING}
 
 
 # --------------------------------------------------------------------------- tenants

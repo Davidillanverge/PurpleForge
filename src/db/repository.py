@@ -19,9 +19,9 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agents.engine import AgentResult, ApprovalRequest
-from agents.events import AgentEvent as EngineEvent
-from agents.events import EventType
+from core.approvals import ApprovalRequest
+from core.events import AgentEvent as EngineEvent
+from core.events import AgentResult, EventType
 from db.base import utcnow
 from db.crypto import SecretCipher
 from db.models import AgentEvent, AgentRun, Approval, IntegrationConfig, Lab, LabTransition, ProviderConfig

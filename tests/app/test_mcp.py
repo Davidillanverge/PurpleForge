@@ -17,7 +17,7 @@ import pytest
 from _appkit import ALICE
 from fastmcp import Client
 
-from agents import deploy_operator
+from core import policies as deploy_policies
 from api.broker import EventBroker
 from api.settings import AppSettings
 from api.sse import StreamEnd, StreamEvent, iter_run_events
@@ -52,7 +52,7 @@ async def mcp_client(ctx):
 
 @pytest.fixture
 def toolchain(monkeypatch):
-    monkeypatch.setattr(deploy_operator.shutil, "which", lambda b: f"/usr/bin/{b}")
+    monkeypatch.setattr(deploy_policies.shutil, "which", lambda b: f"/usr/bin/{b}")
 
 
 async def call(client, tool, **args) -> str:
@@ -236,7 +236,7 @@ async def test_failed_deploy_then_teardown(mcp_client, ctx, repo_root, toolchain
 
 
 async def test_deploy_refused_without_toolchain(mcp_client, ctx, monkeypatch):
-    monkeypatch.setattr(deploy_operator.shutil, "which", lambda b: None)
+    monkeypatch.setattr(deploy_policies.shutil, "which", lambda b: None)
     await _approved_lab(mcp_client, ctx)
     out = await call(mcp_client, "lab_deploy", lab=LAB)
     assert out.startswith("ERROR") and "missing on PATH" in out

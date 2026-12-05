@@ -17,7 +17,7 @@ from __future__ import annotations
 from fastmcp import FastMCP
 
 from agents.definitions import load_agent_definition
-from agents.deploy_operator import Mode
+from core.policies import Mode
 from db import repository as repo
 from mcp_server import ops
 from mcp_server.context import get_context

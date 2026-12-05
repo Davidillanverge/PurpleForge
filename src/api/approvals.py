@@ -11,7 +11,7 @@ from collections.abc import Awaitable, Callable
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agents.engine import ApprovalDecision, ApprovalRequest
+from core.approvals import ApprovalDecision, ApprovalRequest
 from db import repository as repo
 from db.session import transaction
 from db.states import ApprovalStatus

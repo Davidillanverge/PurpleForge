@@ -21,7 +21,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agents.events import EventType
+from core.events import EventType
 from api.broker import Broker
 from db import repository as repo
 

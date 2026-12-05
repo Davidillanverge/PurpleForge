@@ -17,12 +17,14 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
-from agents.deploy_operator import Mode, missing_prerequisites
-from agents.events import EventType
-from agents.tools import ForgeInput, ForgeTool, truncate
+from agents.tools import ForgeInput, ForgeTool
 from api import integrations, services
 from api.registry import DEPLOYER, DESIGNER, TEARDOWN, VALIDATOR, AgentSpec, OutcomeContext, _resolve_lab_spec
+from core.approvals import ApprovalRequest
+from core.events import EventType
 from core.outcomes import Outcome, deploy_outcome, teardown_outcome, validate_outcome
+from core.policies import Mode, missing_prerequisites
+from core.security import truncate
 from db import repository as repo
 from db.base import utcnow
 from db.models import AgentRun, Lab
@@ -292,8 +294,6 @@ async def gated(ctx: McpContext, name: str, mode: Mode) -> tuple[AgentRun, uuid.
     call = ToolCall(id=f"mcp-{uuid.uuid4().hex[:12]}", name="forge", arguments={"subcommand": sub, "args": args})
     await rec.emit(EventType.TOOL_CALL, id=call.id, name=call.name, arguments=call.arguments)
     await rec.emit(EventType.APPROVAL_REQUESTED, id=call.id, name=call.name, arguments=call.arguments, reason=reason)
-    from agents.engine import ApprovalRequest  # noqa: E402 — deferred to avoid circular
-
     async with transaction(ctx.sessionmaker) as s:
         approval = await repo.create_approval(
             s, ctx.tenant, ApprovalRequest(run_id=str(run.id), agent=spec.name, tool_call=call, reason=reason)

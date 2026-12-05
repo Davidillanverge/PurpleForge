@@ -7,7 +7,7 @@ import json
 import httpx
 import pytest
 
-from agents.tools import scrub_env
+from core.security import scrub_env
 from llm import (
     GeminiProvider,
     InvalidRequestError,

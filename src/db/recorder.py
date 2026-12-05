@@ -17,7 +17,7 @@ from typing import Any
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agents.events import AgentEvent, EventType
+from core.events import AgentEvent, EventType
 from db import repository as repo
 from db.session import transaction
 

@@ -1,4 +1,8 @@
-"""Agent runtime: engine loop, tools, budget, events and concrete agents."""
+"""Minimal agent tool-execution runtime for CLI subscription brains (Claude Code / Copilot) and MCP.
+
+The primary agentic orchestration engine lives in ``src/crew/`` (CrewAI Flows + Crews).
+Shared event/approval/policy contracts live in ``src/core/``.
+"""
 
 from agents.budget import Budget, BudgetLimits
 from agents.engine import (
@@ -12,7 +16,6 @@ from agents.engine import (
 )
 from agents.events import AgentEvent, EventType
 from agents.tools import BashTool, FileReadTool, FileWriteTool, ForgeTool, Tool, ToolResult
-from agents.validator import ValidatorAgent
 
 __all__ = [
     "AgentEngine",
@@ -31,6 +34,5 @@ __all__ = [
     "RunStatus",
     "Tool",
     "ToolResult",
-    "ValidatorAgent",
     "relay_failover",
 ]

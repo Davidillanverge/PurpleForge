@@ -28,8 +28,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agents import background
 from agents.definitions import load_agent_definition
-from agents.engine import AgentResult, ApprovalDecision, ApprovalRequest, RunStatus, relay_failover
-from agents.events import AgentEvent
+from agents.engine import relay_failover
 from api import claude_brain, copilot_brain, integrations
 from api.approvals import expire_pending_for_run
 from api.auth import Principal
@@ -37,6 +36,8 @@ from api.broker import Broker
 from api.cli_brain import CliBrain
 from api.registry import AgentContext, AgentPreconditionError, AgentSpec, OutcomeContext, PreparedRun
 from api.settings import AppSettings
+from core.approvals import ApprovalDecision, ApprovalRequest
+from core.events import AgentEvent, AgentResult, RunStatus
 from db import repository as repo
 from db.base import utcnow
 from db.crypto import SecretCipher

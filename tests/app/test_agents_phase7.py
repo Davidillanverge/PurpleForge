@@ -14,7 +14,7 @@ import pytest
 from _appkit import ALICE, engine_registry, seed_lab, wait_for
 from _fakes import ScriptedLLM, call, reply
 
-from agents import deploy_operator
+from core import policies as deploy_policies
 from api.forge_ops import compile_and_guardrail
 
 SPEC = "specs/winrm-validate-lab.yml"
@@ -33,7 +33,7 @@ async def app_client(make_app):
 @pytest.fixture
 def toolchain(monkeypatch):
     """Pretend the operator toolchain is installed (the stubs below do the 'work')."""
-    monkeypatch.setattr(deploy_operator.shutil, "which", lambda b: f"/usr/bin/{b}")
+    monkeypatch.setattr(deploy_policies.shutil, "which", lambda b: f"/usr/bin/{b}")
 
 
 async def _render(repo_root, *, deploy_exit=0, teardown_exit=0):
@@ -176,7 +176,7 @@ async def test_deploy_agent_cannot_act_on_another_lab(app_client, llms, repo_roo
 
 
 async def test_deploy_refused_without_toolchain(app_client, llms, monkeypatch):
-    monkeypatch.setattr(deploy_operator.shutil, "which", lambda b: None)
+    monkeypatch.setattr(deploy_policies.shutil, "which", lambda b: None)
     lab = await seed_lab(app_client.app, LAB, "approved")
     llms.items.append(ScriptedLLM())
     r = await app_client.post("/api/runs", json={"agent": "deploy-operator", "lab_id": str(lab.id)})
@@ -306,14 +306,3 @@ async def test_registry_exposes_all_agents(app_client):
         "deploy-operator-teardown",
         "catalog-author",
     ]
-
-
-def test_designer_task_points_at_schema_and_known_good_examples(repo_root):
-    from agents.lab_designer import LabDesignerAgent
-
-    (repo_root / "specs" / "aaa-broken.yml").write_text("lab: {name: aaa-broken}\n")  # a half-written user spec
-    agent = LabDesignerAgent(None, repo_root=repo_root)  # type: ignore[arg-type]
-    task = agent.task("new-lab", "small AD", existing=False)
-    assert "specs/schema/lab-spec.schema.json" in task
-    assert "`specs/winrm-validate-lab.yml`" in task and "aaa-broken" not in task
-    assert "winrm-validate-lab.yml" not in agent.task("winrm-validate-lab", "x", existing=True).split("shape")[1][:120]

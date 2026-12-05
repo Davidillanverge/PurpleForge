@@ -31,7 +31,7 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from agents.events import EventType
+from core.events import EventType
 from api import integrations
 from api.auth import Principal
 from api.forge_ops import resolve_spec

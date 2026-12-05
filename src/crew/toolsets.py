@@ -21,6 +21,7 @@ from crewai.tools import BaseTool
 
 from core.approvals import ApprovalGate
 from core.events import EventEmitter
+from core.policies import DEPLOY_BASH_DENY, READONLY_BASH, REFERENCE_HOSTS, VALIDATOR_BASH_DENY
 from crew.tools.bash_tool import PFBashTool
 from crew.tools.engine_tools import (
     PFHotChangeTool,
@@ -33,38 +34,6 @@ from crew.tools.forge_tool import PFForgeTool
 from crew.tools.search_tools import PFGlobTool, PFGrepTool
 from crew.tools.web_fetch_tool import PFWebFetchTool
 from forge.validation import ProbeRunner
-
-REFERENCE_HOSTS = ("attack.mitre.org", "github.com", "raw.githubusercontent.com", "learn.microsoft.com")
-
-READONLY_BASH = (
-    r"^(ls|cat|head|tail|wc|stat|du|df|pwd|which|file|jq|grep)(\s|$)",
-    r"^terraform(\s+-chdir=\S+)?\s+(show|output|state\s+(list|show)|validate|version|providers)(\s|$)",
-    r"^az\s+account\s+show(\s|$)",
-    r"^az\s+([a-z-]+\s+){1,3}(show|list)(\s|$)",
-    r"^aws\s+[a-z0-9-]+\s+(describe|list|get)-[a-z0-9-]+(\s|$)",
-    r"^wg\s+show(\s|$)",
-    r"^ping\s+-c\s*\d+\s",
-    r"^docker\s+(ps|logs|inspect)(\s|$)",
-)
-
-DEPLOY_BASH_DENY = (
-    r"(^|[\s;&|(])(env|printenv|export|set)(\s|$)",
-    r"\.env\b",
-    r"\.aws/|\.azure/|\.kube/",
-    r"credentials",
-    r"get-access-token|secretsmanager|get-secret-value|ssm\s+get-parameter|keyvault\s+secret",
-    r"--skip-guardrail",
-    r"\bgit\s+(push|commit|reset|checkout|clean)\b",
-)
-
-VALIDATOR_BASH_DENY = (
-    r"\bterraform\b",
-    r"\bansible-playbook\b",
-    r"(^|[\s;&|(])(az|aws|gcloud|pvesh|qm)\s",
-    r"\bforge\s+(deploy|teardown|destroy|reset|stop|start|restart)\b",
-    r"\b(deploy|teardown|rollback|reset|stop|start)\.sh\b",
-    r"\bgit\s+(push|commit|reset|checkout|clean)\b",
-)
 
 
 def lab_designer_tools(repo_root: Path) -> list[BaseTool]:

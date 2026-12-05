@@ -21,7 +21,7 @@ from __future__ import annotations
 
 from enum import Enum
 
-from agents.engine import RunStatus
+from core.events import RunStatus
 
 
 class LabState(str, Enum):

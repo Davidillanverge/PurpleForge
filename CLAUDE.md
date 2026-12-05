@@ -8,13 +8,15 @@ Vulnerable-AD, ansible-lockdown) en vez de reinventar despliegue/hardening de
 Windows. La población ya no usa BadBlood: la genera `scripts/population.py`.
 
 - `README.md` — uso.
-- `.claude/agents/README.md` — sistema de agentes.
-- `scripts/forge/` — lógica determinista (compilar, reconciliar, plan de
-  IPs, coste, guardrail, destroy), un paquete Python: `core` (constantes/
-  utilidades), `catalog` (loaders), `planning` (validación/resolución/planes),
-  `render` (planes→artefactos), `lifecycle` (deploy/teardown/destroy),
-  `validate` (validación en vivo + ad-inventory) y `__init__` (CLI). **Nunca la
-  reimplementes en prompts.**
+- `.claude/agents/README.md` — definiciones de agentes (usadas por los CLI brains y MCP).
+- `src/crew/` — **motor agéntico principal basado en CrewAI Flows + Crews** (Python 3.12):
+  - `DesignFlow` + `crew-design` (`lab-designer` → `ctf-designer` → `spec-creator`) → genera `LabSpec v2` open-world, valida con `SpecParser`, genera Terraform/Ansible y produce reporte con `report-writer`.
+  - `DeployFlow` + `crew-deploy` (`lab-validator` 3 niveles, `lab-manager` Desired vs Actual + `ChangePlan`, `deploy-operator` detrás de `ApprovalGate` fail-closed + `READONLY_BASH`) + `report-writer` independiente.
+  - `llm_bridge.py`: resuelve `crewai.LLM` desde `ProviderConfig` del tenant en BD/UI (Anthropic / Gemini / Ollama, con fallback a `.env`).
+- `src/core/` — contratos compartidos (`events.py`, `approvals.py`, `policies.py`, `security.py`, `outcomes.py`) consumidos por CrewAI, los CLI brains (`claude-subscription`, `copilot-subscription` sobre `src/agents/`), el servidor MCP (`src/mcp_server/`) y la API/BD (`src/api/`, `src/db/`).
+- `scripts/forge/` — motor determinista:
+  - **Arquitectura v2 open-world** (Windows + Linux, independiente de proveedor y sin catálogo obligatorio de vulnerabilidades): `spec/` (`LabSpecV2`, `DeploymentProfile`, `SpecParser`, `reconciler`), `artifacts/` (`ArtifactResolver` con SHA-256, separado del dominio Red Team), `infra/` (`ProviderBackend` AWS/Azure/Proxmox + `linux.tf`), `config/` (drivers genéricos `powershell`/`bash`/`file_template`/`registry`/`ad_declarative`/`ansible_tasks` + `hot_change.py`), `state/` (`ActualStateSnapshot` + `DriftReport`), `validation/` (`ValidationExecutor` 3 niveles: infra, config, escenario).
+  - **Core determinista clásico**: `core`, `catalog`, `planning`, `render`, `lifecycle`, `validate`, `from_exercise` y `__init__` (CLI). **Nunca reimplementes la lógica determinista en prompts.**
 
 ## Reglas invariantes
 

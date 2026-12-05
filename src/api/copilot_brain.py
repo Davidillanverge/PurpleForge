@@ -26,7 +26,7 @@ import shutil
 from pathlib import Path
 from typing import Any
 
-from agents.events import EventType
+from core.events import EventType
 from api.cli_brain import MCP_SERVER_NAME, CliBrain, Emit, StreamState, single_user_reason
 from api.settings import AppSettings
 

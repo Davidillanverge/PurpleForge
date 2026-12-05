@@ -31,23 +31,12 @@ from agents.budget import Budget, BudgetLimits
 from agents.events import EventCallback, EventEmitter, EventType
 from agents.tools import Tool, ToolResult, truncate
 from core.approvals import ApprovalDecision, ApprovalRequest, Approver
-from core.events import RunStatus
+from core.events import AgentResult, RunStatus
 from llm.pool import FailoverEvent
 from llm.provider import LLMProvider, Message, ProviderError, Role, StopReason, ToolCall, Usage
 
 #: Max chars of a tool result copied into the event stream (the model still gets it whole).
 EVENT_RESULT_PREVIEW = 4_000
-
-
-class AgentResult(BaseModel):
-    run_id: str
-    agent: str
-    status: RunStatus
-    output: str = ""
-    error: str | None = None
-    turns: int = 0
-    usage: Usage = Field(default_factory=Usage)
-    messages: list[Message] = Field(default_factory=list)
 
 
 # --------------------------------------------------------------------------- failover relay

@@ -23,12 +23,10 @@ from typing import Any
 import yaml
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from agents.engine import AgentResult, Approver, RunStatus
-from agents.events import EventCallback
 from api import integrations
 from api.forge_ops import SpecError, resolve_spec, run_forge
-from core.approvals import ApprovalGate
-from core.events import EventEmitter
+from core.approvals import ApprovalGate, Approver
+from core.events import AgentResult, EventCallback, EventEmitter, RunStatus
 from core.outcomes import (
     Outcome,
     deploy_outcome,

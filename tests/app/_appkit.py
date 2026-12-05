@@ -185,15 +185,14 @@ def _engine_spec(prod_spec, prepare_fn):
 def _engine_deploy_prepare(mode):
     def prepare(ctx):
         from agents.background import make_forge_wait_tool
-        from agents.deploy_operator import DEPLOY_BASH_DENY, FORGE_BY_MODE, READONLY_BASH
         from agents.tools import BashTool
+        from core.policies import DEPLOY_BASH_DENY, FORGE_BY_MODE, READONLY_BASH, Mode, missing_prerequisites
 
         assert ctx.lab is not None
         from api.registry import AgentPreconditionError, _resolve_lab_spec
 
         if not ctx.lab.spec_path:
             raise AgentPreconditionError("lab has no spec_path")
-        from agents.deploy_operator import Mode, missing_prerequisites
 
         m = Mode(mode)
         spec_rel, lab_name, provider = _resolve_lab_spec(ctx.repo_root, ctx.lab.spec_path)
@@ -274,8 +273,8 @@ def _engine_designer_prepare(ctx):
 
 
 def _engine_catalog_prepare(ctx):
-    from agents.catalog_author import CatalogCheckTool
     from agents.tools import FileEditTool, FileWriteTool
+    from agents.toolsets import CatalogCheckTool
     from api.registry import AgentPreconditionError
 
     if not ctx.instructions.strip():

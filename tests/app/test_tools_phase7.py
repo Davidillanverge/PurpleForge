@@ -9,15 +9,6 @@ from pathlib import Path
 import httpx
 import pytest
 
-from agents.catalog_author import CatalogCheckInput, CatalogCheckTool
-from agents.deploy_operator import (
-    DEPLOY_BASH_DENY,
-    READONLY_BASH,
-    DeployOperatorAgent,
-    DeployPreconditionError,
-    Mode,
-    missing_prerequisites,
-)
 from agents.tools import (
     BashInput,
     BashTool,
@@ -32,6 +23,8 @@ from agents.tools import (
     WebFetchInput,
     WebFetchTool,
 )
+from agents.toolsets import CatalogCheckInput, CatalogCheckTool, build_toolset
+from core.policies import DEPLOY_BASH_DENY, READONLY_BASH, Mode, missing_prerequisites
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -209,27 +202,16 @@ def test_missing_prerequisites_by_provider_and_mode():
     assert missing_prerequisites("azure", Mode.DEPLOY, which=everything) == []
 
 
-def test_deploy_preflight_names_what_is_missing(tmp_path):
-    agents_dir = tmp_path / ".claude" / "agents"
-    agents_dir.mkdir(parents=True)
-    shutil.copy(REPO_ROOT / ".claude" / "agents" / "deploy-operator.md", agents_dir)
-    (tmp_path / "specs").mkdir()
-    (tmp_path / "specs" / "x.yml").write_text("lab:\n  name: x-lab\n  provider: aws\n")
-    agent = DeployOperatorAgent(None, repo_root=tmp_path)  # type: ignore[arg-type]
-    with pytest.raises(DeployPreconditionError, match="missing on PATH: .*terraform.*aws"):
-        agent.lab_context("specs/x.yml", Mode.DEPLOY, which=lambda _b: None)
-    assert agent.lab_context("specs/x.yml", Mode.DEPLOY, which=lambda b: b) == ("specs/x.yml", "x-lab", "aws")
-    with pytest.raises(DeployPreconditionError, match="generated/x-lab"):
-        agent.lab_context("specs/x.yml", Mode.TEARDOWN, which=lambda b: b)
+def test_deploy_preflight_names_what_is_missing():
+    miss = missing_prerequisites("aws", Mode.DEPLOY, which=lambda _b: None)
+    assert "terraform" in miss and "aws" in miss and "wg-quick" in miss
+    assert missing_prerequisites("aws", Mode.DEPLOY, which=lambda b: b) == []
 
 
 def test_deploy_tools_by_mode(tmp_path):
-    (tmp_path / ".claude" / "agents").mkdir(parents=True)
-    shutil.copy(REPO_ROOT / ".claude" / "agents" / "deploy-operator.md", tmp_path / ".claude" / "agents")
-    agent = DeployOperatorAgent(None, repo_root=tmp_path)  # type: ignore[arg-type]
-    deploy = {t.name: t for t in agent.build_tools("specs/x.yml", Mode.DEPLOY)}
-    teardown = {t.name: t for t in agent.build_tools("specs/x.yml", Mode.TEARDOWN)}
-    assert "write_file" not in deploy and "edit_file" not in deploy  # md: Bash, Read, Grep, Glob
+    deploy = {t.name: t for t in build_toolset("deploy-operator", tmp_path, spec_path="specs/x.yml")}
+    teardown = {t.name: t for t in build_toolset("deploy-operator-teardown", tmp_path, spec_path="specs/x.yml")}
+    assert "write_file" not in deploy and "edit_file" not in deploy
     assert deploy["forge"].allowed == {"lab-spec", "generate", "guardrail", "deploy"}
     assert teardown["forge"].allowed == {"teardown"}  # a deploy run can't tear down, and vice versa
 

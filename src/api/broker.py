@@ -25,7 +25,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Any
 
-from agents.events import AgentEvent
+from core.events import AgentEvent
 
 log = logging.getLogger(__name__)
 

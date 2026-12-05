@@ -63,7 +63,8 @@ async def test_run_tokens_update_live_and_show_in_the_ui(client, llms):
     import asyncio
 
     for _ in range(200):
-        if await tokens_now() == 100:
+        approvals = (await client.get("/api/approvals")).json()
+        if await tokens_now() == 100 and approvals:
             break
         await asyncio.sleep(0.01)
     assert await tokens_now() == 100
