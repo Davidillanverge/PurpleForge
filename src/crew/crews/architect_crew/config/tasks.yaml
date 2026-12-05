@@ -36,23 +36,117 @@ create_lab_specification:
     Design validation adjustments / schema or monitor fix context (if any):
     {fix_context}
 
-    MANDATORY steps before writing:
-    1. Call `read_file` on `specs/schema/lab-spec-v2.schema.json` and on a reference spec
-       (`specs/citadel-hybrid.spec.yml` or `specs/linux-webapp.spec.yml`) so every top-level
-       key, nested field name, and enum value matches `LabSpecV2` EXACTLY.
-    2. NEVER invent top-level keys like `scenario`, `validation`, `domain`, or field names like
-       `artifact_id`, `vuln_id`, `stage_id`, `chain_id`, `filename`. Use the exact schema keys:
-       `schema_version: "2.0"`, `metadata` (`id`, `name`, `description`, `seed`, ...),
-       `network` (`isolation: "vpn-only"`, `segments`, ...), `active_directory` (if applicable),
-       `machines` (each with `id`, `os`, `distro`, `role`, `segment`, ...), `artifacts`
-       (each with `id`, `kind`, `files` using `path` + `content`), `defense`, `vulnerabilities`,
-       `attack_chains` (each with `id`, `stages` using `id`, `order`, `title`, `vulnerability_ref`),
-       `flags`, and `validation_criteria`.
-    3. If `fix_context` contains Pydantic validation errors from a previous attempt, fix EVERY
-       reported missing field and forbidden extra key.
-    4. Keep the spec 100% independent of Terraform, Ansible, and cloud providers.
-    5. Write `specs/{lab_id}.spec.yml` via `write_file` / `edit_file`.
-    6. Call `spec_schema_check` on `specs/{lab_id}.spec.yml` and fix EVERY reported error until it returns `schema_ok: true`.
+    EXACT LabSpecV2 YAML SKELETON (ONLY use these field names — extra fields are FORBIDDEN):
+    ```yaml
+    schema_version: "2.0"
+    metadata:
+      id: {lab_id}
+      name: "Lab Title"
+      description: "Concise description"
+      difficulty: medium          # easy | medium | hard
+      seed: 1337
+      theme: corporate
+      tags: [active-directory]
+    network:
+      isolation: vpn-only
+      supernet: 10.42.0.0/16
+      segments:
+        - id: corp                # ONLY id, cidr, purpose (NO name/gateway/dns/dhcp/internet/tags!)
+          cidr: 10.42.20.0/24
+          purpose: internal-ad    # dmz | internal-ad | servers | workstations | management
+      routing_rules:
+        - from_segment: dmz
+          to_segment: corp
+          allowed_ports: [88, 389, 445]
+          protocol: tcp
+          description: "..."
+    active_directory:             # omit if Linux-only
+      domains:
+        - fqdn: corp.local
+          netbios: CORP
+          functional_level: "2016"
+          ous: ["OU=ServiceAccounts,DC=corp,DC=local"]
+      principals:
+        groups:
+          - name: ITAdmins
+            domain: corp.local
+            ou: OU=ServiceAccounts,DC=corp,DC=local
+        users:
+          - username: svc-app
+            domain: corp.local
+            ou: OU=ServiceAccounts,DC=corp,DC=local
+            display_name: App Service Account
+            groups: [ITAdmins]
+            password_policy: crackable_wordlist   # crackable_wordlist | generated_strong
+            spns: ["HTTP/srv01.corp.local"]
+    machines:
+      - id: dc-01
+        os: {{ family: windows, distro: windows-server-2022 }}
+        role: domain-controller   # domain-controller | member-server | workstation | app-server
+        domain: corp.local
+        segment: corp
+        ip: 10.42.20.10
+    artifacts:
+      - id: web-app
+        kind: inline_files
+        target_machines: [srv-01]
+        destination: C:/inetpub/app
+        files:
+          - path: web.config
+            content: "..."
+            mode: "0644"
+    defense:
+      profile: realistic
+      on_conflict: exclude-control
+      hardening:
+        baseline: baseline-controls
+        apply_to: all
+        controls: {{ laps: true, smb_signing: enable, ldap_signing: enable }}
+    vulnerabilities:
+      - id: vuln-1
+        name: "..."
+        severity: high
+        mitre_attack: [T1558.003]
+        targets: [dc-01]
+        depends_on: ["machine:dc-01"]
+        mitigate: {{ summary: "..." }}
+        steps:
+          - primitive: configure_spn
+            target: dc-01
+            params: {{ domain: corp.local, account: svc-app, spns: ["HTTP/srv01.corp.local"] }}
+        validation:
+          config_checks:
+            - id: cfg-1
+              level: configuration
+              target: dc-01
+              driver: ldap_query
+              ldap_filter: "(&(objectClass=user)(sAMAccountName=svc-app)(servicePrincipalName=*))"
+              expect_non_empty: true
+    attack_chains:
+      - id: chain-1
+        name: "..."
+        difficulty: medium
+        initial_access: "..."
+        objective: "..."
+        flags:
+          - id: flag-1
+            machine: dc-01
+            path: C:\ProgramData\flag1.txt
+            stage: stage-1
+        stages:
+          - id: stage-1
+            order: 1
+            title: "..."
+            vulnerability_ref: vuln-1
+            grants: [domain-admin]
+    ```
+
+    MANDATORY rules:
+    1. Keep `specs/{lab_id}.spec.yml` CONCISE (~150-260 lines). Do NOT embed huge inline scripts; use atomic primitives in `vulnerabilities[].steps`.
+    2. Use single-quoted strings or escaped `\\` for Windows paths / `DOMAIN\\user`.
+    3. Keep the spec 100% independent of Terraform, Ansible, and cloud providers.
+    4. Write `specs/{lab_id}.spec.yml` via `write_file` (or `edit_file` if repairing specific fields from `fix_context`).
+    5. Call `spec_schema_check` on `specs/{lab_id}.spec.yml` and fix EVERY reported error until it returns `schema_ok: true`.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.

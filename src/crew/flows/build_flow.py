@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, Literal
@@ -34,6 +35,7 @@ from crew.agents.report_writer import generate_report
 from crew.crews.architect_crew import ArchitectCrew
 from crew.crews.design_crew.design_crew import DesignCrew
 from crew.crews.validation_crew import ValidationCrew
+from crew.tools.engine_tools import format_schema_errors
 from crew.schemas import (
     CTFDesign,
     DesignValidationReport,
@@ -137,6 +139,34 @@ class BuildLabFlow(Flow[BuildFlowState]):
     def _emit(self, event_type: EventType, **data: Any) -> None:
         if self._emitter is not None:
             self._emitter.emit_sync(event_type, loop=self._event_loop, **data)
+
+    def _kickoff_with_transient_retry(
+        self,
+        fn: Callable[[], Any],
+        *,
+        phase: str,
+        crew_agent: str,
+        max_attempts: int = 3,
+        base_delay: float = 5.0,
+    ) -> Any:
+        """Retry CrewAI kickoff briefly on transient LLM provider errors (empty response, 429, 502, 503)."""
+        transient_tokens = ("returned no content", "rate limit", "429", "502", "503", "overloaded", "timed out")
+        for attempt in range(1, max_attempts + 1):
+            try:
+                return fn()
+            except Exception as exc:  # noqa: BLE001
+                low = str(exc).lower()
+                is_transient = any(tok in low for tok in transient_tokens)
+                if not is_transient or attempt >= max_attempts:
+                    raise
+                delay = base_delay * attempt
+                self._emit_phase(
+                    phase,
+                    "running",
+                    f"Respuesta transitoria del proveedor LLM en {crew_agent} ({str(exc)[:140]}). Reintentando en {int(delay)}s ({attempt}/{max_attempts - 1})...",
+                    crew_agent=crew_agent,
+                )
+                time.sleep(delay)
 
     def _emit_phase(
         self,
@@ -374,8 +404,8 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 self.state.infra_design or {}, self.state.ctf_design or {}, self.state.fix_context
             )
         else:
-            out = (
-                ArchitectCrew(
+            out = self._kickoff_with_transient_retry(
+                lambda: ArchitectCrew(
                     self._repo_root,
                     self._lab_id,
                     llm=self._llm,
@@ -391,7 +421,9 @@ class BuildLabFlow(Flow[BuildFlowState]):
                         "ctf_design": json.dumps(self.state.ctf_design or {}),
                         "fix_context": self.state.fix_context or "none",
                     }
-                )
+                ),
+                phase="architecture",
+                crew_agent="spec_creator",
             )
             res = getattr(out, "pydantic", None) or SpecCreationResult(
                 lab_id=self._lab_id, spec_path=f"specs/{self._lab_id}.spec.yml"
@@ -410,8 +442,8 @@ class BuildLabFlow(Flow[BuildFlowState]):
         if self._vuln_creator_runner is not None:
             res = self._vuln_creator_runner(self.state.ctf_design or {}, self.state.fix_context)
         else:
-            out = (
-                ArchitectCrew(
+            out = self._kickoff_with_transient_retry(
+                lambda: ArchitectCrew(
                     self._repo_root,
                     self._lab_id,
                     llm=self._llm,
@@ -426,7 +458,9 @@ class BuildLabFlow(Flow[BuildFlowState]):
                         "ctf_design": json.dumps(self.state.ctf_design or {}),
                         "fix_context": self.state.fix_context or "none",
                     }
-                )
+                ),
+                phase="architecture",
+                crew_agent="vuln_creator",
             )
             res = getattr(out, "pydantic", None) or VulnCreationResult(
                 lab_id=self._lab_id, spec_path=self.state.spec_path
@@ -451,14 +485,15 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 allow_network=False,
             )
         except Exception as exc:  # noqa: BLE001
+            compact = format_schema_errors(exc)
             self.state.status = "failed"
-            self.state.error = f"deterministic translator error: {exc}"
+            self.state.error = f"deterministic translator error: {compact}"
             self.state.monitor_diagnosis = MonitorDiagnosis(
                 lab_id=self._lab_id,
                 deployed_ok=False,
                 failure_category="translator_error",
                 failed_phase="translate",
-                root_cause=str(exc),
+                root_cause=compact,
                 target_component="scripts/forge/translator.py",
             ).model_dump(mode="json")
             return False

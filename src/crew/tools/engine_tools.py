@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from crewai.tools import BaseTool
-from pydantic import BaseModel, Field, PrivateAttr
+from pydantic import BaseModel, Field, PrivateAttr, ValidationError
 
 from core.approvals import ApprovalGate
 from core.events import EventEmitter, EventType
@@ -77,6 +77,27 @@ class PFSpecValidateTool(BaseTool):
         )
 
 
+def format_schema_errors(exc: Exception, *, max_items: int = 30) -> str:
+    """Turn verbose Pydantic ValidationErrors into a compact, actionable bullet list."""
+    if isinstance(exc, ValidationError):
+        lines: list[str] = []
+        seen: set[str] = set()
+        for err in exc.errors():
+            loc = ".".join(str(p) for p in err.get("loc", ()))
+            msg = err.get("msg", "invalid")
+            line = f"- {loc}: {msg}" if loc else f"- {msg}"
+            if line not in seen:
+                seen.add(line)
+                lines.append(line)
+            if len(lines) >= max_items:
+                remaining = len(exc.errors()) - max_items
+                if remaining > 0:
+                    lines.append(f"... (+{remaining} more errors)")
+                break
+        return f"{len(exc.errors())} LabSpecV2 schema errors:\n" + "\n".join(lines)
+    return truncate(str(exc), 2000)
+
+
 class PFSpecSchemaCheckTool(BaseTool):
     """Pure LabSpecV2 Pydantic schema check (no static business-rule or defense-reconciliation blocking)."""
 
@@ -103,7 +124,7 @@ class PFSpecSchemaCheckTool(BaseTool):
         try:
             parsed = load_spec_unvalidated(resolved)
         except Exception as exc:  # noqa: BLE001
-            return f"SCHEMA_ERROR:\n{truncate(str(exc), 4000)}"
+            return f"SCHEMA_ERROR:\n{format_schema_errors(exc)}"
         return json.dumps(
             {
                 "schema_ok": True,
