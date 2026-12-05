@@ -429,8 +429,12 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 lab_id=self._lab_id, spec_path=f"specs/{self._lab_id}.spec.yml"
             )
         self.state.spec_result = res.model_dump(mode="json")
-        if res.spec_path:
+        if res.spec_path and (self._repo_root / res.spec_path).is_file():
             self.state.spec_path = res.spec_path
+        elif not (self._repo_root / self.state.spec_path).is_file():
+            canonical = f"specs/{self._lab_id}.spec.yml"
+            if (self._repo_root / canonical).is_file():
+                self.state.spec_path = canonical
 
     def _run_vuln_creator(self) -> None:
         self._emit_phase(
@@ -470,6 +474,11 @@ class BuildLabFlow(Flow[BuildFlowState]):
     def _run_pure_translator(self) -> bool:
         """Pure deterministic translation (NO static validation)."""
         spec_file = self._repo_root / self.state.spec_path
+        if not spec_file.is_file():
+            canonical = self._repo_root / f"specs/{self._lab_id}.spec.yml"
+            if canonical.is_file():
+                self.state.spec_path = f"specs/{self._lab_id}.spec.yml"
+                spec_file = canonical
         if not spec_file.is_file():
             self.state.status = "failed"
             self.state.error = f"spec file not written at {self.state.spec_path}"
