@@ -46,11 +46,11 @@
         El agente <b>lab-manager</b> analizará el estado real vs deseado, comprobará conflictos y generará un <b>Plan de Acción</b> que deberás aprobar antes de aplicar cualquier cambio.
       </p>
     </div>
-    {% include "partials/brain_select.html" %}
     <div class="flex flex-wrap items-center gap-3">
       <button class="pf-btn-primary" type="submit" hx-disabled-elt="this">
         ⚡ Generar plan de acción <span class="htmx-indicator">…</span>
       </button>
+      <span class="text-xs text-term-dim">Usa el modelo configurado en <a href="/settings/agents" class="underline">agentes</a>.</span>
     </div>
   </form>
 </section>

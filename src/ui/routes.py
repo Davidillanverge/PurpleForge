@@ -318,7 +318,6 @@ async def start_lab_creation(
     budget_alert_usd: Annotated[str, Form()] = "",
     spec_path: Annotated[str, Form()] = "",
     instructions: Annotated[str, Form()] = "",
-    brain: Annotated[str, Form()] = "",
 ) -> Response:
     from api.schemas import LabCreate
 
@@ -363,7 +362,6 @@ async def start_lab_creation(
         "lab-creator",
         lab_id=lab.id,
         instructions=full_instructions[:10_000],
-        brain=brain or None,
     )
     return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
 
@@ -500,7 +498,6 @@ async def start_lab_modify(
     runner: RunnerDep,
     principal: UIPrincipal,
     instructions: Annotated[str, Form()] = "",
-    brain: Annotated[str, Form()] = "",
 ) -> Response:
     if not instructions.strip():
         return flash_response("describe los cambios que quieres aplicar al laboratorio")
@@ -509,7 +506,6 @@ async def start_lab_modify(
         "lab-manager",
         lab_id=lab_id,
         instructions=instructions.strip()[:10_000],
-        brain=brain or None,
     )
     return hx_redirect(f"/labs/{lab_id}/modify?run={run.id}")
 

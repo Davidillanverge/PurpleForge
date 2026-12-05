@@ -334,6 +334,7 @@ async def test_lab_creation_window_and_five_phases(ui):
     for label in ("Diseño", "Arquitectura", "Despliegue", "Validación", "Reporting"):
         assert label in page
     assert 'name="name"' in page and 'name="cloud"' in page and 'name="description"' in page
+    assert 'name="brain"' not in page
     assert 'style="' not in page
     assert not re.search(r"<script(?![^>]*\bsrc=)", page)
 
@@ -365,6 +366,7 @@ async def test_hot_modify_window_and_structured_change_plan_card(ui):
     live_page = (await ui.get(f"/labs/{deployed.id}/modify")).text
     assert f"/ui/labs/{deployed.id}/modify" in live_page
     assert "Generar plan de acción" in live_page
+    assert 'name="brain"' not in live_page
     assert 'style="' not in live_page
     assert not re.search(r"<script(?![^>]*\bsrc=)", live_page)
 

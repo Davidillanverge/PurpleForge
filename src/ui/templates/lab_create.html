@@ -102,7 +102,7 @@
     </div>
 
     <details class="pf-section">
-      <summary>opciones avanzadas <span class="pf-section-hint">— spec base, notas adicionales, motor LLM</span></summary>
+      <summary>opciones avanzadas <span class="pf-section-hint">— spec base y notas adicionales</span></summary>
       <div class="space-y-3 pt-3">
         <div>
           <label class="label" for="spec_path">spec base existente (opcional)</label>
@@ -114,7 +114,6 @@
           <textarea class="input" id="instructions" name="instructions" rows="2"
                     placeholder="Ej: incluir 20 usuarios AD realistas, mantener Defender activo en WS01, 3 flags progresivas."></textarea>
         </div>
-        {% include "partials/brain_select.html" %}
       </div>
     </details>
 
@@ -122,7 +121,7 @@
       <button class="pf-btn-primary" type="submit" hx-disabled-elt="this">
         ▶ Iniciar creación del laboratorio <span class="htmx-indicator">…</span>
       </button>
-      <span class="text-xs text-term-dim">Se pedirá confirmación explícita antes de Desplegar y antes de Validar.</span>
+      <span class="text-xs text-term-dim">Usa el modelo configurado en <a href="/settings/agents" class="underline">agentes</a> · pedirá confirmación antes de Desplegar y de Validar.</span>
     </div>
   </form>
 </section>
