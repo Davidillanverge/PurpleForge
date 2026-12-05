@@ -29,8 +29,8 @@ from mcp_server import context as mcp_context
 from mcp_server.context import McpSettings, build_context, recover_mcp_orphans, worker_is_alive
 from mcp_server.server import mcp
 
-LAB = "winrm-validate-lab"
-SPEC = f"specs/{LAB}.yml"
+LAB = "citadel-hybrid"
+SPEC = f"specs/{LAB}.spec.yml"
 HOST = socket.gethostname()
 
 
@@ -113,7 +113,7 @@ async def test_surface_tools_prompts_resources(mcp_client):
     }
     assert not tools & {"bash", "write_file", "lab_approve"}  # Claude Code has its own; only a human approves
     prompts = {p.name for p in await mcp_client.list_prompts()}
-    assert prompts == {"lab_designer", "deploy_operator", "purple_validator", "catalog_author"}
+    assert prompts == {"lab_designer", "deploy_operator", "purple_validator"}
     prompt = (await mcp_client.get_prompt("deploy_operator", {"lab": LAB})).messages[0].content.text
     assert "NEVER run `forge deploy" in prompt and "Deploy order" in prompt  # preamble + the .md body
     assert "No labs yet" in (await mcp_client.read_resource("lab://list"))[0].text
@@ -158,16 +158,16 @@ async def test_generate_tool(mcp_client, ctx, repo_root):
 async def test_design_start_finish(mcp_client, ctx, repo_root):
     await call(mcp_client, "lab_create", name="new-lab", description="small AD lab")
     start = await call(mcp_client, "lab_design_start", lab="new-lab", request="theme corporate")
-    assert "specs/schema/lab-spec.schema.json" in start and "specs/new-lab.yml" in start and "small AD lab" in start
+    assert "specs/schema/lab-spec-v2.schema.json" in start and "specs/new-lab.spec.yml" in start and "small AD lab" in start
     assert (await _lab(ctx, "new-lab")).state is LabState.DESIGNING
     # Claude Code writes the spec with its own file tool
-    (repo_root / "specs" / "new-lab.yml").write_text(
-        (repo_root / SPEC).read_text().replace(f"name: {LAB}", "name: new-lab")
+    (repo_root / "specs" / "new-lab.spec.yml").write_text(
+        (repo_root / SPEC).read_text().replace(f"id: {LAB}", "id: new-lab")
     )
     done = await call(mcp_client, "lab_design_finish", lab="new-lab")
-    assert "new-lab → designed" in done and "check-only PASS" in done
+    assert "new-lab → designed" in done and "valid LabSpec v2" in done
     lab = await _lab(ctx, "new-lab")
-    assert lab.state is LabState.DESIGNED and lab.spec_path == "specs/new-lab.yml"
+    assert lab.state is LabState.DESIGNED and lab.spec_path == "specs/new-lab.spec.yml"
     async with ctx.sessionmaker() as s:
         run = (await repo.list_runs(s, ctx.tenant, lab_id=lab.id))[0]
     assert (run.source, run.agent, run.status) == ("mcp", "lab-designer", RunState.COMPLETED)
@@ -288,7 +288,7 @@ async def test_mcp_orphans_recovered_by_pid_and_untouched_by_the_api(ctx):
         r_dead = await repo.create_run(
             s, ctx.tenant, agent="deploy-operator", task="x", lab_id=lab.id, worker_id=dead, source="mcp"
         )
-        r_alive = await repo.create_run(s, ctx.tenant, agent="catalog-author", task="y", worker_id=alive, source="mcp")
+        r_alive = await repo.create_run(s, ctx.tenant, agent="lab-designer", task="y", worker_id=alive, source="mcp")
         for r in (r_dead, r_alive):
             r.status = RunState.RUNNING
             r.created_at = r.created_at.replace(year=2020)

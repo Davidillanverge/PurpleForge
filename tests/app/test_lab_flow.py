@@ -12,7 +12,7 @@ from db.session import transaction
 from db.states import INFRA_STATES, LabState
 from ui import lab_flow
 
-LAB = "winrm-validate-lab"
+LAB = "citadel-hybrid"
 #: a path to every state from deployed (seed_lab reaches deployed itself)
 _FROM_DEPLOYED = {
     LabState.DEPLOYED: [],

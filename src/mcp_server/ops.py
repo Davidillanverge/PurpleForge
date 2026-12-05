@@ -177,20 +177,20 @@ async def generate(ctx: McpContext, name: str) -> services.GenerateOutcome:
 
 async def design_start(ctx: McpContext, name: str, request: str) -> tuple[AgentRun, str]:
     lab = await _lab(ctx, name)
-    expected = f"specs/{lab.name}.yml"
+    expected = f"specs/{lab.name}.spec.yml"
     if lab.spec_path and lab.spec_path != expected:
         raise McpError(f"the designer writes {expected}; this lab uses {lab.spec_path}")
     full_request = "\n\n".join(x for x in (lab.description, request) if x and x.strip())
     existing = (ctx.app.repo_root / expected).is_file()
     verb = "Revise the existing" if existing else "Write the"
     task = (
-        f"{verb} spec `{expected}` for the lab `{lab.name}` (lab.name MUST be exactly `{lab.name}`; "
+        f"{verb} LabSpec v2 file `{expected}` for the lab `{lab.name}` (metadata.id MUST be exactly `{lab.name}`; "
         "it is the only file you can write).\n\n"
-        f"Request:\n{(full_request.strip() or '(no details given: design a sensible small purple-team AD lab)')}\n\n"
-        "Before writing anything, read `specs/schema/lab-spec.schema.json` (the exact contract forge "
-        "validates: required blocks, allowed keys, enums, formats). "
-        "Vulnerability ids are the file names in `catalog/vulnerabilities/`; themes are in `catalog/themes/`.\n\n"
-        f"Before finishing, `forge lab-spec {expected} --check-only` must pass; fix whatever it flags."
+        f"Request:\n{(full_request.strip() or '(no details given: design a sensible small purple-team lab)')}\n\n"
+        "Before writing anything, read `specs/schema/lab-spec-v2.schema.json` (the exact contract forge "
+        "validates). Vulnerabilities are open-world (no static catalog); declare each vulnerability's "
+        "implementation driver, mitigate.summary, and 3-level validation probes directly in the spec.\n\n"
+        f"Before finishing, `forge check {expected}` must pass; fix whatever it flags."
     )
     run, _, _ = await _start_run(ctx, name, DESIGNER, f"design lab {lab.name} → {expected} (Claude Code)")
     return run, task
@@ -360,14 +360,14 @@ async def validate(ctx: McpContext, name: str) -> AgentRun:
     except Exception as exc:
         raise McpError(str(exc)) from exc
     lab_dir = ctx.app.repo_root / "generated" / lab.name
-    if not (lab_dir / "lab-manifest.json").is_file():
-        raise McpError(f"{lab_dir / 'lab-manifest.json'} not found — deploy first")
+    if not (lab_dir / "lab-manifest-v2.json").is_file():
+        raise McpError(f"{lab_dir / 'lab-manifest-v2.json'} not found — deploy first")
     run, lab, rec = await _start_run(ctx, name, VALIDATOR, f"validate lab {lab.name} ({spec_path}) from Claude Code")
     tool = ForgeTool(ctx.app.repo_root, allowed_subcommands={"validate"}, spec_lock=spec_path)
 
     async def tail() -> Outcome:
         since = time.time()
-        await _forge(rec, tool, "validate", [spec_path, "--run"])
+        await _forge(rec, tool, "validate", [spec_path])
         lab_dir = ctx.app.repo_root / "generated" / lab.name
         return await _finish(ctx, rec, lab.id, VALIDATOR, validate_outcome(await rec.events(), lab_dir, since))
 

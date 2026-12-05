@@ -25,7 +25,8 @@ from api.registry import AgentSpec, PreparedRun, _deploy_outcome
 from api.run_steps import forge_steps
 from db.states import LabState
 
-LAB = "winrm-validate-lab"
+LAB = "citadel-hybrid"
+SPEC = f"specs/{LAB}.spec.yml"
 
 DEPLOY_OUTPUT = """\
 \x1b[1;35m== 0. Preflight\x1b[0m
@@ -72,7 +73,7 @@ def make_bg_app(make_app, tmp_path, repo_root, fake_forge):
         forge = ForgeTool(
             repo_root,
             allowed_subcommands={"deploy"},
-            spec_lock=f"specs/{LAB}.yml",
+            spec_lock=SPEC,
             python=str(fake_forge),
         )
         engine = AgentEngine(
@@ -98,7 +99,7 @@ def make_bg_app(make_app, tmp_path, repo_root, fake_forge):
 
 
 async def _start(app, llms, *, wait_call: bool):
-    script = [reply("", call("forge", "d1", subcommand="deploy", args=[f"specs/{LAB}.yml"]))]
+    script = [reply("", call("forge", "d1", subcommand="deploy", args=[SPEC]))]
     if wait_call:
         script.append(reply("", call("forge_wait", "w1", job="d1", wait_seconds=30)))
     script.append(reply("done"))
@@ -156,7 +157,7 @@ async def test_without_a_configured_db_forge_stays_blocking(repo_root, fake_forg
     forge = ForgeTool(repo_root, allowed_subcommands={"deploy"}, python=str(fake_forge))
     token = background.CURRENT_CALL.set((str(uuid.uuid4()), "c1"))
     try:
-        res = await forge.run(forge.Input(subcommand="deploy", args=[f"specs/{LAB}.yml"]))
+        res = await forge.run(forge.Input(subcommand="deploy", args=[SPEC]))
     finally:
         background.CURRENT_CALL.reset(token)
     assert res.data["exit_code"] == 0 and "DEPLOY COMPLETE" in res.content
@@ -208,5 +209,5 @@ async def test_run_console_shows_the_steps_panel(make_bg_app, llms):
         page = (await ui.get(f"/runs/{run['id']}")).text
         part = await ui.get(f"/ui/partials/runs/{run['id']}/steps")
         await ui.aclose()
-    assert "pasos — " in page and "forge deploy specs/winrm-validate-lab.yml" in page
+    assert "pasos — " in page and f"forge deploy {SPEC}" in page
     assert "0. Preflight" in part.text and "✔ exit 0" in part.text

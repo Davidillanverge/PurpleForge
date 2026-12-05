@@ -53,40 +53,44 @@ async def _run(client, **body):
     return (await client.get(f"/api/runs/{run_id}")).json(), events
 
 
-async def test_catalog_author_on_the_copilot_brain(app_client):
-    run, events = await _run(app_client, agent="catalog-author", instructions="check asreproast")
+async def test_designer_on_the_copilot_brain(app_client):
+    lab = (await app_client.post("/api/labs", json={"name": "cop-lab"})).json()
+    run, events = await _run(app_client, agent="lab-designer", lab_id=lab["id"], instructions="design lab")
     assert run["status"] == "completed", run["error"]
     assert run["provider"] == "github copilot (subscription)" and run["model"] == "claude-sonnet-4.6"
     assert (run["input_tokens"], run["output_tokens"], run["turns"]) == (1200 + 300 + 1800 + 1200, 65, 2)
     assert [e.seq for e in events] == list(range(1, len(events) + 1))
     result = next(e for e in events if e.type == "tool_result")  # recorded by the MCP side via the engine
-    assert result.data["name"] == "read_file" and not result.data["is_error"] and "asreproast" in result.data["content"]
+    assert result.data["name"] == "read_file" and not result.data["is_error"] and "citadel-hybrid" in result.data["content"]
     texts = " ".join(e.data.get("content", "") for e in events if e.type == "assistant_message")
     assert "token=True" in texts and "anthropic=False" in texts  # its own login token back; no LLM API keys
-    assert "tools=['catalog_check', 'edit_file', 'glob', 'grep', 'read_file', 'web_fetch', 'write_file']" in texts
+    assert "tools=['edit_file', 'forge', 'glob', 'grep', 'read_file', 'write_file']" in texts
     done = next(e for e in events if e.type == "run_completed")
     assert done.data["premium_requests"] == 1 and done.data["output"].startswith("tools=")
 
 
 async def test_lane_holds_on_the_copilot_brain(app_client, monkeypatch):
+    lab = (await app_client.post("/api/labs", json={"name": "cop-lane"})).json()
     monkeypatch.setenv("FAKE_COPILOT_TOOL", "write_file")
-    monkeypatch.setenv("FAKE_COPILOT_ARGS", '{"path": "specs/evil.yml", "content": "x"}')
-    run, events = await _run(app_client, agent="catalog-author", instructions="x")
+    monkeypatch.setenv("FAKE_COPILOT_ARGS", '{"path": "specs/evil.spec.yml", "content": "x"}')
+    run, events = await _run(app_client, agent="lab-designer", lab_id=lab["id"], instructions="x")
     result = next(e for e in events if e.type == "tool_result")
     assert result.data["is_error"] and "outside the allowed paths" in result.data["content"]
 
 
 async def test_auth_failure_is_a_clear_failed_run(app_client, monkeypatch):
+    lab = (await app_client.post("/api/labs", json={"name": "cop-auth"})).json()
     monkeypatch.setenv("FAKE_COPILOT_AUTHFAIL", "1")
-    run, _ = await _run(app_client, agent="catalog-author", instructions="x")
+    run, _ = await _run(app_client, agent="lab-designer", lab_id=lab["id"], instructions="x")
     assert run["status"] == "failed" and "authentication" in run["error"]
 
 
 async def test_validator_lab_flow_on_the_copilot_brain(app_client, repo_root):
-    d = repo_root / "generated" / "winrm-validate-lab"
+    d = repo_root / "generated" / "citadel-hybrid"
     d.mkdir(parents=True)
-    (d / "lab-manifest.json").write_text('{"vulnerabilities_planned": []}')
-    lab = await seed_lab(app_client.app, "winrm-validate-lab", LabState.DEPLOYED)
+    (d / "lab-manifest-v2.json").write_text('{"schema_version": "2.0", "vulnerabilities": []}')
+    (d / "validation-final.json").write_text('{"overall_status": "passed", "summary": "ok", "vulnerabilities": []}')
+    lab = await seed_lab(app_client.app, "citadel-hybrid", LabState.DEPLOYED)
     run, _ = await _run(app_client, agent="purple-validator", lab_id=str(lab.id))
     detail = (await app_client.get(f"/api/labs/{lab.id}")).json()
     assert run["status"] == "completed" and detail["state"] == "validated"

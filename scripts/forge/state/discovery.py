@@ -25,6 +25,13 @@ def _read_json(path: Path) -> dict[str, Any] | None:
         return None
 
 
+def _extract_tf_map(tf_out: dict[str, Any], key: str) -> dict[str, Any]:
+    val = tf_out.get(key)
+    if isinstance(val, dict) and "value" in val and isinstance(val["value"], dict):
+        return val["value"]
+    return val if isinstance(val, dict) else {}
+
+
 def load_actual_state(lab_dir: Path) -> ActualStateSnapshot | None:
     raw = _read_json(lab_dir / ACTUAL_STATE_FILENAME)
     if raw is None:
@@ -49,15 +56,17 @@ def discover_actual_state(
     """Build an ``ActualStateSnapshot`` from Terraform outputs + live connectivity + direct validation."""
     tf_out = _read_json(lab_dir / "terraform-outputs.json") or {}
     conn = _read_json(lab_dir / "connectivity.json") or {}
+    profile_data = _read_json(lab_dir / "deployment-profile.json") or {}
     prev = load_actual_state(lab_dir)
 
     machines: dict[str, DiscoveredMachine] = {}
 
-    # 1. Infrastructure facts from terraform-outputs.json (e.g. hosts / endpoints)
-    tf_hosts = tf_out.get("hosts", {}).get("value") if isinstance(tf_out.get("hosts"), dict) else tf_out.get("hosts")
-    if isinstance(tf_hosts, dict):
-        for name, ip in tf_hosts.items():
-            machines[name] = DiscoveredMachine(id=name, ip=str(ip), deployed=True)
+    # 1. Infrastructure facts from terraform-outputs.json (hosts, windows_hosts, linux_hosts)
+    for out_key in ("hosts", "windows_hosts", "linux_hosts"):
+        for name, ip in _extract_tf_map(tf_out, out_key).items():
+            dm = machines.setdefault(name, DiscoveredMachine(id=name, deployed=True))
+            dm.ip = str(ip)
+            dm.deployed = True
 
     # 2. Connectivity facts from deploy/start connectivity.json
     if isinstance(conn.get("hosts"), dict):
@@ -113,10 +122,12 @@ def discover_actual_state(
     elif isinstance(tf_out.get("bastion_public_ip"), str):
         bastion_ip = tf_out["bastion_public_ip"]
 
+    resolved_provider = provider or profile_data.get("provider") or (prev.provider if prev else None)
+
     return ActualStateSnapshot(
         lab_id=parsed.spec.metadata.id,
         deployed=deployed,
-        provider=provider or (prev.provider if prev else None),
+        provider=resolved_provider,
         spec_hash_deployed=parsed.spec_hash if deployed else (prev.spec_hash_deployed if prev else None),
         bastion_ip=bastion_ip,
         terraform_outputs=tf_out,

@@ -135,14 +135,14 @@ class BashTool(Tool):
 #: Subcommands that create, change, power or destroy live infrastructure.
 FORGE_INFRA_SUBCOMMANDS = frozenset({"deploy", "teardown", "destroy", "reset", "stop", "start", "restart"})
 FORGE_READONLY_SUBCOMMANDS = frozenset(
-    {"lab-spec", "generate", "guardrail", "validate", "ad-inventory", "from-exercise"}
+    {"check", "generate", "guardrail", "validate", "state"}
 )
 
 
 class ForgeInput(BaseModel):
-    subcommand: str = Field(description="forge subcommand, e.g. lab-spec, guardrail, validate.")
+    subcommand: str = Field(description="forge subcommand, e.g. check, generate, guardrail, validate, state.")
     args: list[str] = Field(
-        default_factory=list, description="Arguments after the subcommand, e.g. ['specs/lab.yml', '--run']."
+        default_factory=list, description="Arguments after the subcommand, e.g. ['specs/lab.spec.yml']."
     )
     timeout_seconds: int = Field(default=900, ge=1, le=14_400)
 
@@ -220,18 +220,19 @@ class ForgeTool(Tool):
                 )
         return None
 
-    def _pinned_out_dir(self) -> list[str]:
-        """With a spec lock, forge always works on <repo_root>/generated/<lab.name> — the
-        tree this service owns — instead of its own default (forge's REPO_ROOT), which
-        could be a different checkout. The agent can't pass --out-dir itself."""
-        if not self.spec_lock:
+    def _pinned_out_dir(self, subcommand: str | None = None) -> list[str]:
+        """With a spec lock, forge always works on <repo_root>/generated/<metadata.id> — the
+        tree this service owns — instead of its own default (forge's REPO_ROOT).
+        Skipped for subcommands like ``check`` that don't accept ``--out-dir``."""
+        if not self.spec_lock or subcommand == "check":
             return []
         spec = self.repo_root / self.spec_lock
-        name = Path(self.spec_lock).stem
+        name = Path(self.spec_lock).stem.removesuffix(".spec")
         try:
             import yaml
 
-            name = (yaml.safe_load(spec.read_text(encoding="utf-8")) or {}).get("lab", {}).get("name") or name
+            doc = yaml.safe_load(spec.read_text(encoding="utf-8")) or {}
+            name = (doc.get("metadata") or {}).get("id") or name
         except (OSError, ValueError, AttributeError):
             pass
         return ["--out-dir", str(self.repo_root / "generated" / name)]
@@ -248,7 +249,7 @@ class ForgeTool(Tool):
         reason = self.refusal(args)
         if reason:
             return ToolResult(content=f"refused: {reason}", is_error=True)
-        command = [self.python, "-m", "forge", args.subcommand, *args.args, *self._pinned_out_dir()]
+        command = [self.python, "-m", "forge", args.subcommand, *args.args, *self._pinned_out_dir(args.subcommand)]
         current = background.CURRENT_CALL.get()
         if current is not None and background.db_url() and background.is_long(args.subcommand, args.args):
             # long infra operation inside an agent run: a detached job that outlives any brain
@@ -576,7 +577,7 @@ class WebFetchTool(Tool):
         async with httpx.AsyncClient(timeout=self.timeout, follow_redirects=False, transport=self.transport) as client:
             for _ in range(5):  # follow redirects by hand, re-checking the allowlist each hop
                 try:
-                    resp = await client.get(url, headers={"User-Agent": "purpleforge-catalog-author"})
+                    resp = await client.get(url, headers={"User-Agent": "purpleforge-web-fetch"})
                 except httpx.HTTPError as exc:
                     return ToolResult(content=f"fetch failed: {type(exc).__name__}: {exc}", is_error=True)
                 if resp.is_redirect and "location" in resp.headers:

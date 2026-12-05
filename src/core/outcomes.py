@@ -1,9 +1,7 @@
-"""Deterministic run outcomes — shared by the standalone engine and the MCP server.
+"""Deterministic run outcomes — shared by CrewAI flows, CLI brains, ForgeJobs, and MCP.
 
-The lab's next state is computed from what actually happened (the persisted
-tool calls/results and approvals), never from what the agent — or Claude Code —
-claims. Both modes persist the same event shapes (``tool_call``,
-``tool_result``, ``approval_resolved``), so they share these functions.
+The lab's next state is computed from what actually happened (persisted tool calls/results,
+approvals, and v2 validation/state files on disk), never from an agent's self-report.
 """
 
 from __future__ import annotations
@@ -70,55 +68,65 @@ def teardown_outcome(events: Sequence[EventLike], previous_state: LabState | Non
         return Outcome(LabState.FAILED, f"teardown incomplete — resources may remain: {why}", error=why)
     if previous_state in (LabState.DEPLOYED, LabState.VALIDATED, LabState.STOPPED):
         return Outcome(previous_state, "teardown never touched infrastructure (no approved action ran)")
-    # came from FAILED: stays failed (still possibly billable)
     return Outcome(LabState.FAILED, "teardown never ran — the lab still needs one", error="teardown not executed")
 
 
 @dataclass
 class ValidationSummary:
-    """What generated/<lab>/validation-report.json (forge validate --run / --results) says."""
+    """Summary parsed from a v2 ``validation-*.json`` report."""
 
+    overall_status: str
     total: int
-    applied: int
-    exploitable: int
-    #: vulns not confirmed, by verdict: {"NO": [...], "PARTIAL": [...], "REQUIRES-HUMAN": [...], ...}
+    passed: int
     pending: dict[str, list[str]]
     written_at: float
 
     @property
     def all_ok(self) -> bool:
-        return self.total > 0 and self.applied == self.total and self.exploitable == self.total
+        return self.overall_status == "passed"
 
     def describe(self) -> str:
-        parts = [f"aplicadas {self.applied}/{self.total}", f"explotables {self.exploitable}/{self.total}"]
-        for verdict, ids in self.pending.items():
-            parts.append(f"{verdict}: {', '.join(ids)}")
+        parts = [f"overall={self.overall_status}", f"passed {self.passed}/{self.total}"]
+        for status, ids in self.pending.items():
+            parts.append(f"{status}: {', '.join(ids)}")
         return " · ".join(parts)
 
 
 def load_validation_summary(lab_dir: Path) -> ValidationSummary | None:
-    path = lab_dir / "validation-report.json"
+    """Read the newest v2 validation report (``validation-final.json``, ``validation-ad_hoc.json``, etc.)."""
+    candidates = [
+        p
+        for p in (
+            lab_dir / "validation-final.json",
+            lab_dir / "validation-post_deploy.json",
+            lab_dir / "validation-post_change.json",
+            lab_dir / "validation-ad_hoc.json",
+        )
+        if p.is_file()
+    ]
+    if not candidates:
+        return None
+    path = max(candidates, key=lambda p: p.stat().st_mtime)
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         mtime = path.stat().st_mtime
     except (OSError, ValueError):
         return None
-    vulns = [v for v in data.get("vulns") or [] if isinstance(v, dict)]
+    if not isinstance(data, dict) or "overall_status" not in data:
+        return None
+    vulns = [v for v in data.get("vulnerabilities") or [] if isinstance(v, dict)]
     pending: dict[str, list[str]] = {}
+    passed = 0
     for v in vulns:
-        verdicts = {str(v.get("applied")), str(v.get("exploitable"))} - {"YES"}
-        # the worst verdict names the bucket: NO > PARTIAL > REQUIRES-HUMAN/PENDING
-        for verdict in ("NO", "PARTIAL", "REQUIRES-HUMAN", "PENDING"):
-            if verdict in verdicts:
-                pending.setdefault(verdict, []).append(str(v.get("id")))
-                break
+        st = str(v.get("overall_status") or "unable_to_verify")
+        if st == "passed":
+            passed += 1
         else:
-            if verdicts:
-                pending.setdefault(sorted(verdicts)[0], []).append(str(v.get("id")))
+            pending.setdefault(st, []).append(str(v.get("vulnerability_id") or "?"))
     return ValidationSummary(
+        overall_status=str(data["overall_status"]),
         total=len(vulns),
-        applied=sum(1 for v in vulns if v.get("applied") == "YES"),
-        exploitable=sum(1 for v in vulns if v.get("exploitable") == "YES"),
+        passed=passed,
         pending=pending,
         written_at=mtime,
     )
@@ -126,25 +134,19 @@ def load_validation_summary(lab_dir: Path) -> ValidationSummary | None:
 
 def planned_vuln_count(lab_dir: Path) -> int | None:
     try:
-        manifest = json.loads((lab_dir / "lab-manifest.json").read_text(encoding="utf-8"))
+        manifest = json.loads((lab_dir / "lab-manifest-v2.json").read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    return len(manifest.get("vulnerabilities_planned") or [])
+    return len(manifest.get("vulnerabilities") or [])
 
 
 def validate_outcome(events: Sequence[EventLike], lab_dir: Path | None = None, since: float | None = None) -> Outcome:
-    """VALIDATED means every injected vuln was CONFIRMED applied + exploitable — not merely
-    that a validation ran. Decided from the validation-report.json written during this run
-    (by `forge validate --run`, or `--results` after manual checks). Anything short of that
-    leaves the lab DEPLOYED (never FAILED: that means 'maybe billable leftovers'), with the
-    summary of what's missing. Without ``lab_dir`` only the exit code is known (legacy)."""
+    """VALIDATED requires a fresh v2 validation report with ``overall_status == 'passed'``."""
     ran = forge_call_succeeded(events, "validate")
     if lab_dir is None:
         if ran:
-            return Outcome(LabState.VALIDATED, "forge validate --run exited 0")
+            return Outcome(LabState.VALIDATED, "forge validate exited 0")
         return Outcome(LabState.DEPLOYED, "validation did not complete — the lab is unchanged")
-    if planned_vuln_count(lab_dir) == 0:
-        return Outcome(LabState.VALIDATED, "no injected vulnerabilities — nothing to validate")
     summary = load_validation_summary(lab_dir)
     fresh = summary is not None and (since is None or summary.written_at >= since - 1)
     if not fresh:
@@ -152,7 +154,7 @@ def validate_outcome(events: Sequence[EventLike], lab_dir: Path | None = None, s
         return Outcome(LabState.DEPLOYED, f"{why} — the lab is unchanged", error=why)
     assert summary is not None
     if summary.all_ok:
-        return Outcome(LabState.VALIDATED, f"every vuln confirmed: {summary.describe()}")
+        return Outcome(LabState.VALIDATED, f"3-level validation passed: {summary.describe()}")
     return Outcome(
         LabState.DEPLOYED,
         f"validation incomplete — {summary.describe()}",
@@ -161,16 +163,12 @@ def validate_outcome(events: Sequence[EventLike], lab_dir: Path | None = None, s
 
 
 def stop_outcome(events: Sequence[EventLike]) -> Outcome:
-    """`forge stop` exit 0 → STOPPED. Otherwise the VMs are assumed still running:
-    back to DEPLOYED (a validation isn't assumed to survive a half-done stop)."""
     if forge_call_succeeded(events, "stop"):
         return Outcome(LabState.STOPPED, "forge stop exited 0 (VMs powered off, Terraform state untouched)")
     return Outcome(LabState.DEPLOYED, "forge stop did not succeed — VMs may still be running", error="stop failed")
 
 
 def start_outcome(events: Sequence[EventLike]) -> Outcome:
-    """`forge start` exit 0 → DEPLOYED (powered on, tunnel up, connectivity checked).
-    A failed start stays STOPPED: some VMs may be up, a retry or stop fixes it."""
     if forge_call_succeeded(events, "start"):
         return Outcome(LabState.DEPLOYED, "forge start exited 0 (VMs on, WireGuard tunnel up, connectivity OK)")
     return Outcome(LabState.STOPPED, "forge start did not succeed — some VMs may be running", error="start failed")

@@ -102,7 +102,7 @@ async def test_dashboard_escapes_untrusted_text(ui):
     page = (await ui.get("/")).text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page and "<script>alert(1)" not in page
     assert "xss-lab" in (await ui.get("/ui/partials/labs")).text
-    assert "specs/winrm-validate-lab.yml" in page  # spec picker lists specs/
+    assert "specs/citadel-hybrid.spec.yml" in page  # spec picker lists specs/
 
 
 async def test_invalid_lab_name_is_a_toast(ui):
@@ -111,16 +111,16 @@ async def test_invalid_lab_name_is_a_toast(ui):
 
 
 async def test_compile_and_human_approval_flow(ui):
-    r = await ui.post("/ui/labs", data={"name": "winrm-validate-lab"}, headers=hx(ui))
+    r = await ui.post("/ui/labs", data={"name": "citadel-hybrid"}, headers=hx(ui))
     lab_url = r.headers["HX-Redirect"]
     lab_id = lab_url.rsplit("/", 1)[1]
     page = (await ui.get(lab_url)).text
-    assert "designed" in page and "forge lab-spec + guardrail" in page
+    assert "designed" in page and "forge generate + guardrail" in page
 
     r = await ui.post(f"/ui/labs/{lab_id}/compile", headers=hx(ui))
     assert "compilación + guardrail OK" in r.text and "PASS" in r.text
     assert 'id="lab-panel" hx-swap-oob="true"' in r.text and "puerta humana" in r.text
-    assert "$0.2/h" in r.text and "vpn-only" in r.text  # manifest summary for the approver
+    assert "$0.3/h" in r.text and "vpn-only" in r.text  # manifest summary for the approver
 
     # approving requires the explicit authorized-use confirmation (#6)
     r = await ui.post(f"/ui/labs/{lab_id}/approve", data={"reason": "TCK-1"}, headers=hx(ui))
@@ -221,10 +221,11 @@ async def test_global_approvals_page(ui, llms):
 
 
 async def test_launch_validator_from_lab_page(ui, llms, repo_root):
-    d = repo_root / "generated" / "winrm-validate-lab"
+    d = repo_root / "generated" / "citadel-hybrid"
     d.mkdir(parents=True)
-    (d / "lab-manifest.json").write_text('{"vulnerabilities_planned": []}')
-    lab = await seed_lab(ui.app, "winrm-validate-lab", LabState.DEPLOYED)
+    (d / "lab-manifest-v2.json").write_text('{"schema_version": "2.0", "vulnerabilities": []}')
+    (d / "validation-final.json").write_text('{"overall_status": "passed", "summary": "ok", "vulnerabilities": []}')
+    lab = await seed_lab(ui.app, "citadel-hybrid", LabState.DEPLOYED)
     page = (await ui.get(f"/labs/{lab.id}")).text
     assert "lanzar purple-validator" in page
 
@@ -279,10 +280,10 @@ async def test_providers_page_never_shows_keys(ui):
 
 
 async def test_incomplete_manifest_is_flagged_not_rendered_as_values(ui, repo_root):
-    lab = await seed_lab(ui.app, "winrm-validate-lab", LabState.DEPLOYED)
-    d = repo_root / "generated" / "winrm-validate-lab"
+    lab = await seed_lab(ui.app, "citadel-hybrid", LabState.DEPLOYED)
+    d = repo_root / "generated" / "citadel-hybrid"
     d.mkdir(parents=True, exist_ok=True)
-    (d / "lab-manifest.json").write_text('{"vulnerabilities_planned": []}')
+    (d / "lab-manifest-v2.json").write_text('{"vulnerabilities": []}')
     page = (await ui.get(f"/labs/{lab.id}")).text
     assert "no es un manifest completo" in page and "None / None" not in page
 

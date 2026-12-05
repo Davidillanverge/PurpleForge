@@ -23,7 +23,7 @@ from agents.tools import (
     WebFetchInput,
     WebFetchTool,
 )
-from agents.toolsets import CatalogCheckInput, CatalogCheckTool, build_toolset
+from agents.toolsets import build_toolset
 from core.policies import DEPLOY_BASH_DENY, READONLY_BASH, Mode, missing_prerequisites
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -34,37 +34,37 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 
 def _forge(tmp_path, **kw):
     (tmp_path / "specs").mkdir(exist_ok=True)
-    (tmp_path / "specs" / "a.yml").write_text("lab:\n  name: lab-a\n")
-    return ForgeTool(tmp_path, spec_lock="specs/a.yml", **kw)
+    (tmp_path / "specs" / "a.spec.yml").write_text('schema_version: "2.0"\nmetadata:\n  id: lab-a\n  name: Lab A\n')
+    return ForgeTool(tmp_path, spec_lock="specs/a.spec.yml", **kw)
 
 
 def test_spec_lock_refuses_other_labs_before_asking_a_human(tmp_path):
     tool = _forge(
         tmp_path,
-        allowed_subcommands={"deploy", "teardown", "lab-spec"},
+        allowed_subcommands={"deploy", "teardown", "generate"},
         forbidden_flags={"--skip-guardrail"},
-        required_flags={"teardown": {"--force"}, "lab-spec": {"--check-only"}},
+        required_flags={"teardown": {"--force"}},
     )
-    ok = ForgeInput(subcommand="deploy", args=["specs/a.yml"])
+    ok = ForgeInput(subcommand="deploy", args=["specs/a.spec.yml"])
     assert tool.refusal(ok) is None and "acts on live infrastructure" in tool.needs_approval(ok)
     for bad, why in [
-        (ForgeInput(subcommand="deploy", args=["specs/b.yml"]), "only act on"),
-        (ForgeInput(subcommand="deploy", args=["specs/../specs/b.yml"]), "only act on"),
+        (ForgeInput(subcommand="deploy", args=["specs/b.spec.yml"]), "only act on"),
+        (ForgeInput(subcommand="deploy", args=["specs/../specs/b.spec.yml"]), "only act on"),
         (ForgeInput(subcommand="deploy", args=[]), "no spec"),
-        (ForgeInput(subcommand="deploy", args=["specs/a.yml", "--skip-guardrail"]), "--skip-guardrail"),
-        (ForgeInput(subcommand="deploy", args=["specs/a.yml", "--out-dir=/tmp/x"]), "--out-dir"),
-        (ForgeInput(subcommand="teardown", args=["specs/a.yml"]), "--force"),
-        (ForgeInput(subcommand="lab-spec", args=["specs/a.yml"]), "--check-only"),
+        (ForgeInput(subcommand="deploy", args=["specs/a.spec.yml", "--skip-guardrail"]), "--skip-guardrail"),
+        (ForgeInput(subcommand="deploy", args=["specs/a.spec.yml", "--out-dir=/tmp/x"]), "--out-dir"),
+        (ForgeInput(subcommand="teardown", args=["specs/a.spec.yml"]), "--force"),
     ]:
         assert why in tool.refusal(bad), bad
         assert tool.needs_approval(bad) is None  # never page a human for a call that can't run
-    assert tool.refusal(ForgeInput(subcommand="deploy", args=["./specs/a.yml"])) is None  # same file
+    assert tool.refusal(ForgeInput(subcommand="deploy", args=["./specs/a.spec.yml"])) is None  # same file
 
 
 def test_spec_lock_pins_out_dir_to_the_service_tree(tmp_path):
-    tool = _forge(tmp_path, allowed_subcommands={"lab-spec"})
-    assert tool._pinned_out_dir() == ["--out-dir", str(tmp_path / "generated" / "lab-a")]
-    assert ForgeTool(tmp_path, allowed_subcommands={"x"})._pinned_out_dir() == []
+    tool = _forge(tmp_path, allowed_subcommands={"generate", "check"})
+    assert tool._pinned_out_dir("generate") == ["--out-dir", str(tmp_path / "generated" / "lab-a")]
+    assert tool._pinned_out_dir("check") == []
+    assert ForgeTool(tmp_path, allowed_subcommands={"x"})._pinned_out_dir("generate") == []
 
 
 # --------------------------------------------------------------------------- bash approval-by-default
@@ -209,27 +209,8 @@ def test_deploy_preflight_names_what_is_missing():
 
 
 def test_deploy_tools_by_mode(tmp_path):
-    deploy = {t.name: t for t in build_toolset("deploy-operator", tmp_path, spec_path="specs/x.yml")}
-    teardown = {t.name: t for t in build_toolset("deploy-operator-teardown", tmp_path, spec_path="specs/x.yml")}
+    deploy = {t.name: t for t in build_toolset("deploy-operator", tmp_path, spec_path="specs/x.spec.yml")}
+    teardown = {t.name: t for t in build_toolset("deploy-operator-teardown", tmp_path, spec_path="specs/x.spec.yml")}
     assert "write_file" not in deploy and "edit_file" not in deploy
-    assert deploy["forge"].allowed == {"lab-spec", "generate", "guardrail", "deploy"}
+    assert deploy["forge"].allowed == {"check", "generate", "guardrail", "deploy"}
     assert teardown["forge"].allowed == {"teardown"}  # a deploy run can't tear down, and vice versa
-
-
-# --------------------------------------------------------------------------- catalog_check
-
-
-async def test_catalog_check_uses_forge_schemas(tmp_path):
-    shutil.copytree(REPO_ROOT / "catalog", tmp_path / "catalog")
-    tool = CatalogCheckTool(tmp_path)
-    ok = await tool.run(CatalogCheckInput(action="validate_file", path="catalog/vulnerabilities/asreproast.yml"))
-    assert not ok.is_error and ok.content.rstrip().endswith("OK"), ok.content
-
-    broken = tmp_path / "catalog" / "vulnerabilities" / "broken.yml"
-    broken.write_text("id: broken\nname: Broken\n")
-    bad = await tool.run(CatalogCheckInput(action="validate_file", path="catalog/vulnerabilities/broken.yml"))
-    assert bad.is_error and "FAIL" in bad.content
-
-    outside = await tool.run(CatalogCheckInput(action="validate_file", path="specs/x.yml"))
-    assert outside.is_error and "outside the allowed paths" in outside.content
-    assert (await tool.run(CatalogCheckInput(action="lab_spec_check", path="specs/x.yml"))).is_error  # scratch only

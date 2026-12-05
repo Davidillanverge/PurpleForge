@@ -17,6 +17,7 @@ from pathlib import Path
 
 import httpx
 
+from forge.core import WINRM_PORT
 from forge.spec.models import ParsedSpec, ValidationProbeSpec
 
 from .models import (
@@ -77,11 +78,65 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
         port = probe.port
         if port is None and probe.target:
             m = next((x for x in parsed.spec.machines if x.id == probe.target), None)
-            port = 5985 if (m and m.os.family == "windows") else 22
+            port = WINRM_PORT if (m and m.os.family == "windows") else 22
         if not target_ip or port is None:
             return done("unable_to_verify", "missing target IP or port for tcp probe")
         ok, msg = _tcp_connect(target_ip, port)
         return done("passed" if ok else "failed", msg, raw=msg)
+
+    if probe.driver == "port_isolation":
+        if not target_ip:
+            return done("unable_to_verify", "port_isolation requires target")
+        issues: list[str] = []
+        notes: list[str] = []
+        for p in probe.allowed_ports:
+            ok, msg = _tcp_connect(target_ip, p)
+            notes.append(msg)
+            if not ok:
+                issues.append(f"allowed port {p} closed")
+        for p in probe.denied_ports:
+            ok, msg = _tcp_connect(target_ip, p)
+            notes.append(msg)
+            if ok:
+                issues.append(f"denied port {p} unexpectedly open")
+        if not probe.allowed_ports and not probe.denied_ports:
+            return done("unable_to_verify", "port_isolation requires allowed_ports or denied_ports")
+        if issues:
+            return done("failed", "; ".join(issues), raw="\n".join(notes))
+        return done("passed", "all allowed/denied port checks matched", raw="\n".join(notes))
+
+    if probe.driver == "ldap_query":
+        if not target_ip or not probe.ldap_filter:
+            return done("unable_to_verify", "ldap_query requires target and ldap_filter")
+        try:
+            import ldap3  # type: ignore[import-untyped]
+        except ImportError:
+            return done("unable_to_verify", "ldap3 library not installed")
+        secrets_file = lab_dir / "ansible" / "inventory" / "group_vars" / "all" / "secrets.yml"
+        if not secrets_file.is_file():
+            return done("unable_to_verify", f"credentials not found at {secrets_file}")
+        creds = json.loads(secrets_file.read_text(encoding="utf-8"))
+        pw = creds.get("pf_admin_password") or ""
+        dom = probe.params.get("domain") or (
+            parsed.spec.active_directory.domains[0].fqdn
+            if parsed.spec.active_directory and parsed.spec.active_directory.domains
+            else ""
+        )
+        base_dn = probe.params.get("base_dn") or ",".join(f"DC={p}" for p in dom.split(".") if p)
+        user = probe.params.get("username") or (f"Administrator@{dom}" if dom else "Administrator")
+        try:
+            srv = ldap3.Server(target_ip, port=probe.port or 389, connect_timeout=5)
+            with ldap3.Connection(srv, user=user, password=pw, auto_bind=True) as conn:
+                conn.search(base_dn, probe.ldap_filter, attributes=probe.params.get("attributes") or ["cn"])
+                entries = [str(e.entry_dn) for e in conn.entries]
+        except Exception as exc:
+            return done("failed", f"LDAP query error: {exc}", error=str(exc))
+        raw_out = "\n".join(entries)
+        if probe.expect_non_empty and not entries:
+            return done("failed", "LDAP query returned zero entries", raw=raw_out)
+        if probe.expect_output_contains and probe.expect_output_contains not in raw_out:
+            return done("failed", f"expected {probe.expect_output_contains!r} not in LDAP output", raw=raw_out)
+        return done("passed", f"LDAP query returned {len(entries)} entry(ies)", raw=raw_out)
 
     if probe.driver == "http_probe":
         if not probe.url:
@@ -146,7 +201,32 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
             return done("failed", f"expected output {probe.expect_output_contains!r} not found", raw=out)
         return done("passed", "ssh_bash check matched", raw=out)
 
-    return done("unable_to_verify", f"probe driver {probe.driver!r} requires manual/agent verification")
+    if probe.driver in ("file_exists", "service_status"):
+        m = next((x for x in parsed.spec.machines if x.id == probe.target), None)
+        if m is None:
+            return done("unable_to_verify", f"unknown target machine {probe.target!r}")
+        if probe.driver == "file_exists":
+            fpath = probe.params.get("path") or probe.command
+            if not fpath:
+                return done("unable_to_verify", "file_exists requires params.path")
+            sub_cmd = f"Test-Path -LiteralPath '{fpath}'" if m.os.family == "windows" else f"test -e '{fpath}' && echo EXISTS"
+            expect_txt = "True" if m.os.family == "windows" else "EXISTS"
+        else:
+            svc = probe.params.get("service") or probe.command
+            if not svc:
+                return done("unable_to_verify", "service_status requires params.service")
+            sub_cmd = f"(Get-Service -Name '{svc}').Status" if m.os.family == "windows" else f"systemctl is-active '{svc}'"
+            expect_txt = "Running" if m.os.family == "windows" else "active"
+        sub_probe = probe.model_copy(
+            update={
+                "driver": "winrm_ps" if m.os.family == "windows" else "ssh_bash",
+                "command": sub_cmd,
+                "expect_output_contains": probe.expect_output_contains or expect_txt,
+            }
+        )
+        return _default_probe_runner(sub_probe, parsed, lab_dir)
+
+    return done("unable_to_verify", f"probe driver {probe.driver!r} requires agent/live verification")
 
 
 class ValidationExecutor:
@@ -178,7 +258,7 @@ class ValidationExecutor:
                         level="infrastructure",
                         target=m.id,
                         driver="reachability",
-                        port=5985 if m.os.family == "windows" else 22,
+                        port=WINRM_PORT if m.os.family == "windows" else 22,
                         description=f"Verify management port reachable on {m.id}",
                     )
                 )

@@ -105,7 +105,7 @@ def _next_step(state: str) -> str:
     return {
         "draft": "lab_design_start (then write the spec with your own file tools, then lab_design_finish)",
         "designing": "finish writing the spec, then lab_design_finish",
-        "designed": "lab_check, then lab_compile (forge lab-spec + guardrail)",
+        "designed": "lab_check, then lab_compile (forge generate + guardrail)",
         "compiled": "lab_compile again (guardrail did not pass) or fix the spec",
         "ready": "a HUMAN reviews cost/isolation and approves the lab in the dashboard",
         "approved": "lab_deploy (asks a human to approve the actual forge deploy)",
@@ -150,7 +150,7 @@ async def lab_create(name: str, description: str = "", spec_path: str | None = N
 
 @mcp.tool
 async def lab_check(lab: str) -> str:
-    """`forge lab-spec --check-only`: validate the lab's spec. Writes nothing, changes no state."""
+    """`forge check`: validate a LabSpec v2 spec. Writes nothing, changes no state."""
     ctx = await get_context()
     try:
         out = await ops.check(ctx, lab)
@@ -161,7 +161,7 @@ async def lab_check(lab: str) -> str:
 
 @mcp.tool
 async def lab_compile(lab: str) -> str:
-    """`forge lab-spec` + `forge guardrail` (deterministic). DESIGNED → COMPILED → READY on a PASS.
+    """`forge generate` + `forge guardrail` (deterministic). DESIGNED → COMPILED → READY on a PASS.
     Recompiling drops any approval. READY then needs a HUMAN approval in the dashboard."""
     ctx = await get_context()
     try:
@@ -251,7 +251,7 @@ async def lab_teardown(lab: str) -> str:
 
 @mcp.tool
 async def lab_validate(lab: str) -> str:
-    """Validate a DEPLOYED lab: `forge validate <spec> --run` over the tunnel, in the background.
+    """Validate a DEPLOYED lab: 3-level `forge validate <spec>` over the tunnel, in the background.
     VALIDATED only if forge exits 0. Follow it with lab_status; then write lab-report.md as the
     purple_validator prompt describes."""
     ctx = await get_context()
@@ -332,15 +332,9 @@ def deploy_operator(lab: str) -> str:
 
 @mcp.prompt
 def purple_validator(lab: str) -> str:
-    """Validate a deployed lab and write lab-report.md."""
+    """Validate a deployed lab (3-level: infra, config, scenario)."""
     return _agent_prompt(
         "purple-validator",
-        f"Validate `{lab}`: lab_validate('{lab}'), follow it with lab_status, complete the interactive checks "
-        f"over the tunnel as described above, then write generated/{lab}/lab-report.md.",
+        f"Validate `{lab}`: lab_validate('{lab}'), follow it with lab_status, complete any interactive checks "
+        f"over the tunnel as described above, and verify generated/{lab}/validation-final.json.",
     )
-
-
-@mcp.prompt
-def catalog_author(request: str) -> str:
-    """Author or edit catalog content (vulns, themes, defense)."""
-    return _agent_prompt("catalog-author", request)

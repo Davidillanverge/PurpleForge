@@ -7,13 +7,38 @@ cost-zero verification. run_terraform_plan (structural validation) lives here to
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import subprocess
 import sys
 from pathlib import Path
 
-from .core import GENERATED_DIR, REPO_ROOT, load_yaml
+from .core import GENERATED_DIR, REPO_ROOT
+from .spec.parser import parse_spec
+
+
+def _resolve_lab_id_and_dir(args: argparse.Namespace) -> tuple[str, Path, Path] | None:
+    spec_path = Path(args.spec).resolve()
+    if not spec_path.exists():
+        print(f"error: spec file not found: {spec_path}", file=sys.stderr)
+        return None
+    parsed = parse_spec(spec_path)
+    lab_id = parsed.spec.metadata.id
+    lab_dir = Path(args.out_dir) if getattr(args, "out_dir", None) else GENERATED_DIR / lab_id
+    return lab_id, lab_dir, spec_path
+
+
+def _load_profile_info(lab_dir: Path) -> dict[str, str]:
+    p = lab_dir / "deployment-profile.json"
+    if p.is_file():
+        try:
+            data = json.loads(p.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except (OSError, ValueError):
+            pass
+    return {}
 
 # Directory that must be on PYTHONPATH for `python -m forge` to resolve the
 # package when it is not installed (scripts/forge/lifecycle.py -> scripts/).
@@ -280,19 +305,16 @@ def _run_self(subcommand: list[str]) -> int:
 
 
 def cmd_deploy(args: argparse.Namespace) -> int:
-    spec_path = Path(args.spec).resolve()
-    if not spec_path.exists():
-        print(f"error: spec file not found: {spec_path}", file=sys.stderr)
+    resolved = _resolve_lab_id_and_dir(args)
+    if resolved is None:
         return 2
-    spec = load_yaml(spec_path)
-    lab_name = spec["lab"]["name"]
-    lab_dir = Path(args.out_dir) if args.out_dir else GENERATED_DIR / lab_name
-    manifest_path = lab_dir / "lab-manifest.json"
+    lab_name, lab_dir, spec_path = resolved
+    manifest_path = lab_dir / "lab-manifest-v2.json"
     deploy_sh = lab_dir / "deploy.sh"
 
     if not manifest_path.exists() or not deploy_sh.exists():
         print(
-            f"error: {lab_dir} has no lab-manifest.json / deploy.sh — run `forge generate {args.spec}` first.",
+            f"error: {lab_dir} has no lab-manifest-v2.json / deploy.sh — run `forge generate {args.spec}` first.",
             file=sys.stderr,
         )
         return 2
@@ -307,9 +329,8 @@ def cmd_deploy(args: argparse.Namespace) -> int:
             )
             return 1
 
-    billable = {"azure": "Azure", "aws": "AWS", "proxmox": "Proxmox (on-prem)"}.get(
-        spec["lab"].get("provider", ""), spec["lab"].get("provider", "")
-    )
+    provider = _load_profile_info(lab_dir).get("provider", "cloud")
+    billable = {"azure": "Azure", "aws": "AWS", "proxmox": "Proxmox (on-prem)"}.get(provider, provider)
     print(f"\n=== DEPLOY {lab_name} — this creates BILLABLE {billable} resources ===")
     print(f"    running {deploy_sh.relative_to(REPO_ROOT) if deploy_sh.is_relative_to(REPO_ROOT) else deploy_sh}")
     extra = ["--sizes-only"] if args.sizes_only else []
@@ -317,12 +338,10 @@ def cmd_deploy(args: argparse.Namespace) -> int:
 
 
 def cmd_teardown(args: argparse.Namespace) -> int:
-    spec_path = Path(args.spec).resolve()
-    if not spec_path.exists():
-        print(f"error: spec file not found: {spec_path}", file=sys.stderr)
+    resolved = _resolve_lab_id_and_dir(args)
+    if resolved is None:
         return 2
-    lab_name = load_yaml(spec_path)["lab"]["name"]
-    lab_dir = Path(args.out_dir) if args.out_dir else GENERATED_DIR / lab_name
+    lab_name, lab_dir, spec_path = resolved
     teardown_sh = lab_dir / "teardown.sh"
     if not teardown_sh.exists():
         print(
@@ -332,35 +351,20 @@ def cmd_teardown(args: argparse.Namespace) -> int:
         )
         return _run_self(["destroy", str(spec_path), "--yes", *(["--out-dir", str(lab_dir)] if args.out_dir else [])])
     print(f"=== TEARDOWN {lab_name} — destroy to cost-zero + verify ===")
-    # teardown.sh asks the operator to type the lab name; --force skips that
-    # prompt (and is required when stdin is not a terminal).
     extra = ["--force"] if getattr(args, "force", False) else []
     return subprocess.run(["bash", str(teardown_sh), str(lab_dir), *extra]).returncode
 
 
 def clean_snapshot_name(lab_name: str, vm_name: str) -> str:
-    """The deterministic name of a VM's clean-state snapshot on Azure —
-    "<lab>-<vm>-clean". deploy.sh creates it (its last step, after
-    hardening+vulns, before any attack) and reset.sh restores from it; this is
-    the single source of truth for that name so the two never drift. (Proxmox
-    uses a fixed per-VM snapshot name, "pf-clean", since snapshots there are
-    namespaced under the VM already.)"""
+    """Deterministic name of a VM's clean-state snapshot on Azure: ``<lab>-<vm>-clean``."""
     return f"{lab_name}-{vm_name}-clean"
 
 
 def cmd_reset(args: argparse.Namespace) -> int:
-    """Deterministic no-AI reset: run the generated reset.sh, which re-runs the
-    Ansible phase (site.yml) against the RUNNING VMs to restore the spec's clean
-    logical state — nothing is destroyed or powered off. With --snapshot it
-    instead rolls every VM back to the clean-state snapshot deploy.sh took after
-    hardening + vuln injection (rollback.sh). Thin wrapper around reset.sh (the
-    single source of truth for the exact commands), mirroring cmd_teardown."""
-    spec_path = Path(args.spec).resolve()
-    if not spec_path.exists():
-        print(f"error: spec file not found: {spec_path}", file=sys.stderr)
+    resolved = _resolve_lab_id_and_dir(args)
+    if resolved is None:
         return 2
-    lab_name = load_yaml(spec_path)["lab"]["name"]
-    lab_dir = Path(args.out_dir) if args.out_dir else GENERATED_DIR / lab_name
+    lab_name, lab_dir, _ = resolved
     reset_sh = lab_dir / "reset.sh"
     if not reset_sh.exists():
         print(
@@ -378,16 +382,10 @@ def cmd_reset(args: argparse.Namespace) -> int:
 
 
 def _run_power_script(args: argparse.Namespace, script: str, banner: str) -> int:
-    """Shared body for the power-control commands (stop/restart): locate the
-    generated <script> under the lab dir and run it. Thin wrapper mirroring
-    cmd_reset — the generated script is the single source of truth for the exact
-    per-provider commands."""
-    spec_path = Path(args.spec).resolve()
-    if not spec_path.exists():
-        print(f"error: spec file not found: {spec_path}", file=sys.stderr)
+    resolved = _resolve_lab_id_and_dir(args)
+    if resolved is None:
         return 2
-    lab_name = load_yaml(spec_path)["lab"]["name"]
-    lab_dir = Path(args.out_dir) if args.out_dir else GENERATED_DIR / lab_name
+    lab_name, lab_dir, _ = resolved
     script_sh = lab_dir / script
     if not script_sh.exists():
         print(
@@ -401,39 +399,24 @@ def _run_power_script(args: argparse.Namespace, script: str, banner: str) -> int
 
 
 def cmd_stop(args: argparse.Namespace) -> int:
-    """Deterministic no-AI stop: run the generated stop.sh to gracefully power
-    off (and on Azure deallocate) every VM, dropping the lab to minimal cost
-    WITHOUT destroying it or touching Terraform state. Resume with `forge start`.
-    Not a teardown, not a snapshot rollback."""
     return _run_power_script(args, "stop.sh", "STOP {lab} — graceful power-off of every VM (no destroy, state untouched)")
 
 
 def cmd_start(args: argparse.Namespace) -> int:
-    """Deterministic no-AI start: run the generated start.sh to power a stopped
-    lab back on, re-establish the WireGuard tunnel and verify network/SSH +
-    WinRM reachability — WITHOUT terraform apply (no resource is rewritten)."""
     return _run_power_script(args, "start.sh", "START {lab} — power on + reconnect + verify (no terraform apply)")
 
 
 def cmd_restart(args: argparse.Namespace) -> int:
-    """Deterministic no-AI restart: run the generated restart.sh to reboot every
-    VM — the unstick button for a hung/blocked machine. A power reboot, NOT a
-    snapshot rollback (use `forge reset` for a pristine lab)."""
     return _run_power_script(args, "restart.sh", "RESTART {lab} — reboot every VM (unstick a hung machine)")
 
 
 def cmd_destroy(args: argparse.Namespace) -> int:
-    spec_path = Path(args.spec).resolve()
-    if not spec_path.exists():
-        print(f"error: spec file not found: {spec_path}", file=sys.stderr)
+    resolved = _resolve_lab_id_and_dir(args)
+    if resolved is None:
         return 2
-    spec = load_yaml(spec_path)
-    lab_name = spec["lab"]["name"]
-    # AWS teardown verification is region-scoped (tagging API). Honour a PF_REGION
-    # override the same way deploy-aws.sh does, else the spec's region.
-    aws_region = os.environ.get("PF_REGION") or os.environ.get("AWS_DEFAULT_REGION") or spec["lab"].get("region", "")
-
-    lab_dir = Path(args.out_dir) if args.out_dir else GENERATED_DIR / lab_name
+    lab_name, lab_dir, _ = resolved
+    prof = _load_profile_info(lab_dir)
+    aws_region = os.environ.get("PF_REGION") or os.environ.get("AWS_DEFAULT_REGION") or prof.get("region", "")
     tf_root = lab_dir / "terraform"
     if not tf_root.exists():
         print(

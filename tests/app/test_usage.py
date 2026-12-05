@@ -22,13 +22,13 @@ async def _run_with_tokens(app, tenant, *, lab_id, agent, tin, tout):
 
 async def test_usage_aggregates_by_lab_agent_and_tenant(client):
     app = client.app
-    a = await seed_lab(app, "lab-a", LabState.DEPLOYED, spec="specs/winrm-validate-lab.yml")
-    b = await seed_lab(app, "lab-b", LabState.DESIGNED, spec="specs/bare-lab.yml")
+    a = await seed_lab(app, "lab-a", LabState.DEPLOYED, spec="specs/citadel-hybrid.spec.yml")
+    b = await seed_lab(app, "lab-b", LabState.DESIGNED, spec="specs/bare-lab.spec.yml")
     await _run_with_tokens(app, "default", lab_id=a.id, agent="lab-designer", tin=1000, tout=200)
     await _run_with_tokens(app, "default", lab_id=a.id, agent="purple-validator", tin=5000, tout=800)
     await _run_with_tokens(app, "default", lab_id=b.id, agent="lab-designer", tin=300, tout=50)
-    await _run_with_tokens(app, "default", lab_id=None, agent="catalog-author", tin=700, tout=100)
-    await _run_with_tokens(app, "other-tenant", lab_id=None, agent="catalog-author", tin=9_999, tout=9_999)
+    await _run_with_tokens(app, "default", lab_id=None, agent="report-writer", tin=700, tout=100)
+    await _run_with_tokens(app, "other-tenant", lab_id=None, agent="report-writer", tin=9_999, tout=9_999)
 
     report = (await client.get("/api/usage")).json()
     assert report["total"] == {"input_tokens": 7000, "output_tokens": 1150, "total_tokens": 8150, "runs": 4}

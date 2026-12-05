@@ -1,5 +1,5 @@
 """Shared app-level test kit: a tmp repo, a scripted-LLM queue, the app factory,
-a gated test agent (needs human approval) and a few async helpers."""
+a gated test agent (needs human approval) and a few async helpers (pure LabSpec v2)."""
 
 from __future__ import annotations
 
@@ -16,24 +16,25 @@ from agents import Tool, ToolResult
 from agents.engine import AgentEngine
 from agents.tools import FileReadTool, ForgeTool, GlobTool, GrepTool
 from api.app import create_app
-from api.registry import AgentSpec, PreparedRun
-from api.registry import VALIDATOR as PROD_VALIDATOR
+from api.registry import (
+    DEPLOYER as PROD_DEPLOYER,
+    DESIGNER as PROD_DESIGNER,
+    TEARDOWN as PROD_TEARDOWN,
+    VALIDATOR as PROD_VALIDATOR,
+    AgentSpec,
+    PreparedRun,
+)
 from api.settings import AppSettings
 from db import repository as repo
 from db.session import transaction
 from db.settings import DatabaseSettings
 from db.states import LabState
 
-from api.registry import (
-    CATALOG as PROD_CATALOG,
-    DEPLOYER as PROD_DEPLOYER,
-    DESIGNER as PROD_DESIGNER,
-    TEARDOWN as PROD_TEARDOWN,
-)
-
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALICE = {"Authorization": "Bearer tok-alice-0123456789abcdefghij"}
 KEY = "s" * 40
+V2_SPEC = "specs/citadel-hybrid.spec.yml"
+V2_LAB = "citadel-hybrid"
 
 
 # --------------------------------------------------------------------------- fixtures
@@ -79,9 +80,9 @@ def _test_validator_prepare(ctx):
         raise AgentPreconditionError("lab has no spec_path")
     spec_rel, lab_name, _ = _resolve_lab_spec(ctx.repo_root, ctx.lab.spec_path)
     lab_dir = ctx.repo_root / "generated" / lab_name
-    if not (lab_dir / "lab-manifest.json").is_file():
+    if not (lab_dir / "lab-manifest-v2.json").is_file():
         raise AgentPreconditionError(
-            f"{lab_dir / 'lab-manifest.json'} not found — run `forge generate` and deploy the lab first"
+            f"{lab_dir / 'lab-manifest-v2.json'} not found — run `forge generate` and deploy the lab first"
         )
     engine = AgentEngine(
         ctx.llm,
@@ -99,7 +100,7 @@ def _test_validator_prepare(ctx):
     task = f"validate lab {lab_name} ({spec_rel})"
     return PreparedRun(
         task=task,
-        execute=lambda run_id: engine.run(f"forge validate {spec_rel} --run", run_id=run_id),
+        execute=lambda run_id: engine.run(f"forge validate {spec_rel}", run_id=run_id),
         lab_name=lab_name,
         spec_path=spec_rel,
     )
@@ -127,12 +128,17 @@ class LLMQueue:
 def repo_root(tmp_path):
     root = tmp_path / "repo"
     (root / ".claude" / "agents").mkdir(parents=True)
-    for md in ("purple-validator", "lab-designer", "deploy-operator", "catalog-author"):
+    for md in ("purple-validator", "lab-designer", "deploy-operator"):
         shutil.copy(REPO_ROOT / ".claude" / "agents" / f"{md}.md", root / ".claude" / "agents")
     shutil.copytree(REPO_ROOT / "catalog", root / "catalog")
     (root / "specs").mkdir()
-    shutil.copy(REPO_ROOT / "specs" / "winrm-validate-lab.yml", root / "specs")
-    (root / "specs" / "bare-lab.yml").write_text("lab:\n  name: bare-lab\n  provider: aws\n")
+    shutil.copy(REPO_ROOT / "specs" / "citadel-hybrid.spec.yml", root / "specs")
+    shutil.copy(REPO_ROOT / "specs" / "linux-webapp.spec.yml", root / "specs")
+    # Invalid v2 spec (missing required network/machines) for negative tests
+    (root / "specs" / "bare-lab.spec.yml").write_text(
+        'schema_version: "2.0"\nmetadata:\n  id: bare-lab\n  name: Bare Lab\n',
+        encoding="utf-8",
+    )
     return root
 
 
@@ -186,11 +192,10 @@ def _engine_deploy_prepare(mode):
     def prepare(ctx):
         from agents.background import make_forge_wait_tool
         from agents.tools import BashTool
+        from api.registry import AgentPreconditionError, _resolve_lab_spec
         from core.policies import DEPLOY_BASH_DENY, FORGE_BY_MODE, READONLY_BASH, Mode, missing_prerequisites
 
         assert ctx.lab is not None
-        from api.registry import AgentPreconditionError, _resolve_lab_spec
-
         if not ctx.lab.spec_path:
             raise AgentPreconditionError("lab has no spec_path")
 
@@ -245,14 +250,15 @@ def _engine_deploy_prepare(mode):
 
 DEPLOYER = _engine_spec(PROD_DEPLOYER, _engine_deploy_prepare("deploy"))
 TEARDOWN = _engine_spec(PROD_TEARDOWN, _engine_deploy_prepare("teardown"))
+
+
 def _engine_designer_prepare(ctx):
     from agents.tools import FileEditTool, FileWriteTool
-
-    assert ctx.lab is not None
     from api.registry import AgentPreconditionError
 
+    assert ctx.lab is not None
     lab = ctx.lab
-    expected = f"specs/{lab.name}.yml"
+    expected = f"specs/{lab.name}.spec.yml"
     if lab.spec_path and lab.spec_path != expected:
         raise AgentPreconditionError(f"the designer writes {expected}; this lab uses {lab.spec_path}")
     request = "\n\n".join(x for x in (lab.description, ctx.instructions) if x and x.strip())
@@ -260,45 +266,36 @@ def _engine_designer_prepare(ctx):
     verb = "Revise the existing" if existing else "Write the"
     spec_file = ctx.repo_root / expected
     tools = [
-        ForgeTool(ctx.repo_root, allowed_subcommands={"lab-spec"}, required_flags={"lab-spec": {"--check-only"}}, spec_lock=expected),
+        ForgeTool(ctx.repo_root, allowed_subcommands={"check"}, spec_lock=expected),
         FileReadTool(ctx.repo_root),
         FileWriteTool(ctx.repo_root, roots=[spec_file]),
         FileEditTool(ctx.repo_root, roots=[spec_file]),
         GrepTool(ctx.repo_root),
         GlobTool(ctx.repo_root),
     ]
-    engine = AgentEngine(ctx.llm, tools, system_prompt="design lab", agent_name="lab-designer", on_event=ctx.on_event, approver=ctx.approver)
-    task = f"{verb} spec `{expected}` for the lab `{lab.name}`.\n\nRequest:\n{request.strip() or '(design a sensible small purple-team AD lab)'}"
-    return PreparedRun(task=f"design lab {lab.name} → {expected}", execute=lambda run_id: engine.run(task, run_id=run_id), lab_name=lab.name, spec_path=expected)
-
-
-def _engine_catalog_prepare(ctx):
-    from agents.tools import FileEditTool, FileWriteTool
-    from agents.toolsets import CatalogCheckTool
-    from api.registry import AgentPreconditionError
-
-    if not ctx.instructions.strip():
-        raise AgentPreconditionError("catalog-author needs a request")
-    roots = [ctx.repo_root / "catalog", ctx.repo_root / "templates" / "ansible" / "vulns"]
-    tools = [
-        FileReadTool(ctx.repo_root),
-        FileWriteTool(ctx.repo_root, roots=roots),
-        FileEditTool(ctx.repo_root, roots=roots),
-        GrepTool(ctx.repo_root),
-        GlobTool(ctx.repo_root),
-        CatalogCheckTool(ctx.repo_root),
-    ]
-    engine = AgentEngine(ctx.llm, tools, system_prompt="catalog author", agent_name="catalog-author", on_event=ctx.on_event, approver=ctx.approver)
-    return PreparedRun(task=f"catalog: {ctx.instructions.strip().splitlines()[0][:120]}", execute=lambda run_id: engine.run(ctx.instructions, run_id=run_id))
+    engine = AgentEngine(
+        ctx.llm,
+        tools,
+        system_prompt="design lab",
+        agent_name="lab-designer",
+        on_event=ctx.on_event,
+        approver=ctx.approver,
+    )
+    task = f"{verb} LabSpec v2 `{expected}` for `{lab.name}`.\n\nRequest:\n{request.strip() or '(design a small lab)'}"
+    return PreparedRun(
+        task=f"design lab {lab.name} → {expected}",
+        execute=lambda run_id: engine.run(task, run_id=run_id),
+        lab_name=lab.name,
+        spec_path=expected,
+    )
 
 
 DESIGNER = _engine_spec(PROD_DESIGNER, _engine_designer_prepare)
-CATALOG = _engine_spec(PROD_CATALOG, _engine_catalog_prepare)
 
 
 def engine_registry():
     """Full engine-based registry for testing FSM/outcome contracts with scripted LLMs."""
-    return {s.name: s for s in (DESIGNER, DEPLOYER, VALIDATOR, TEARDOWN, CATALOG)}
+    return {s.name: s for s in (DESIGNER, DEPLOYER, VALIDATOR, TEARDOWN)}
 
 
 async def wait_for(predicate, timeout=5.0):
@@ -309,7 +306,7 @@ async def wait_for(predicate, timeout=5.0):
     await asyncio.wait_for(loop(), timeout)
 
 
-async def seed_lab(app, name, state, *, spec="specs/winrm-validate-lab.yml"):
+async def seed_lab(app, name, state, *, spec=V2_SPEC):
     """Put a lab directly into a forge/agent-driven state (as a deploy would)."""
     path = [
         LabState.DESIGNED,

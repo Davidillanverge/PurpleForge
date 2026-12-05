@@ -19,14 +19,13 @@ class Mode(str, Enum):
 
 
 FORGE_BY_MODE: dict[Mode, frozenset[str]] = {
-    Mode.DEPLOY: frozenset({"lab-spec", "generate", "guardrail", "deploy"}),
+    Mode.DEPLOY: frozenset({"check", "generate", "guardrail", "deploy"}),
     Mode.TEARDOWN: frozenset({"teardown"}),
 }
 
-VALIDATOR_FORGE_SUBCOMMANDS = frozenset({"validate", "ad-inventory", "guardrail"})
+VALIDATOR_FORGE_SUBCOMMANDS = frozenset({"validate", "state", "guardrail"})
 
 REFERENCE_HOSTS = ("attack.mitre.org", "github.com", "raw.githubusercontent.com", "learn.microsoft.com")
-SCRATCH_DIR = "generated/_catalog-scratch"
 
 #: Single simple commands that only read state — the only ones run without human approval on deploy-operator.
 READONLY_BASH = (

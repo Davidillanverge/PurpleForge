@@ -155,10 +155,14 @@ def _live(lab_dir: Path, repo_root: Path, provider: str | None) -> LiveAccess | 
         v = (outputs or {}).get(name)
         return v.get("value") if isinstance(v, dict) and not v.get("sensitive") else None
 
+    hosts_map: dict[str, str] = {}
+    for k in ("hosts", "windows_hosts", "linux_hosts"):
+        for h, ip in (out(k) or {}).items():
+            hosts_map[str(h)] = str(ip)
     live = LiveAccess(
         bastion_ip=out("bastion_public_ip"),
         region=out("region"),
-        hosts={str(k): str(v) for k, v in (out("windows_hosts") or {}).items()},
+        hosts=hosts_map,
         bastion_ssh_user=BASTION_SSH_USER.get(provider or "", "purpleforge"),
     )
     key = out("bastion_ssh_private_key_path")
@@ -189,12 +193,58 @@ def _live(lab_dir: Path, repo_root: Path, provider: str | None) -> LiveAccess | 
     return live
 
 
+def _first_report_doc(lab_dir: Path, repo_root: Path) -> RenderedDoc | None:
+    reports_dir = lab_dir / "reports"
+    if reports_dir.is_dir():
+        for name in ("current_state.md", "deployment.md", "lab_design.md", "ctf_design.md"):
+            if (reports_dir / name).is_file():
+                return _doc(reports_dir, repo_root, name)
+        mds = sorted(
+            (p for p in reports_dir.glob("*.md") if p.name != "validation.md"),
+            key=lambda p: p.stat().st_mtime,
+            reverse=True,
+        )
+        if mds:
+            return _doc(reports_dir, repo_root, mds[0].name)
+    return _doc(lab_dir, repo_root, "lab-report.md")
+
+
+def _validation_doc(lab_dir: Path, repo_root: Path) -> RenderedDoc | None:
+    reports_dir = lab_dir / "reports"
+    if (reports_dir / "validation.md").is_file():
+        return _doc(reports_dir, repo_root, "validation.md", anchor_prefix="val-")
+    for fname in ("validation-final.json", "validation-post_deploy.json", "validation-ad_hoc.json"):
+        p = lab_dir / fname
+        data = _json(p)
+        if data is not None:
+            lines = [
+                f"# Validation ({data.get('phase', 'report')})",
+                "",
+                f"- **Overall**: `{data.get('overall_status', 'unknown')}`",
+                f"- **Summary**: {data.get('summary', '')}",
+                "",
+            ]
+            for v in data.get("vulnerabilities") or []:
+                lines.append(
+                    f"- `{v.get('vulnerability_id')}`: **{v.get('overall_status')}** "
+                    f"(config={v.get('config_status')}, scenario={v.get('scenario_status')})"
+                )
+            html, headings = render_markdown("\n".join(lines), anchor_prefix="val-")
+            return RenderedDoc(
+                path=_rel(p, repo_root),
+                html=html,
+                headings=headings,
+                modified=datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc),
+            )
+    return None
+
+
 def load_lab_report(repo_root: Path, lab_name: str, provider: str | None = None) -> LabReport:
     lab_dir = repo_root / "generated" / lab_name
     return LabReport(
         lab_dir=_rel(lab_dir, repo_root),
-        report=_doc(lab_dir, repo_root, "lab-report.md"),
-        validation=_doc(lab_dir, repo_root, "validation-report.md", anchor_prefix="val-"),
-        inventory=_doc(lab_dir, repo_root, "ad-inventory.md", anchor_prefix="inv-"),
+        report=_first_report_doc(lab_dir, repo_root),
+        validation=_validation_doc(lab_dir, repo_root),
+        inventory=None,
         live=_live(lab_dir, repo_root, provider),
     )

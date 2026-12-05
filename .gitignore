@@ -4,12 +4,13 @@
 # versioned — regenerate it, don't commit it.
 generated/
 
-# A top-level specs/<lab>.yml is usage output too — what you get from using the
-# harness (write by hand or via /new-lab), reproducible and disposable. Only the
-# schema (specs/schema/) and the two committed smoke-test specs are versioned.
+# A top-level specs/<lab>.spec.yml is usage output too — what you get from using
+# the harness (write by hand or via crew-design), reproducible and disposable.
+# Only the v2 schema (specs/schema/) and the two committed v2 reference specs
+# are versioned.
 specs/*.yml
-!specs/winrm-validate-lab.yml
-!specs/mssql-weak-sa-lab.yml
+!specs/citadel-hybrid.spec.yml
+!specs/linux-webapp.spec.yml
 
 # Terraform
 **/.terraform/

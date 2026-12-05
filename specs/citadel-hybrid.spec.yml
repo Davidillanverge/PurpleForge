@@ -1,0 +1,207 @@
+schema_version: "2.0"
+metadata:
+  id: citadel-hybrid
+  name: Citadel Hybrid AD + Linux Lab
+  description: Reference hybrid Purple Team training lab combining a Linux DMZ application server with a Windows Active Directory domain.
+  difficulty: medium
+  seed: 1337
+  theme: corporate
+  tags:
+    - hybrid
+    - active-directory
+    - linux
+
+network:
+  isolation: vpn-only
+  supernet: 10.42.0.0/16
+  segments:
+    - id: dmz
+      cidr: 10.42.10.0/24
+      purpose: dmz
+    - id: corp
+      cidr: 10.42.20.0/24
+      purpose: internal-ad
+  routing_rules:
+    - from_segment: dmz
+      to_segment: corp
+      allowed_ports: [88, 389, 445, 5986]
+      protocol: tcp
+      description: Allow DMZ app server to reach corporate directory services
+
+active_directory:
+  domains:
+    - fqdn: citadel.local
+      netbios: CITADEL
+      functional_level: "2016"
+      ous:
+        - OU=ServiceAccounts,DC=citadel,DC=local
+        - OU=Engineering,DC=citadel,DC=local
+  principals:
+    groups:
+      - name: AppOperators
+        domain: citadel.local
+        ou: OU=Engineering,DC=citadel,DC=local
+    users:
+      - username: svc-portal
+        domain: citadel.local
+        ou: OU=ServiceAccounts,DC=citadel,DC=local
+        display_name: Portal Service Account
+        groups: [AppOperators]
+        password_policy: crackable_wordlist
+        spns:
+          - HTTP/portal.citadel.local
+      - username: alice-dev
+        domain: citadel.local
+        ou: OU=Engineering,DC=citadel,DC=local
+        display_name: Alice Developer
+        password_policy: generated_strong
+
+machines:
+  - id: web-01
+    os:
+      family: linux
+      distro: ubuntu-24.04
+    role: app-server
+    segment: dmz
+    ip: 10.42.10.10
+    packages:
+      - python3
+    services:
+      - name: portal-web
+        type: custom-service
+        ports: [8080]
+        artifact_ref: portal-app
+        config:
+          exec_start: /usr/bin/python3 -m http.server 8080
+          working_directory: /opt/portal
+          user: www-data
+    local_users:
+      - username: deploy-svc
+        groups: [www-data]
+        password_policy: generated_strong
+
+  - id: dc-01
+    os:
+      family: windows
+      distro: windows-server-2022
+    role: domain-controller
+    domain: citadel.local
+    segment: corp
+    ip: 10.42.20.10
+
+  - id: app-win-01
+    os:
+      family: windows
+      distro: windows-server-2022
+    role: member-server
+    domain: citadel.local
+    segment: corp
+    ip: 10.42.20.20
+
+artifacts:
+  - id: portal-app
+    kind: inline_files
+    target_machines: [web-01]
+    destination: /opt/portal
+    files:
+      - path: index.html
+        content: "<html><body><h1>Citadel Internal Portal</h1></body></html>\n"
+        mode: "0644"
+
+defense:
+  profile: realistic
+  on_conflict: exclude-control
+  hardening:
+    baseline: baseline-controls
+    apply_to: all
+    controls:
+      laps: true
+      smb_signing: enable
+      ldap_signing: enable
+
+vulnerabilities:
+  - id: exposed-config-backup
+    name: Readable configuration backup on portal host
+    severity: medium
+    mitre_attack: [T1552.001]
+    targets: [web-01]
+    depends_on:
+      - machine:web-01
+      - artifact:portal-app
+    mitigate:
+      summary: Remove world-readable configuration backups from web roots and enforce least-privilege file permissions.
+    implementation:
+      driver: file_template
+      files:
+        - dest: /opt/portal/config.bak
+          content: "portal_service_account=CITADEL\\svc-portal\n"
+          mode: "0644"
+    validation:
+      config_checks:
+        - id: cfg-portal-bak
+          level: configuration
+          target: web-01
+          driver: file_exists
+          params:
+            path: /opt/portal/config.bak
+      scenario_checks:
+        - id: scn-portal-http
+          level: scenario
+          target: web-01
+          driver: http_probe
+          url: http://10.42.10.10:8080/config.bak
+          expect_status: 200
+          expect_body_contains: svc-portal
+
+  - id: spn-service-account-audit
+    name: Service account registered with weak credential policy
+    severity: high
+    mitre_attack: [T1558.003]
+    targets: [dc-01]
+    depends_on:
+      - machine:dc-01
+      - ad_user:svc-portal
+    mitigate:
+      summary: Migrate service accounts to gMSA or enforce 25+ character randomized passwords with AES-only Kerberos encryption.
+    implementation:
+      driver: ad_declarative
+      params:
+        domain: citadel.local
+        verify_spn_user: svc-portal
+    validation:
+      config_checks:
+        - id: cfg-spn-ldap
+          level: configuration
+          target: dc-01
+          driver: ldap_query
+          ldap_filter: "(&(objectClass=user)(sAMAccountName=svc-portal)(servicePrincipalName=*))"
+          expect_non_empty: true
+
+attack_chains:
+  - id: hybrid-dmz-to-ad
+    name: DMZ Portal Discovery to Directory Service Audit
+    difficulty: medium
+    initial_access: Network reachability to DMZ portal on port 8080 over WireGuard tunnel
+    objective: Validate detection and remediation of exposed portal configuration and weak service account credentials
+    flags:
+      - id: dmz-flag
+        machine: web-01
+        path: /opt/portal/.flag.txt
+        stage: stage-1-portal
+        permissions: "0644"
+      - id: dc-flag
+        machine: dc-01
+        path: C:\ProgramData\pf-dc-flag.txt
+        stage: stage-2-ad
+    stages:
+      - id: stage-1-portal
+        order: 1
+        title: Portal configuration exposure
+        vulnerability_ref: exposed-config-backup
+        grants: [service-account-identity]
+      - id: stage-2-ad
+        order: 2
+        title: Directory service account verification
+        vulnerability_ref: spn-service-account-audit
+        preconditions: [service-account-identity]
+        grants: [domain-audit-complete]

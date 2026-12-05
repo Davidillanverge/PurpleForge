@@ -24,7 +24,6 @@ import yaml
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from api import integrations
-from api.forge_ops import SpecError, resolve_spec, run_forge
 from core.approvals import ApprovalGate, Approver
 from core.events import AgentResult, EventCallback, EventEmitter, RunStatus
 from core.outcomes import (
@@ -145,24 +144,25 @@ async def _run_flow_async(
 
 
 def _resolve_lab_spec(repo_root: Path, spec_path: str) -> tuple[str, str, str]:
-    """(spec_rel, lab_name, provider) from either a LabSpec v2 or legacy spec path."""
+    """Return ``(spec_rel, lab_id, provider)`` from a LabSpec v2 file (provider from deployment-profile.json if present)."""
     full = (repo_root / spec_path).resolve()
     if not full.is_file():
         raise AgentPreconditionError(f"spec not found: {spec_path}")
     data = yaml.safe_load(full.read_text(encoding="utf-8")) or {}
-    if isinstance(data, dict) and data.get("schema_version") == "2.0":
-        meta = data.get("metadata") or {}
-        name = meta.get("id")
-        if not name:
-            raise AgentPreconditionError(f"{spec_path}: missing metadata.id")
-        rel = str(full.relative_to(repo_root.resolve()))
-        return rel, name, ""
-    lab = data.get("lab") or {}
-    name = lab.get("name")
+    if not isinstance(data, dict) or data.get("schema_version") != "2.0":
+        raise AgentPreconditionError(f"{spec_path}: expected LabSpec v2 (schema_version: '2.0')")
+    meta = data.get("metadata") or {}
+    name = meta.get("id")
     if not name:
-        raise AgentPreconditionError(f"{spec_path}: missing lab.name")
-    provider = lab.get("provider", "")
+        raise AgentPreconditionError(f"{spec_path}: missing metadata.id")
     rel = str(full.relative_to(repo_root.resolve()))
+    provider = ""
+    prof_file = repo_root / "generated" / name / "deployment-profile.json"
+    if prof_file.is_file():
+        try:
+            provider = str(json.loads(prof_file.read_text(encoding="utf-8")).get("provider") or "")
+        except (OSError, ValueError):
+            pass
     return rel, name, provider
 
 
@@ -219,8 +219,7 @@ def _prepare_designer(ctx: AgentContext) -> PreparedRun:
 
 async def _designer_outcome(ctx: OutcomeContext) -> Outcome:
     lab = ctx.lab
-    # Check LabSpec v2 first (specs/<lab>.spec.yml or .spec.json)
-    for rel in (f"specs/{lab.name}.spec.yml", f"specs/{lab.name}.spec.json"):
+    for rel in (f"specs/{lab.name}.spec.yml", f"specs/{lab.name}.spec.json", f"specs/{lab.name}.yml"):
         full = ctx.repo_root / rel
         if full.is_file():
             from forge.spec import SpecValidationError, parse_spec
@@ -235,19 +234,8 @@ async def _designer_outcome(ctx: OutcomeContext) -> Outcome:
                 LabState.DESIGNED,
                 f"DesignFlow wrote valid LabSpec v2 {rel} (hash {parsed.spec_hash[:10]})",
             )
-
-    # Legacy spec path (used by CLI brains / MCP / engine tests)
-    spec_rel = f"specs/{lab.name}.yml"
-    try:
-        _, data = resolve_spec(ctx.repo_root, spec_rel, lab.name)
-    except SpecError as exc:
-        back = LabState.DESIGNED if lab.spec_path else LabState.DRAFT
-        return Outcome(back, f"lab-designer produced no valid spec: {exc}", error=str(exc))
-    check = await run_forge(ctx.repo_root, "lab-spec", spec_rel, "--check-only", timeout=300)
-    lab.spec_path = spec_rel
-    lab.cloud = (data.get("lab") or {}).get("provider")
-    verdict = "check-only PASS" if check.ok else f"check-only FAILED (exit {check.exit_code})"
-    return Outcome(LabState.DESIGNED, f"lab-designer wrote {spec_rel}; {verdict}")
+    back = LabState.DESIGNED if lab.spec_path else LabState.DRAFT
+    return Outcome(back, f"lab-designer produced no LabSpec v2 at specs/{lab.name}.spec.yml", error="spec not found")
 
 
 DESIGNER = AgentSpec(
@@ -457,9 +445,9 @@ def _prepare_validator(ctx: AgentContext) -> PreparedRun:
     repo_root = ctx.repo_root
     spec_rel, lab_name, provider = _resolve_lab_spec(repo_root, ctx.lab.spec_path)
     lab_dir = repo_root / "generated" / lab_name
-    if not ((lab_dir / "lab-manifest.json").is_file() or (lab_dir / "lab-manifest-v2.json").is_file()):
+    if not (lab_dir / "lab-manifest-v2.json").is_file():
         raise AgentPreconditionError(
-            f"{lab_dir / 'lab-manifest.json'} not found — generate and deploy the lab first"
+            f"{lab_dir / 'lab-manifest-v2.json'} not found — generate and deploy the lab first"
         )
     crew_llm = ctx.crew_llm
 
@@ -617,35 +605,5 @@ REPORT_WRITER = AgentSpec(
 )
 
 
-# --------------------------------------------------------------------------- catalog-author (CLI brains compat)
-
-
-def _prepare_catalog(ctx: AgentContext) -> PreparedRun:
-    if not ctx.instructions.strip():
-        raise AgentPreconditionError("catalog-author needs a request")
-    request = ctx.instructions
-
-    async def execute(run_id: str) -> AgentResult:
-        return AgentResult(
-            run_id=run_id,
-            agent="catalog-author",
-            status=RunStatus.REFUSED,
-            error="catalog-author is only supported on CLI subscription brains; use lab-designer (DesignFlow) for open-world LabSpec v2 scenarios.",
-        )
-
-    return PreparedRun(
-        task=f"catalog: {request.strip().splitlines()[0][:120]}",
-        execute=execute,
-    )
-
-
-CATALOG = AgentSpec(
-    name="catalog-author",
-    description="CLI-brain catalog authoring helper (open-world vulns in CrewAI are designed directly via lab-designer)",
-    prepare=_prepare_catalog,
-    requires_lab=False,
-)
-
-
 def default_registry() -> dict[str, AgentSpec]:
-    return {s.name: s for s in (DESIGNER, DEPLOYER, MANAGER, VALIDATOR, TEARDOWN, REPORT_WRITER, CATALOG)}
+    return {s.name: s for s in (DESIGNER, DEPLOYER, MANAGER, VALIDATOR, TEARDOWN, REPORT_WRITER)}

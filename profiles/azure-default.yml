@@ -1,0 +1,5 @@
+provider: azure
+region: westeurope
+auto_shutdown: "20:00 Europe/Madrid"
+budget_alert_usd: 50.0
+bastion_size: Standard_B1s

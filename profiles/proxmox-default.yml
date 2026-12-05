@@ -1,0 +1,4 @@
+provider: proxmox
+region: local
+auto_shutdown: "20:00 Europe/Madrid"
+budget_alert_usd: 1.0

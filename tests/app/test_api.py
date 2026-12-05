@@ -37,15 +37,15 @@ async def test_lab_crud_and_fsm_guards(client, repo_root):
     assert r.status_code == 201 and r.json()["state"] == "draft"
     lab_id = r.json()["id"]
 
-    # spec picked up from specs/<name>.yml → designed, cloud from lab.provider
+    # spec picked up from specs/<name>.spec.yml → designed (provider comes from DeploymentProfile)
     r = await client.post("/api/labs", json={"name": "bare-lab"})
-    assert r.json()["state"] == "designed" and r.json()["cloud"] == "aws"
+    assert r.json()["state"] == "designed"
     assert [t["to_state"] for t in r.json()["transitions"]] == ["draft", "designed"]
     assert r.json()["transitions"][1]["actor"] == "user:alice"
 
     assert (await client.post("/api/labs", json={"name": "bare-lab"})).status_code == 409
     assert (await client.post("/api/labs", json={"name": "Bad_Name"})).status_code == 422
-    for bad in ("../etc/passwd.yml", "catalog/x.yml", "specs/bare-lab.yml"):  # last: name mismatch
+    for bad in ("../etc/passwd.yml", "catalog/x.yml", "specs/bare-lab.spec.yml"):  # last: name mismatch
         assert (await client.post("/api/labs", json={"name": "other-lab", "spec_path": bad})).status_code == 422
 
     r = await client.patch(f"/api/labs/{lab_id}", json={"description": "updated"})
@@ -68,14 +68,14 @@ async def test_cannot_delete_lab_with_infrastructure(client):
 
 
 async def test_compile_guardrail_then_human_approval(client, repo_root):
-    lab = (await client.post("/api/labs", json={"name": "winrm-validate-lab"})).json()
+    lab = (await client.post("/api/labs", json={"name": "citadel-hybrid"})).json()
     r = await client.post(f"/api/labs/{lab['id']}/compile")
     body = r.json()
     assert r.status_code == 200 and body["ok"], body
-    assert [s["command"].split()[1] for s in body["steps"]] == ["lab-spec", "guardrail"]
+    assert [s["command"].split()[1] for s in body["steps"]] == ["generate", "guardrail"]
     assert "PASS" in body["steps"][1]["output"]
     assert body["lab"]["state"] == "ready"
-    assert (repo_root / "generated" / "winrm-validate-lab" / "lab-manifest.json").is_file()
+    assert (repo_root / "generated" / "citadel-hybrid" / "lab-manifest-v2.json").is_file()
 
     r = await client.post(f"/api/labs/{lab['id']}/transitions", json={"to": "approved", "reason": "reviewed"})
     assert r.json()["state"] == "approved"
@@ -208,15 +208,19 @@ async def test_live_sse_stream_no_gaps_no_duplicates(client, llms):
 # --------------------------------------------------------------------------- validator via API
 
 
-async def _seed_generated(repo_root, name="winrm-validate-lab"):
+async def _seed_generated(repo_root, name="citadel-hybrid", *, passed_validation: bool = True):
     d = repo_root / "generated" / name
     d.mkdir(parents=True, exist_ok=True)
-    (d / "lab-manifest.json").write_text('{"vulnerabilities_planned": []}')
+    (d / "lab-manifest-v2.json").write_text('{"schema_version": "2.0", "vulnerabilities": []}')
+    if passed_validation:
+        (d / "validation-final.json").write_text(
+            '{"overall_status": "passed", "summary": "ok", "vulnerabilities": []}'
+        )
 
 
 async def test_validator_run_drives_lab_state(client, llms, repo_root):
     await _seed_generated(repo_root)
-    lab = await seed_lab(client.app, "winrm-validate-lab", LabState.DEPLOYED)
+    lab = await seed_lab(client.app, "citadel-hybrid", LabState.DEPLOYED)
     gate = asyncio.Event()
 
     class HeldLLM(ScriptedLLM):
@@ -243,12 +247,12 @@ async def test_validator_run_drives_lab_state(client, llms, repo_root):
     started = next(
         e for e in (await client.get(f"/api/runs/{r.json()['id']}/events")).json() if e["type"] == "run_started"
     )
-    assert "forge validate specs/winrm-validate-lab.yml --run" in started["data"]["task"]
+    assert "forge validate specs/citadel-hybrid.spec.yml" in started["data"]["task"]
 
 
 async def test_validator_failure_returns_lab_to_deployed(client, llms, repo_root):
     await _seed_generated(repo_root)
-    lab = await seed_lab(client.app, "winrm-validate-lab", LabState.DEPLOYED)
+    lab = await seed_lab(client.app, "citadel-hybrid", LabState.DEPLOYED)
     llms.items.append(ScriptedLLM(ProviderConfigError("no key", provider="anthropic")))
     run_id = (await client.post("/api/runs", json={"agent": "purple-validator", "lab_id": str(lab.id)})).json()["id"]
     await client.app.state.runner.wait(uuid.UUID(run_id))
@@ -257,14 +261,14 @@ async def test_validator_failure_returns_lab_to_deployed(client, llms, repo_root
 
 
 async def test_validator_preconditions(client, llms, repo_root):
-    lab = await seed_lab(client.app, "winrm-validate-lab", LabState.DEPLOYED)
+    lab = await seed_lab(client.app, "citadel-hybrid", LabState.DEPLOYED)
     llms.items.append(ScriptedLLM())
     r = await client.post("/api/runs", json={"agent": "purple-validator", "lab_id": str(lab.id)})
     assert r.status_code == 422 and "forge generate" in r.json()["detail"]  # no manifest yet
     assert (await client.get(f"/api/labs/{lab.id}")).json()["state"] == "deployed"
     assert (await client.get("/api/runs")).json() == []
 
-    ready = await seed_lab(client.app, "bare-lab", LabState.READY, spec="specs/bare-lab.yml")
+    ready = await seed_lab(client.app, "bare-lab", LabState.READY, spec="specs/bare-lab.spec.yml")
     llms.items.append(ScriptedLLM())
     r = await client.post("/api/runs", json={"agent": "purple-validator", "lab_id": str(ready.id)})
     assert r.status_code == 409 and "needs: deployed, validated" in r.json()["detail"]
@@ -306,7 +310,7 @@ async def test_provider_config_api_never_returns_keys(client):
 async def test_startup_recovers_orphans(make_app, tmp_path):
     app = make_app()
     async with app.router.lifespan_context(app):
-        lab = await seed_lab(app, "winrm-validate-lab", LabState.DEPLOYED)
+        lab = await seed_lab(app, "citadel-hybrid", LabState.DEPLOYED)
         async with transaction(app.state.sessionmaker) as s:
             run = await repo.create_run(s, "default", agent="purple-validator", task="x", lab_id=lab.id)
             run.status = RunState.RUNNING

@@ -23,15 +23,15 @@ FORGE_INFRA_SUBCOMMANDS = frozenset(
     {"deploy", "teardown", "destroy", "reset", "stop", "start", "restart"}
 )
 FORGE_READONLY_SUBCOMMANDS = frozenset(
-    {"lab-spec", "generate", "guardrail", "validate", "ad-inventory", "from-exercise"}
+    {"check", "generate", "guardrail", "validate", "state"}
 )
 
 
 class ForgeInput(BaseModel):
-    subcommand: str = Field(description="forge subcommand, e.g. lab-spec, guardrail, validate, deploy, teardown.")
+    subcommand: str = Field(description="forge subcommand, e.g. check, generate, guardrail, validate, state, deploy, teardown.")
     args: list[str] = Field(
         default_factory=list,
-        description="Arguments after the subcommand, e.g. ['specs/lab.yml', '--run'].",
+        description="Arguments after the subcommand, e.g. ['specs/lab.spec.yml'].",
     )
     timeout_seconds: int = Field(default=900, ge=1, le=14_400)
 
@@ -118,14 +118,14 @@ class PFForgeTool(BaseTool):
                 return f"this agent may only act on `{self._spec_lock}` (got {got})"
         return None
 
-    def _pinned_out_dir(self) -> list[str]:
-        if not self._spec_lock:
+    def _pinned_out_dir(self, subcommand: str | None = None) -> list[str]:
+        if not self._spec_lock or subcommand == "check":
             return []
         spec = self._repo_root / self._spec_lock
-        name = Path(self._spec_lock).stem
+        name = Path(self._spec_lock).stem.removesuffix(".spec")
         try:
             doc = yaml.safe_load(spec.read_text(encoding="utf-8")) or {}
-            name = (doc.get("metadata") or {}).get("id") or (doc.get("lab") or {}).get("name") or name
+            name = (doc.get("metadata") or {}).get("id") or name
         except (OSError, ValueError, AttributeError):
             pass
         return ["--out-dir", str(self._repo_root / "generated" / name)]
@@ -188,7 +188,7 @@ class PFForgeTool(BaseTool):
                 self._emit_result(call_id, is_error=True, content=msg, data={"denied": True}, started=started)
                 return msg
 
-        command = [self._python, "-m", "forge", subcommand, *args, *self._pinned_out_dir()]
+        command = [self._python, "-m", "forge", subcommand, *args, *self._pinned_out_dir(subcommand)]
         loop = asyncio.new_event_loop()
         try:
             result = loop.run_until_complete(

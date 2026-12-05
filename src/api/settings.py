@@ -96,9 +96,9 @@ class AppSettings(BaseSettings):
     log_level: str = "INFO"
 
     # --- agent brain ------------------------------------------------------------
-    #: Default brain for runs launched without an explicit choice: "engine" (AgentEngine + LLM
-    #: API pool), "claude-subscription" (headless Claude Code CLI) or "copilot-subscription"
-    #: (headless GitHub Copilot CLI).
+    #: Default brain for runs launched without an explicit choice: "crewai" (CrewAI Flows + Crews
+    #: with tenant LLM providers), "claude-subscription" (headless Claude Code CLI) or
+    #: "copilot-subscription" (headless GitHub Copilot CLI).
     agent_brain: Literal["crewai", "claude-subscription", "copilot-subscription"] = "crewai"
     claude_bin: str = "claude"
     #: e.g. "sonnet" / "opus" / a full model id; unset = the subscription's default

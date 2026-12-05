@@ -155,7 +155,7 @@ def next_step(state: LabState, *, has_spec: bool, has_report: bool, validation_o
         return NextStep(
             "compile",
             "Compila y comprueba el lab",
-            "forge lab-spec valida el spec, calcula IPs, coste y la reconciliación hardening⟷vulns; "
+            "forge generate valida el LabSpec v2, calcula IPs, artefactos y la reconciliación hardening⟷vulns; "
             "el guardrail comprueba aislamiento, purple, reconciliación y ciclo de vida. No toca ningún cloud.",
             secondary=["check", "redesign_agent"],
         )

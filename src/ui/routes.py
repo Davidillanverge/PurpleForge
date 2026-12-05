@@ -110,7 +110,8 @@ async def _lab_ctx(request: Request, session: Any, principal: Principal, lab_id:
     settings = request.app.state.settings
     transitions = await repo.list_transitions(session, principal.tenant, lab_id)
     runs = await repo.list_runs(session, principal.tenant, lab_id=lab_id)
-    has_report = (settings.repo_root / "generated" / lab.name / "lab-report.md").is_file()
+    lab_dir = settings.repo_root / "generated" / lab.name
+    has_report = (lab_dir / "lab-report.md").is_file() or any((lab_dir / "reports").glob("*.md"))
     validation = (
         load_validation_summary(settings.repo_root / "generated" / lab.name)
         if lab.state in (LabState.DEPLOYED, LabState.VALIDATING, LabState.VALIDATED)

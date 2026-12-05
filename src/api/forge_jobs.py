@@ -96,10 +96,10 @@ ACTIONS: dict[str, ForgeAction] = {
             allowed_states=frozenset({A.DEPLOYED, A.VALIDATED}),
             running_state=A.VALIDATING,
             orphan_state=A.DEPLOYED,
-            commands=lambda spec: [("validate", [spec, "--run"])],
+            commands=lambda spec: [("validate", [spec])],
             outcome=lambda ev, _prev, lab_dir, since: validate_outcome(ev, lab_dir, since),
             infra=False,  # read-only probes over the WireGuard tunnel (isolated lab)
-            needs=("lab-manifest.json",),
+            needs=("lab-manifest-v2.json",),
             timeout=3600.0,
         ),
         ForgeAction(

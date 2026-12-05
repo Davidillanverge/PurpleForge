@@ -17,8 +17,8 @@ from _fakes import ScriptedLLM, call, reply
 from core import policies as deploy_policies
 from api.forge_ops import compile_and_guardrail
 
-SPEC = "specs/winrm-validate-lab.yml"
-LAB = "winrm-validate-lab"
+SPEC = "specs/citadel-hybrid.spec.yml"
+LAB = "citadel-hybrid"
 
 
 @pytest.fixture
@@ -154,7 +154,7 @@ async def test_deploy_agent_cannot_act_on_another_lab(app_client, llms, repo_roo
         ScriptedLLM(
             reply(
                 "",
-                call("forge", "x1", subcommand="deploy", args=["specs/bare-lab.yml"]),
+                call("forge", "x1", subcommand="deploy", args=["specs/bare-lab.spec.yml"]),
                 call("forge", "x2", subcommand="deploy", args=[SPEC, "--skip-guardrail"]),
                 call("bash", "x3", command="cat .env"),
             ),
@@ -197,7 +197,7 @@ async def test_teardown_that_never_ran_returns_lab_where_it_was(app_client, llms
 
 
 def _spec_text(repo_root, name):
-    return (repo_root / SPEC).read_text().replace(f"name: {LAB}", f"name: {name}")
+    return (repo_root / SPEC).read_text().replace(f"id: {LAB}", f"id: {name}")
 
 
 async def test_designer_writes_spec_and_forge_checks_it(app_client, llms, repo_root):
@@ -209,11 +209,11 @@ async def test_designer_writes_spec_and_forge_checks_it(app_client, llms, repo_r
         ScriptedLLM(
             reply(
                 "",
-                call("write_file", "w0", path="specs/other-lab.yml", content="lab: {name: other-lab}"),
-                call("forge", "f0", subcommand="lab-spec", args=["specs/new-lab.yml"]),
+                call("write_file", "w0", path="specs/other-lab.spec.yml", content="schema_version: '2.0'"),
+                call("forge", "f0", subcommand="generate", args=["specs/new-lab.spec.yml"]),
             ),
-            reply("", call("write_file", "w1", path="specs/new-lab.yml", content=_spec_text(repo_root, "new-lab"))),
-            reply("", call("forge", "f1", subcommand="lab-spec", args=["specs/new-lab.yml", "--check-only"])),
+            reply("", call("write_file", "w1", path="specs/new-lab.spec.yml", content=_spec_text(repo_root, "new-lab"))),
+            reply("", call("forge", "f1", subcommand="check", args=["specs/new-lab.spec.yml"])),
             reply("Spec written."),
         )
     )
@@ -223,17 +223,17 @@ async def test_designer_writes_spec_and_forge_checks_it(app_client, llms, repo_r
     events = (await app_client.get(f"/api/runs/{run_id}/events")).json()
     results = {e["data"]["id"]: e["data"] for e in events if e["type"] == "tool_result"}
     assert results["w0"]["is_error"] and "outside the allowed paths" in results["w0"]["content"]
-    assert results["f0"]["is_error"] and "--check-only" in results["f0"]["content"]
+    assert results["f0"]["is_error"] and "not allowed" in results["f0"]["content"]
     assert not results["f1"]["is_error"], results["f1"]["content"]
     assert (
         "DC + workstation, WinRM vulns" in events[0]["data"]["task"] and "theme avengers" in events[0]["data"]["task"]
     )
-    assert not (repo_root / "specs" / "other-lab.yml").exists()
-    assert not (repo_root / "generated" / "new-lab" / "lab-manifest.json").exists()  # check-only never writes
+    assert not (repo_root / "specs" / "other-lab.spec.yml").exists()
+    assert not (repo_root / "generated" / "new-lab" / "lab-manifest-v2.json").exists()  # check never writes
 
     detail = await _lab(app_client, lab["id"])
-    assert detail["state"] == "designed" and detail["spec_path"] == "specs/new-lab.yml" and detail["cloud"] == "azure"
-    assert "check-only PASS" in detail["transitions"][-1]["reason"]
+    assert detail["state"] == "designed" and detail["spec_path"] == "specs/new-lab.spec.yml"
+    assert "valid LabSpec v2" in detail["transitions"][-1]["reason"]
     # and the normal deterministic path continues from here
     assert (await app_client.post(f"/api/labs/{lab['id']}/compile")).json()["lab"]["state"] == "ready"
 
@@ -244,7 +244,7 @@ async def test_designer_that_writes_nothing_leaves_draft(app_client, llms):
     run_id = await _run(app_client, "lab-designer", lab["id"])
     await app_client.app.state.runner.wait(run_id)
     detail = await _lab(app_client, lab["id"])
-    assert detail["state"] == "draft" and "no valid spec" in detail["transitions"][-1]["reason"]
+    assert detail["state"] == "draft" and "no LabSpec v2" in detail["transitions"][-1]["reason"]
 
 
 async def test_redesign_invalidates_approval(app_client, llms, repo_root):
@@ -254,10 +254,10 @@ async def test_redesign_invalidates_approval(app_client, llms, repo_root):
             reply(
                 "",
                 call(
-                    "edit_file", "e1", path=SPEC, old_string="budget_alert_usd: 30", new_string="budget_alert_usd: 25"
+                    "edit_file", "e1", path=SPEC, old_string="seed: 1337", new_string="seed: 4242"
                 ),
             ),
-            reply("tightened budget"),
+            reply("changed seed"),
         )
     )
     run_id = await _run(app_client, "lab-designer", lab.id)
@@ -265,36 +265,7 @@ async def test_redesign_invalidates_approval(app_client, llms, repo_root):
     detail = await _lab(app_client, lab.id)
     states = [t["to_state"] for t in detail["transitions"]]
     assert states[-2:] == ["designing", "designed"] and detail["state"] == "designed"
-    assert "budget_alert_usd: 25" in (repo_root / SPEC).read_text()
-
-
-# --------------------------------------------------------------------------- catalog-author
-
-
-async def test_catalog_author_runs_without_a_lab(app_client, llms):
-    llms.items.append(ScriptedLLM())  # the runner builds the tenant's LLM before the precondition check
-    assert (await app_client.post("/api/runs", json={"agent": "catalog-author"})).status_code == 422  # needs a request
-    llms.items.append(
-        ScriptedLLM(
-            reply(
-                "",
-                call("catalog_check", "c1", action="validate_file", path="catalog/vulnerabilities/asreproast.yml"),
-                call("write_file", "w1", path="specs/sneaky.yml", content="x"),
-            ),
-            reply("asreproast entry is valid"),
-        )
-    )
-    run_id = await _run(app_client, "catalog-author", instructions="check the AS-REP roasting entry")
-    await app_client.app.state.runner.wait(run_id)
-    run = (await app_client.get(f"/api/runs/{run_id}")).json()
-    assert run["status"] == "completed" and run["lab_id"] is None
-    results = {
-        e["data"]["id"]: e["data"]
-        for e in (await app_client.get(f"/api/runs/{run_id}/events")).json()
-        if e["type"] == "tool_result"
-    }
-    assert results["c1"]["content"].rstrip().endswith("OK")
-    assert results["w1"]["is_error"]  # catalog-author can't write specs/
+    assert "seed: 4242" in (repo_root / SPEC).read_text()
 
 
 async def test_registry_exposes_all_agents(app_client):
@@ -304,5 +275,4 @@ async def test_registry_exposes_all_agents(app_client):
         "deploy-operator",
         "purple-validator",
         "deploy-operator-teardown",
-        "catalog-author",
     ]

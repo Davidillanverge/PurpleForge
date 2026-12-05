@@ -34,7 +34,7 @@ async def main(argv):
         }
     )
     tool = os.environ.get("FAKE_CLAUDE_TOOL", "read_file")
-    args = json.loads(os.environ.get("FAKE_CLAUDE_ARGS", '{"path": "catalog/vulnerabilities/asreproast.yml"}'))
+    args = json.loads(os.environ.get("FAKE_CLAUDE_ARGS", '{"path": "specs/citadel-hybrid.spec.yml"}'))
     out(
         {
             "type": "assistant",

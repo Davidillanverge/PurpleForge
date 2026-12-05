@@ -44,7 +44,7 @@ async def main(argv):
     server = json.load(open(cfg_arg.removeprefix("@")))["mcpServers"]["pf"]
     assert server["type"] == "local" and server["tools"] == ["*"]
     tool = os.environ.get("FAKE_COPILOT_TOOL", "read_file")
-    args = json.loads(os.environ.get("FAKE_COPILOT_ARGS", '{"path": "catalog/vulnerabilities/asreproast.yml"}'))
+    args = json.loads(os.environ.get("FAKE_COPILOT_ARGS", '{"path": "specs/citadel-hybrid.spec.yml"}'))
     token_seen = bool(os.environ.get("COPILOT_GITHUB_TOKEN"))
     out({"type": "assistant.turn_start", "data": {"turnId": "0"}})
     out(

@@ -55,10 +55,16 @@ async def _events(app, run_id):
 # --------------------------------------------------------------------------- end to end through the API
 
 
-async def test_catalog_author_runs_on_the_subscription_brain(app_client):
+async def test_designer_runs_on_the_subscription_brain(app_client):
+    lab = (await app_client.post("/api/labs", json={"name": "sub-lab"})).json()
     r = await app_client.post(
         "/api/runs",
-        json={"agent": "catalog-author", "instructions": "check asreproast", "brain": "claude-subscription"},
+        json={
+            "agent": "lab-designer",
+            "lab_id": lab["id"],
+            "instructions": "design small hybrid lab",
+            "brain": "claude-subscription",
+        },
     )
     assert r.status_code == 202, r.text
     run_id = uuid.UUID(r.json()["id"])
@@ -74,20 +80,21 @@ async def test_catalog_author_runs_on_the_subscription_brain(app_client):
     assert [e.seq for e in events] == list(range(1, len(events) + 1))  # two writers, no gaps or clashes
     types = [e.type for e in events]
     assert types[0] == "run_started" and types[-1] == "run_completed"
-    # the tool call was executed by the agent-tools MCP server (another process) via the engine's _execute
     assert "tool_call" in types and "tool_result" in types
     result = next(e for e in events if e.type == "tool_result")
-    assert result.data["name"] == "read_file" and not result.data["is_error"] and "asreproast" in result.data["content"]
+    assert result.data["name"] == "read_file" and not result.data["is_error"] and "citadel-hybrid" in result.data["content"]
     texts = " ".join(e.data.get("content", "") for e in events if e.type == "assistant_message")
     assert "api key visible=False" in texts  # ANTHROPIC_API_KEY stripped → subscription, never API billing
-    assert "tools=['catalog_check', 'edit_file', 'glob', 'grep', 'read_file', 'web_fetch', 'write_file']" in texts
+    assert "tools=['edit_file', 'forge', 'glob', 'grep', 'read_file', 'write_file']" in texts
 
 
 async def test_lane_holds_on_the_subscription_brain(app_client, monkeypatch):
+    lab = (await app_client.post("/api/labs", json={"name": "lane-lab"})).json()
     monkeypatch.setenv("FAKE_CLAUDE_TOOL", "write_file")
-    monkeypatch.setenv("FAKE_CLAUDE_ARGS", '{"path": "specs/evil.yml", "content": "x"}')
+    monkeypatch.setenv("FAKE_CLAUDE_ARGS", '{"path": "specs/evil.spec.yml", "content": "x"}')
     r = await app_client.post(
-        "/api/runs", json={"agent": "catalog-author", "instructions": "x", "brain": "claude-subscription"}
+        "/api/runs",
+        json={"agent": "lab-designer", "lab_id": lab["id"], "instructions": "x", "brain": "claude-subscription"},
     )
     run_id = uuid.UUID(r.json()["id"])
     await app_client.app.state.runner.wait(run_id)
@@ -96,9 +103,11 @@ async def test_lane_holds_on_the_subscription_brain(app_client, monkeypatch):
 
 
 async def test_refuses_when_claude_reports_an_api_key(app_client, monkeypatch):
+    lab = (await app_client.post("/api/labs", json={"name": "key-lab"})).json()
     monkeypatch.setenv("FAKE_CLAUDE_KEYSRC", "1")
     r = await app_client.post(
-        "/api/runs", json={"agent": "catalog-author", "instructions": "x", "brain": "claude-subscription"}
+        "/api/runs",
+        json={"agent": "lab-designer", "lab_id": lab["id"], "instructions": "x", "brain": "claude-subscription"},
     )
     run_id = uuid.UUID(r.json()["id"])
     await app_client.app.state.runner.wait(run_id)
@@ -107,9 +116,11 @@ async def test_refuses_when_claude_reports_an_api_key(app_client, monkeypatch):
 
 
 async def test_failed_result_fails_the_run(app_client, monkeypatch):
+    lab = (await app_client.post("/api/labs", json={"name": "fail-lab"})).json()
     monkeypatch.setenv("FAKE_CLAUDE_FAIL", "1")
     r = await app_client.post(
-        "/api/runs", json={"agent": "catalog-author", "instructions": "x", "brain": "claude-subscription"}
+        "/api/runs",
+        json={"agent": "lab-designer", "lab_id": lab["id"], "instructions": "x", "brain": "claude-subscription"},
     )
     run_id = uuid.UUID(r.json()["id"])
     await app_client.app.state.runner.wait(run_id)
@@ -117,10 +128,11 @@ async def test_failed_result_fails_the_run(app_client, monkeypatch):
 
 
 async def test_validator_lab_flow_on_the_subscription_brain(app_client, repo_root):
-    d = repo_root / "generated" / "winrm-validate-lab"
+    d = repo_root / "generated" / "citadel-hybrid"
     d.mkdir(parents=True)
-    (d / "lab-manifest.json").write_text('{"vulnerabilities_planned": []}')
-    lab = await seed_lab(app_client.app, "winrm-validate-lab", LabState.DEPLOYED)
+    (d / "lab-manifest-v2.json").write_text('{"schema_version": "2.0", "vulnerabilities": []}')
+    (d / "validation-final.json").write_text('{"overall_status": "passed", "summary": "ok", "vulnerabilities": []}')
+    lab = await seed_lab(app_client.app, "citadel-hybrid", LabState.DEPLOYED)
     r = await app_client.post(
         "/api/runs", json={"agent": "purple-validator", "lab_id": str(lab.id), "brain": "claude-subscription"}
     )
@@ -151,8 +163,10 @@ async def test_unavailable_brain_is_refused_before_anything_runs(make_app, tmp_p
     )
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=ALICE) as c:
+            lab = (await c.post("/api/labs", json={"name": "unavail-lab"})).json()
             r = await c.post(
-                "/api/runs", json={"agent": "catalog-author", "instructions": "x", "brain": "claude-subscription"}
+                "/api/runs",
+                json={"agent": "lab-designer", "lab_id": lab["id"], "instructions": "x", "brain": "claude-subscription"},
             )
             assert r.status_code == 422 and "not installed" in r.json()["detail"]
             assert (await c.get("/api/runs")).json() == []
@@ -171,8 +185,8 @@ async def test_agent_tools_server_gates_infra_actions_on_a_human(tmp_path, repo_
         run_id=str(run.id),
         toolset="deploy-operator",
         tenant="default",
-        lab="winrm-validate-lab",
-        spec="specs/winrm-validate-lab.yml",
+        lab="citadel-hybrid",
+        spec="specs/citadel-hybrid.spec.yml",
         app=app,
         db=db,
     )

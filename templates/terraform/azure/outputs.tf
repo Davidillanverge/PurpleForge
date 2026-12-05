@@ -16,10 +16,24 @@ output "windows_hosts" {
   value       = { for m in var.machines : m.name => azurerm_network_interface.windows[m.name].private_ip_address }
 }
 
+output "linux_hosts" {
+  description = "name -> private IP for every generated Linux VM (all private-IP-only, reachable only via the WireGuard tunnel)."
+  value       = { for m in var.linux_machines : m.name => azurerm_network_interface.linux[m.name].private_ip_address }
+}
+
+output "hosts" {
+  description = "name -> private IP for every generated VM (Windows + Linux)."
+  value = merge(
+    { for m in var.machines : m.name => azurerm_network_interface.windows[m.name].private_ip_address },
+    { for m in var.linux_machines : m.name => azurerm_network_interface.linux[m.name].private_ip_address },
+  )
+}
+
 output "lab_endpoints" {
-  description = "node -> {role, ip, probes} for EVERY node (bastion + Windows hosts). The generated deploy/start/reset scripts read this (terraform output -json) and open all probes' TCP sockets in parallel — no port or provider is hardcoded in the scripts."
+  description = "node -> {role, ip, probes} for EVERY node (bastion + Windows + Linux hosts). The generated deploy/start/reset scripts read this (terraform output -json) and open all probes' TCP sockets in parallel."
   value = merge(
     { bastion = { role = "bastion", ip = azurerm_public_ip.bastion.ip_address, probes = lookup(var.endpoint_probes, "bastion", []) } },
     { for m in var.machines : m.name => { role = m.role, ip = azurerm_network_interface.windows[m.name].private_ip_address, probes = lookup(var.endpoint_probes, m.role, []) } },
+    { for m in var.linux_machines : m.name => { role = m.role, ip = azurerm_network_interface.linux[m.name].private_ip_address, probes = lookup(var.endpoint_probes, m.role, lookup(var.endpoint_probes, "linux", [])) } },
   )
 }

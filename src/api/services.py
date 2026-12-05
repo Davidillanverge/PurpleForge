@@ -70,9 +70,10 @@ async def create_lab(
 ) -> Lab:
     if await repo.get_lab_by_name(session, principal.tenant, name):
         raise LabExists(f"lab {name!r} already exists")
-    default = f"specs/{name}.yml"
-    if not spec_path and (settings.repo_root / default).is_file():
-        spec_path = default
+    for candidate in (f"specs/{name}.spec.yml", f"specs/{name}.yml"):
+        if not spec_path and (settings.repo_root / candidate).is_file():
+            spec_path = candidate
+            break
     data = None
     if spec_path:
         _, data = resolve_spec(settings.repo_root, spec_path, name)
@@ -82,7 +83,7 @@ async def create_lab(
         name=name,
         description=description,
         spec_path=spec_path or None,
-        cloud=(data or {}).get("lab", {}).get("provider"),
+        cloud=None,
         actor=principal.actor,
     )
     if data is not None:
@@ -107,9 +108,8 @@ async def update_lab(
     if spec_path is not None and spec_path != lab.spec_path:
         if lab.state not in EDITABLE_STATES:
             raise LabNotEditable(f"can't change the spec of a lab that is {lab.state.value}")
-        _, data = resolve_spec(settings.repo_root, spec_path, lab.name)
+        _, _ = resolve_spec(settings.repo_root, spec_path, lab.name)
         lab.spec_path = spec_path
-        lab.cloud = data.get("lab", {}).get("provider")
         # a new spec invalidates compile / guardrail / approval
         await repo.transition_lab(
             session,
@@ -145,7 +145,7 @@ async def delete_lab(session: AsyncSession, principal: Principal, lab_id: uuid.U
 async def compile_lab(
     session: AsyncSession, principal: Principal, settings: AppSettings, lab_id: uuid.UUID
 ) -> tuple[Lab, CompileOutcome]:
-    """``forge lab-spec`` + ``forge guardrail``: DESIGNED → COMPILED → READY.
+    """``forge generate`` + ``forge guardrail``: DESIGNED → COMPILED → READY.
 
     Re-compiling a COMPILED/READY/APPROVED/DESTROYED lab first drops it back to
     DESIGNED, so an approval never survives a recompile (and a destroyed lab is
@@ -166,8 +166,16 @@ async def compile_lab(
         )
     steps = await compile_and_guardrail(settings.repo_root, spec, lab.name, timeout=settings.forge_timeout_seconds)
     if steps[0].ok:
+        manifest_file = settings.repo_root / "generated" / lab.name / "lab-manifest-v2.json"
+        if manifest_file.is_file():
+            try:
+                m_data = json.loads(manifest_file.read_text(encoding="utf-8"))
+                if m_data.get("provider"):
+                    lab.cloud = str(m_data["provider"])
+            except (OSError, ValueError):
+                pass
         await repo.transition_lab(
-            session, principal.tenant, lab, LabState.COMPILED, actor="system", reason="forge lab-spec OK"
+            session, principal.tenant, lab, LabState.COMPILED, actor="system", reason="forge generate OK"
         )
         if len(steps) > 1 and steps[1].ok:
             await repo.transition_lab(
@@ -205,7 +213,7 @@ class GenerateOutcome(BaseModel):
 async def check_lab(
     session: AsyncSession, principal: Principal, settings: AppSettings, lab_id: uuid.UUID
 ) -> tuple[Lab, CompileOutcome]:
-    """``forge lab-spec --check-only`` — read-only: no files written, no state change."""
+    """``forge check`` — read-only: no files written, no state change."""
     lab = await repo.get_lab(session, principal.tenant, lab_id)
     if lab.state in AGENT_OWNED_STATES:
         raise LabNotEditable(f"an agent is working on this lab ({lab.state.value}); check when it finishes")
@@ -323,29 +331,41 @@ async def test_env_provider(name: str) -> ProviderTestOutcome:
 
 
 def load_manifest_summary(repo_root: Path, lab_name: str) -> dict[str, Any] | None:
-    """What a human needs to see before approving a deploy: cost, isolation,
-    machines, vulns, reconciliation — straight from forge's lab-manifest.json."""
-    path = repo_root / "generated" / lab_name / "lab-manifest.json"
+    """What a human needs to see before approving a deploy: provider, isolation,
+    machines, vulns, reconciliation — straight from ``lab-manifest-v2.json``."""
+    path = repo_root / "generated" / lab_name / "lab-manifest-v2.json"
     try:
         m = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    lab = m.get("lab") or {}
-    recon = m.get("reconciliation") or {}
-    if not isinstance(m, dict) or not lab or not m.get("cost_estimate"):
-        # not a forge lab-spec manifest (or a partial one): don't show made-up values
+    if not isinstance(m, dict) or m.get("schema_version") != "2.0" or not m.get("machines"):
         return {
             "incomplete": True,
             "path": str(path.relative_to(repo_root)) if path.is_relative_to(repo_root) else str(path),
         }
+    recon = m.get("reconciliation") or {}
+    machines = [x for x in m.get("machines") or [] if isinstance(x, dict)]
+    provider = m.get("provider") or "aws"
+    hourly_rates = {"aws": 0.10, "azure": 0.11, "proxmox": 0.0}
+    hourly = round(len(machines) * hourly_rates.get(provider, 0.10), 2)
+    daily = round(hourly * 8, 2)
+    monthly = round(daily * 22, 2)
+    budget = m.get("budget_alert_usd") or 50.0
+    warning = f"estimated monthly (${monthly}) exceeds budget_alert_usd (${budget})" if monthly > budget else None
     return {
         "incomplete": False,
-        "provider": lab.get("provider"),
-        "region": lab.get("region"),
-        "isolation": lab.get("isolation"),
-        "auto_shutdown": lab.get("auto_shutdown"),
-        "cost": m.get("cost_estimate") or {},
-        "machines": [x for x in m.get("machines") or [] if isinstance(x, dict)],
+        "provider": provider,
+        "region": m.get("region"),
+        "isolation": m.get("isolation"),
+        "auto_shutdown": m.get("auto_shutdown"),
+        "cost": {
+            "hourly_usd": hourly,
+            "estimated_daily_usd": daily,
+            "estimated_monthly_usd": monthly,
+            "budget_alert_usd": budget,
+            "warning": warning,
+        },
+        "machines": machines,
         "vulns": [v if isinstance(v, str) else str(v.get("id")) for v in m.get("vulnerabilities") or []],
         "reconciliation": {
             "on_conflict": recon.get("on_conflict"),

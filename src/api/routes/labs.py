@@ -77,14 +77,14 @@ async def transition(lab_id: uuid.UUID, body: LabTransitionRequest, session: Ses
 
 @router.post("/{lab_id}/compile", response_model=CompileResult)
 async def compile_lab(lab_id: uuid.UUID, session: SessionDep, principal: PrincipalDep, settings: SettingsDep):
-    """``forge lab-spec`` + ``forge guardrail``: DESIGNED → COMPILED → READY (see services.compile_lab)."""
+    """``forge generate`` + ``forge guardrail``: DESIGNED → COMPILED → READY (see services.compile_lab)."""
     lab, outcome = await services.compile_lab(session, principal, settings, lab_id)
     return CompileResult(lab=LabOut.model_validate(lab), steps=outcome.steps, ok=outcome.ok)
 
 
 @router.post("/{lab_id}/check", response_model=CompileResult)
 async def check_lab(lab_id: uuid.UUID, session: SessionDep, principal: PrincipalDep, settings: SettingsDep):
-    """``forge lab-spec --check-only``: validate without writing anything or moving the lab."""
+    """``forge check``: validate LabSpec v2 without writing anything or moving the lab."""
     lab, outcome = await services.check_lab(session, principal, settings, lab_id)
     return CompileResult(lab=LabOut.model_validate(lab), steps=outcome.steps, ok=outcome.ok)
 

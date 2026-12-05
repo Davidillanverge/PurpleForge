@@ -18,7 +18,8 @@ from db import repository as repo
 from db.session import transaction
 from db.states import LabState, RunState
 
-LAB = "winrm-validate-lab"
+LAB = "citadel-hybrid"
+SPEC = f"specs/{LAB}.spec.yml"
 
 
 @pytest.fixture
@@ -33,9 +34,9 @@ def fake_forge(tmp_path, monkeypatch):
         f'echo "$*" >> "{log}"\n'
         'printf "\\033[1;35m== %s\\033[0m\\n" "$1"\n'  # ANSI colour like the real scripts
         'echo "progress line for $1"\n'
-        # like the real `forge validate --run`: write the confirmed report the outcome reads
+        # like the real `forge validate`: write the v2 validation report the outcome reads
         '[ "$1" = validate ] && [ -n "$PF_FAKE_VALIDATION" ] && '
-        'printf "%s" "$PF_FAKE_VALIDATION" > generated/winrm-validate-lab/validation-report.json\n'
+        f'printf "%s" "$PF_FAKE_VALIDATION" > generated/{LAB}/validation-final.json\n'
         'for kv in $PF_FAKE_FORGE_EXIT; do [ "${kv%%=*}" = "$1" ] && exit "${kv#*=}"; done\n'
         "exit 0\n"
     )
@@ -45,10 +46,13 @@ def fake_forge(tmp_path, monkeypatch):
     return script, log
 
 
-def _report(*verdicts):
-    """A validation-report.json body: one vuln per (applied, exploitable) pair."""
-    vulns = [{"id": f"v{i}", "applied": a, "exploitable": e} for i, (a, e) in enumerate(verdicts)]
-    return json.dumps({"lab": LAB, "vulns": vulns})
+def _report(overall: str, *vuln_statuses):
+    """A v2 validation-final.json body."""
+    vulns = [
+        {"vulnerability_id": f"v{i}", "config_status": st, "scenario_status": st, "overall_status": st}
+        for i, st in enumerate(vuln_statuses)
+    ]
+    return json.dumps({"lab_id": LAB, "overall_status": overall, "summary": overall, "vulnerabilities": vulns})
 
 
 @pytest.fixture
@@ -89,8 +93,8 @@ async def test_validate_moves_deployed_to_validated_and_streams_output(
     client, jobs, repo_root, fake_forge, monkeypatch
 ):
     lab_dir = _generated(repo_root)
-    (lab_dir / "lab-manifest.json").write_text(json.dumps({"vulnerabilities_planned": [{"id": "v0"}] * 2}))
-    monkeypatch.setenv("PF_FAKE_VALIDATION", _report(("YES", "YES"), ("YES", "YES")))
+    (lab_dir / "lab-manifest-v2.json").write_text(json.dumps({"schema_version": "2.0", "vulnerabilities": ["v0", "v1"]}))
+    monkeypatch.setenv("PF_FAKE_VALIDATION", _report("passed", "passed", "passed"))
     lab = await seed_lab(client.app, LAB, LabState.DEPLOYED)
     r = await client.post(f"/api/labs/{lab.id}/forge/validate")
     assert r.status_code == 202, r.text
@@ -99,7 +103,7 @@ async def test_validate_moves_deployed_to_validated_and_streams_output(
     run, lab_out = await _finish(client, jobs, body["id"])
     assert run["status"] == "completed" and run["input_tokens"] == 0
     assert lab_out["state"] == "validated"
-    assert fake_forge[1].read_text().split("\n")[0] == f"validate specs/{LAB}.yml --run"
+    assert fake_forge[1].read_text().split("\n")[0] == f"validate {SPEC}"
     events = await _events(client, body["id"])
     types = [e["type"] for e in events]
     assert "tool_output" in types and "approval_resolved" not in types  # read-only: no infra approval
@@ -108,7 +112,7 @@ async def test_validate_moves_deployed_to_validated_and_streams_output(
 
 
 async def test_stop_then_start_records_the_click_as_the_approval(client, jobs, repo_root):
-    _generated(repo_root, "lab-manifest.json", "stop.sh", "start.sh")
+    _generated(repo_root, "lab-manifest-v2.json", "stop.sh", "start.sh")
     lab = await seed_lab(client.app, LAB, LabState.DEPLOYED)
     await _to(client.app, lab, LabState.VALIDATING, LabState.VALIDATED)
 
@@ -165,7 +169,7 @@ async def test_teardown_needs_the_lab_name_in_the_ui(client, jobs, fake_forge):
     await ui.aclose()
     run, lab_out = await _finish(client, jobs, run_id)
     assert run["status"] == "completed" and lab_out["state"] == "destroyed"
-    assert fake_forge[1].read_text().strip() == f"teardown specs/{LAB}.yml --force"
+    assert fake_forge[1].read_text().strip() == f"teardown {SPEC} --force"
 
 
 async def test_refusals(client, jobs, repo_root):
@@ -232,7 +236,8 @@ async def test_report_page_renders_forge_reports_safely(client, repo_root):
     )
     (lab_dir / "terraform" / "aws" / "ssh_keys").mkdir(parents=True)
     (lab_dir / "terraform" / "aws" / "ssh_keys" / "pf-lab.conf").write_text("[Interface]\n")
-    (lab_dir / "validation-report.md").write_text("# Validation\n\n## Summary\n\nok\n")
+    (lab_dir / "reports").mkdir(parents=True, exist_ok=True)
+    (lab_dir / "reports" / "validation.md").write_text("# Validation\n\n## Summary\n\nok\n")
     lab = await seed_lab(client.app, LAB, LabState.DEPLOYED)
 
     ui = await login(client.app)
@@ -246,7 +251,7 @@ async def test_report_page_renders_forge_reports_safely(client, repo_root):
     assert 'id="appendix-a"' in page and 'href="#appendix-a"' in page  # in-report anchors work
     assert 'id="val-summary"' in page  # second doc's anchors don't collide
     assert "203.0.113.7" in page and "do-not-show" not in page
-    assert "sudo wg-quick up generated/winrm-validate-lab/terraform/aws/ssh_keys/pf-lab.conf" in page
+    assert f"sudo wg-quick up generated/{LAB}/terraform/aws/ssh_keys/pf-lab.conf" in page
     assert "ssh_keys/bastion.pem" in page and "winrm-https/5986" in page
 
 
@@ -284,38 +289,39 @@ async def test_validated_needs_every_vuln_confirmed(client, jobs, repo_root, mon
     """forge validate exiting 0 isn't enough: one unconfirmed vuln keeps the lab deployed,
     with the summary on the lab card."""
     lab_dir = _generated(repo_root)
-    (lab_dir / "lab-manifest.json").write_text(json.dumps({"vulnerabilities_planned": [{"id": "v0"}] * 3}))
-    monkeypatch.setenv("PF_FAKE_VALIDATION", _report(("YES", "YES"), ("YES", "REQUIRES-HUMAN"), ("NO", "NO")))
+    (lab_dir / "lab-manifest-v2.json").write_text(json.dumps({"schema_version": "2.0", "vulnerabilities": ["v0", "v1", "v2"]}))
+    monkeypatch.setenv("PF_FAKE_VALIDATION", _report("partially_satisfied", "passed", "unable_to_verify", "failed"))
     lab = await seed_lab(client.app, LAB, LabState.DEPLOYED)
     body = (await client.post(f"/api/labs/{lab.id}/forge/validate")).json()
     run, lab_out = await _finish(client, jobs, body["id"])
     assert run["status"] == "completed"  # forge ran fine — the result just isn't a pass
     assert lab_out["state"] == "deployed"
     reason = lab_out["transitions"][-1]["reason"]
-    assert "aplicadas 2/3" in reason and "explotables 1/3" in reason
+    assert "partially_satisfied" in reason and "passed 1/3" in reason
     ui = await login(client.app)
     page = (await ui.get(f"/labs/{lab.id}")).text
     await ui.aclose()
     assert "no confirmó todas las vulns" in page and "última validación" in page
-    assert "requieren comprobación manual" in page and "v1" in page and "no confirmadas (NO)" in page
+    assert "sin verificar (unable_to_verify)" in page and "v1" in page and "fallidas (failed)" in page
 
 
 async def test_stale_report_doesnt_validate(client, jobs, repo_root):
     lab_dir = _generated(repo_root)
-    (lab_dir / "lab-manifest.json").write_text(json.dumps({"vulnerabilities_planned": [{"id": "v0"}]}))
-    (lab_dir / "validation-report.json").write_text(_report(("YES", "YES")))
+    (lab_dir / "lab-manifest-v2.json").write_text(json.dumps({"schema_version": "2.0", "vulnerabilities": ["v0"]}))
+    (lab_dir / "validation-final.json").write_text(_report("passed", "passed"))
     import os
 
-    os.utime(lab_dir / "validation-report.json", (1, 1))  # written long before this run
+    os.utime(lab_dir / "validation-final.json", (1, 1))  # written long before this run
     lab = await seed_lab(client.app, LAB, LabState.DEPLOYED)
     body = (await client.post(f"/api/labs/{lab.id}/forge/validate")).json()
     _, lab_out = await _finish(client, jobs, body["id"])
     assert lab_out["state"] == "deployed" and "no validation report" in lab_out["transitions"][-1]["reason"]
 
 
-async def test_a_lab_without_vulns_validates(client, jobs, repo_root):
+async def test_a_lab_without_vulns_validates(client, jobs, repo_root, monkeypatch):
     lab_dir = _generated(repo_root)
-    (lab_dir / "lab-manifest.json").write_text(json.dumps({"vulnerabilities_planned": []}))
+    (lab_dir / "lab-manifest-v2.json").write_text(json.dumps({"schema_version": "2.0", "vulnerabilities": []}))
+    monkeypatch.setenv("PF_FAKE_VALIDATION", _report("passed"))
     lab = await seed_lab(client.app, LAB, LabState.DEPLOYED)
     body = (await client.post(f"/api/labs/{lab.id}/forge/validate")).json()
     _, lab_out = await _finish(client, jobs, body["id"])

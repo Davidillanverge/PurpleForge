@@ -145,7 +145,7 @@ async def test_ui_forge_deploy_child_gets_the_integrations(client, tmp_path, mon
     monkeypatch.setenv("PF_FLEET_URL", "https://from-dotenv:8220")
     await _save(client.app, "aws", secrets={"AWS_ACCESS_KEY_ID": "AKIAUI", "AWS_SECRET_ACCESS_KEY": SECRET})
 
-    _generated(client.app.state.forge_jobs.repo_root, "lab-manifest.json", "deploy.sh")
+    _generated(client.app.state.forge_jobs.repo_root, "lab-manifest-v2.json", "deploy.sh")
     lab = await seed_lab(client.app, LAB, LabState.APPROVED)
     dep = (await client.post(f"/api/labs/{lab.id}/forge/deploy")).json()
     run, _ = await _finish(client, jobs, dep["id"])
@@ -159,7 +159,7 @@ async def test_ui_forge_deploy_child_gets_the_integrations(client, tmp_path, mon
 
 def test_deploy_toolset_and_mcp_child_use_the_overlay(repo_root, monkeypatch):
     environ = integrations.apply(os.environ, {"PROXMOX_VE_API_TOKEN": "u@pve!t=1"})
-    tools = build_toolset("deploy-operator", repo_root, spec_path="specs/winrm-validate-lab.yml", environ=environ)
+    tools = build_toolset("deploy-operator", repo_root, spec_path="specs/citadel-hybrid.spec.yml", environ=environ)
     by_name = {t.name: t for t in tools}
     assert by_name["forge"].env["PROXMOX_VE_API_TOKEN"] == "u@pve!t=1"
     assert by_name["bash"].env["PROXMOX_VE_API_TOKEN"] == "u@pve!t=1"

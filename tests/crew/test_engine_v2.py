@@ -377,3 +377,53 @@ def test_validation_executor_and_state_drift_reconciliation(tmp_path):
     assert drift1.deployed and not drift1.in_sync
     assert drift1.requires_hot_change and not drift1.requires_infra_change
     assert any(i.resource == "vulnerability:custom-ssti-leak" for i in drift1.items)
+
+
+def test_v2_cli_check_generate_guardrail_and_real_defense_roles(tmp_path):
+    """End-to-end pure v2 CLI: check -> generate (all 3 providers) -> guardrail -> state."""
+    from types import SimpleNamespace
+
+    import forge
+
+    spec_path = forge.REPO_ROOT / "specs" / "citadel-hybrid.spec.yml"
+    assert forge.cmd_check(SimpleNamespace(spec=str(spec_path))) == 0
+
+    for provider in ("aws", "azure", "proxmox"):
+        out = tmp_path / f"out-{provider}"
+        rc = forge.cmd_generate(
+            SimpleNamespace(spec=str(spec_path), profile=None, provider=provider, region=None, out_dir=str(out), plan=False)
+        )
+        assert rc == 0
+        assert forge.cmd_guardrail(SimpleNamespace(spec=str(spec_path), out_dir=str(out))) == 0
+        assert (out / "lab-manifest-v2.json").is_file()
+        assert (out / "deployment-profile.json").is_file()
+        assert (out / "deploy.sh").is_file() and (out / "teardown.sh").is_file() and (out / "reset.sh").is_file()
+        assert (out / "ansible" / "ansible.cfg").is_file()
+        assert (out / "ansible" / "playbooks" / "00-ad-topology.yml").is_file()
+        assert (out / "ansible" / "playbooks" / "02-services-apps.yml").is_file()
+        defense_text = (out / "ansible" / "playbooks" / "04-defense-hardening.yml").read_text(encoding="utf-8")
+        assert "pf_controls" in defense_text
+        assert "pf_controls_laps: true" in defense_text
+        assert forge.cmd_state(SimpleNamespace(spec=str(spec_path), out_dir=str(out))) == 0
+
+
+def test_state_discovery_merges_windows_and_linux_terraform_outputs(tmp_path):
+    parsed = parse_spec(sample_hybrid_spec())
+    lab_dir = tmp_path / "gen"
+    lab_dir.mkdir(parents=True)
+    (lab_dir / "terraform-outputs.json").write_text(
+        json.dumps(
+            {
+                "windows_hosts": {"value": {"dc01": "10.42.20.10"}},
+                "linux_hosts": {"value": {"web01": "10.42.10.10"}},
+                "bastion_public_ip": {"value": "198.51.100.5"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    snap = discover_actual_state(lab_dir, parsed)
+    assert snap.deployed is True
+    assert snap.bastion_ip == "198.51.100.5"
+    assert snap.machines["dc01"].ip == "10.42.20.10"
+    assert snap.machines["web01"].ip == "10.42.10.10"
+

@@ -109,7 +109,7 @@ def deploy_operator_tools(
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> list[BaseTool]:
     """deploy-operator: ONLY agent with cloud creds; every infra/non-readonly action is approval-gated."""
-    allowed = ["teardown"] if mode == "teardown" else ["lab-spec", "generate", "guardrail", "deploy", "reset"]
+    allowed = ["teardown"] if mode == "teardown" else ["check", "generate", "guardrail", "deploy", "reset"]
     required = {"teardown": ["--force"]} if mode == "teardown" else None
     return [
         PFForgeTool(

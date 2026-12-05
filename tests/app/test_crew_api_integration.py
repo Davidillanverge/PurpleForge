@@ -137,8 +137,7 @@ async def test_brains_and_agents_endpoints_expose_crewai_architecture(crew_clien
         "purple-validator",
         "deploy-operator-teardown",
         "report-writer",
-        "catalog-author",
-    } <= set(agents)
+    } == set(agents)
 
 
 async def test_labspec_v2_check_compile_and_state_drift_endpoints(crew_client, repo_root):
