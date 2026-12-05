@@ -111,7 +111,11 @@
       <label class="flex items-center gap-2 text-xs">
         <input type="checkbox" name="enabled" value="yes" {% if not editing or editing.enabled %}checked{% endif %}> habilitado
       </label>
-      <button class="btn-primary" type="submit">{{ "actualizar proveedor" if editing else "guardar proveedor" }}</button>
+      <div class="flex items-center gap-2">
+        <button class="btn-primary" type="submit">{{ "actualizar proveedor" if editing else "guardar proveedor" }}</button>
+        {% if editing %}<button class="btn-ghost" type="button" hx-post="/ui/providers/{{ editing.name }}/test" hx-target="#test-form" hx-disabled-elt="this">probar <span class="htmx-indicator">…</span></button>{% endif %}
+      </div>
+      <div id="test-form"></div>
       <p class="text-[11px] text-term-dim">La key nunca se vuelve a mostrar: se guarda cifrada y solo la usa el servidor.</p>
     </form>
   </section>
@@ -170,8 +174,10 @@
       <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="yes" {% if row.config is none or row.config.enabled %}checked{% endif %}> habilitada (sobrescribe .env)</label>
       <div class="flex flex-wrap items-center gap-2 border-t border-term-line pt-3">
         <button class="btn-primary" type="submit">guardar</button>
+        {% if i.test %}<button class="btn-ghost" type="button" hx-post="/ui/integrations/{{ i.name }}/test" hx-target="#test-{{ i.name }}" hx-disabled-elt="this">probar <span class="htmx-indicator">…</span></button>{% endif %}
         {% if row.config is not none %}<button class="btn-danger ml-auto" type="button" hx-post="/ui/integrations/{{ i.name }}/delete" hx-confirm="¿Borrar lo guardado de {{ i.label }}? (vuelve a .env)">borrar</button>{% endif %}
       </div>
+      <div id="test-{{ i.name }}"></div>
     </form>
   </section>
   {% endfor %}

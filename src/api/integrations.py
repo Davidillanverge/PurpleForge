@@ -237,6 +237,36 @@ async def check_caldera(env: Mapping[str, str]) -> CheckResult:
     return CheckResult(r.status_code < 500, f"servidor responde (HTTP {r.status_code}){note}")
 
 
+async def check_claude_cli(env: Mapping[str, str]) -> CheckResult:
+    claude = shutil.which(env.get("PF_CLAUDE_BIN") or "claude")
+    if claude is None:
+        return CheckResult(False, "`claude` (Claude Code CLI) no está instalado o no está en el PATH")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            claude, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
+        version = out.decode(errors="replace").strip()[:200]
+    except (OSError, asyncio.TimeoutError) as exc:
+        return CheckResult(False, f"error al ejecutar `claude --version`: {exc}")
+    return CheckResult(True, f"Claude Code CLI disponible: {version}")
+
+
+async def check_copilot_cli(env: Mapping[str, str]) -> CheckResult:
+    copilot = shutil.which(env.get("PF_COPILOT_BIN") or "copilot")
+    if copilot is None:
+        return CheckResult(False, "`copilot` (GitHub Copilot CLI) no está instalado o no está en el PATH")
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            copilot, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
+        )
+        out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
+        version = out.decode(errors="replace").strip()[:200]
+    except (OSError, asyncio.TimeoutError) as exc:
+        return CheckResult(False, f"error al ejecutar `copilot --version`: {exc}")
+    return CheckResult(True, f"GitHub Copilot CLI disponible: {version}")
+
+
 # --------------------------------------------------------------------------- catalog
 
 INTEGRATIONS: tuple[Integration, ...] = (
@@ -398,6 +428,7 @@ AGENT_INTEGRATIONS: tuple[Integration, ...] = (
             Field("PF_CLAUDE_MODEL", "modelo", placeholder="sonnet"),
             Field("PF_CLAUDE_WALL_SECONDS", "límite de tiempo (s)", placeholder="7200"),
         ),
+        test=check_claude_cli,
     ),
     Integration(
         "copilot_cli",
@@ -414,6 +445,7 @@ AGENT_INTEGRATIONS: tuple[Integration, ...] = (
             Field("PF_COPILOT_MODEL", "modelo", placeholder="claude-sonnet-4.6"),
             Field("PF_COPILOT_WALL_SECONDS", "límite de tiempo (s)", placeholder="7200"),
         ),
+        test=check_copilot_cli,
     ),
 )
 
