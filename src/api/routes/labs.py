@@ -117,6 +117,18 @@ async def list_transitions(lab_id: uuid.UUID, session: SessionDep, principal: Pr
     return await repo.list_transitions(session, principal.tenant, lab_id)
 
 
+@router.get("/{lab_id}/state")
+async def get_lab_state(lab_id: uuid.UUID, session: SessionDep, principal: PrincipalDep, settings: SettingsDep):
+    """Desired State vs Actual State snapshot and deterministic DriftReport."""
+    return await services.lab_state_and_drift(session, principal, settings, lab_id)
+
+
+@router.get("/{lab_id}/reports")
+async def get_lab_reports(lab_id: uuid.UUID, session: SessionDep, principal: PrincipalDep, settings: SettingsDep):
+    """Evidence-grounded reports produced by report-writer (and forge)."""
+    return await services.list_lab_reports(session, principal, settings, lab_id)
+
+
 async def _detail(session, tenant: str, lab_id: uuid.UUID) -> LabDetail:
     lab = await repo.get_lab(session, tenant, lab_id)
     transitions = await repo.list_transitions(session, tenant, lab_id)

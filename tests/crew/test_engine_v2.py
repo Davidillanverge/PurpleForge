@@ -1,0 +1,379 @@
+"""Tests for the refactored deterministic engine (LabSpec v2, ArtifactResolver,
+Infra/Config Generators, Hot Changes, 3-Level Validation, Desired vs Actual State)."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from pathlib import Path
+
+import pytest
+import yaml
+
+from forge.artifacts import ArtifactResolutionError, ArtifactResolver
+from forge.config import HotChangeStep, generate_configuration, generate_hot_change_playbook
+from forge.infra import derive_v2_secrets, generate_infrastructure
+from forge.spec import (
+    DeploymentProfile,
+    ImplementationSpec,
+    SpecValidationError,
+    export_json_schema,
+    parse_spec,
+)
+from forge.state import discover_actual_state, load_actual_state, reconcile_states, save_actual_state
+from forge.validation import ProbeEvidence, ValidationExecutor
+
+
+def sample_hybrid_spec() -> dict:
+    """Provider-independent LabSpec v2: Linux DMZ web app + Windows AD DC + open-world vulns."""
+    return {
+        "schema_version": "2.0",
+        "metadata": {
+            "id": "citadel-hybrid",
+            "name": "Citadel Hybrid Linux-to-AD CTF",
+            "difficulty": "medium",
+            "seed": 4242,
+        },
+        "network": {
+            "isolation": "vpn-only",
+            "supernet": "10.42.0.0/16",
+            "segments": [
+                {"id": "dmz", "cidr": "10.42.10.0/24", "vlan_id": 100, "purpose": "web"},
+                {"id": "corp", "cidr": "10.42.20.0/24", "vlan_id": 110, "purpose": "ad"},
+            ],
+            "routing_rules": [
+                {"from_segment": "dmz", "to_segment": "corp", "allowed_ports": [88, 389, 445], "protocol": "tcp"}
+            ],
+        },
+        "active_directory": {
+            "domains": [
+                {
+                    "fqdn": "citadel.local",
+                    "netbios": "CITADEL",
+                    "functional_level": "2016",
+                    "ous": ["OU=IT,DC=citadel,DC=local"],
+                }
+            ],
+            "principals": {
+                "groups": [{"name": "WebOps", "domain": "citadel.local", "ou": "OU=IT,DC=citadel,DC=local"}],
+                "users": [
+                    {
+                        "username": "j.vance",
+                        "domain": "citadel.local",
+                        "groups": ["Domain Users"],
+                        "password_policy": "generated_strong",
+                    },
+                    {
+                        "username": "svc_backup",
+                        "domain": "citadel.local",
+                        "groups": ["WebOps"],
+                        "password_policy": "crackable_wordlist",
+                        "spns": ["MSSQLSvc/dc01.citadel.local:1433"],
+                    },
+                ],
+                "acls": [
+                    {
+                        "principal": "svc_backup",
+                        "target": "DC=citadel,DC=local",
+                        "rights": ["ExtendedRight"],
+                    }
+                ],
+            },
+        },
+        "machines": [
+            {
+                "id": "web01",
+                "os": {"family": "linux", "distro": "ubuntu-24.04"},
+                "role": "app-server",
+                "segment": "dmz",
+                "ip": "10.42.10.10",
+                "packages": ["python3", "nginx"],
+                "services": [
+                    {"name": "portal-app", "type": "web-app", "ports": [8080], "artifact_ref": "portal-src"}
+                ],
+                "local_users": [{"username": "webadmin", "groups": ["www-data"]}],
+            },
+            {
+                "id": "dc01",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "domain-controller",
+                "domain": "citadel.local",
+                "segment": "corp",
+                "ip": "10.42.20.10",
+                "services": [{"name": "ad-ds", "type": "builtin", "ports": [88, 389]}],
+            },
+        ],
+        "artifacts": [
+            {
+                "id": "portal-src",
+                "kind": "inline_files",
+                "target_machines": ["web01"],
+                "destination": "/opt/portal",
+                "files": [{"path": "app.py", "content": "print('portal')\n"}],
+            }
+        ],
+        "defense": {
+            "profile": "realistic",
+            "on_conflict": "exclude-control",
+            "hardening": {"baseline": "cis-l1", "controls": {"smb_signing": "enforce"}},
+        },
+        "vulnerabilities": [
+            {
+                "id": "custom-ssti-leak",
+                "name": "Novel SSTI exposing AD credentials",
+                "severity": "high",
+                "mitre_attack": ["T1190", "T1552.001"],
+                "targets": ["web01"],
+                "depends_on": ["machine:web01", "service:web01:portal-app", "ad_user:j.vance"],
+                "change_scope": "hot_change",
+                "neutralized_by": [],
+                "mitigate": {"summary": "Avoid rendering untrusted templates and remove plaintext env credentials."},
+                "implementation": {
+                    "driver": "bash",
+                    "script": "echo 'AD_USER=j.vance' > /etc/portal.env",
+                    "rollback_script": "rm -f /etc/portal.env",
+                },
+                "validation": {
+                    "config_checks": [
+                        {
+                            "id": "cfg-portal-env",
+                            "target": "web01",
+                            "driver": "ssh_bash",
+                            "command": "test -f /etc/portal.env",
+                            "expect_exit_code": 0,
+                        }
+                    ],
+                    "scenario_checks": [
+                        {
+                            "id": "scn-ssti-eval",
+                            "target": "web01",
+                            "driver": "http_probe",
+                            "url": "http://10.42.10.10:8080/?q={{7*7}}",
+                            "expect_status": 200,
+                            "expect_body_contains": "49",
+                        }
+                    ],
+                },
+            },
+            {
+                "id": "custom-ad-kerb-dcsync",
+                "name": "Custom Kerberoast + DCSync escalation",
+                "severity": "critical",
+                "mitre_attack": ["T1558.003", "T1003.006"],
+                "targets": ["dc01"],
+                "depends_on": ["ad_user:svc_backup"],
+                "change_scope": "hot_change",
+                "neutralized_by": ["hardening.controls.smb_signing"],
+                "mitigate": {"summary": "Use gMSA and remove replication ACE."},
+                "implementation": {
+                    "driver": "ad_declarative",
+                    "params": {
+                        "user": "svc_backup",
+                        "spn": "MSSQLSvc/dc01.citadel.local:1433",
+                        "replication_acl": True,
+                    },
+                },
+                "validation": {
+                    "config_checks": [
+                        {
+                            "id": "cfg-spn-present",
+                            "target": "dc01",
+                            "driver": "winrm_ps",
+                            "command": "Get-ADUser svc_backup -Properties ServicePrincipalNames",
+                            "expect_output_contains": "MSSQLSvc",
+                        }
+                    ],
+                    "scenario_checks": [
+                        {
+                            "id": "scn-kerb-ticket",
+                            "target": "dc01",
+                            "driver": "kerberoast_probe",
+                            "params": {"user": "svc_backup"},
+                        }
+                    ],
+                },
+            },
+        ],
+        "attack_chains": [
+            {
+                "id": "main-chain",
+                "name": "Web to DA",
+                "difficulty": "medium",
+                "initial_access": "HTTP on web01:8080",
+                "objective": "Compromise citadel.local",
+                "flags": [
+                    {"id": "flag-user", "machine": "web01", "path": "/home/webadmin/user.txt", "stage": "s1"},
+                    {"id": "flag-root", "machine": "dc01", "path": "C:\\root.txt", "stage": "s2"},
+                ],
+                "stages": [
+                    {"id": "s1", "order": 1, "title": "SSTI Foothold", "vulnerability_ref": "custom-ssti-leak"},
+                    {"id": "s2", "order": 2, "title": "AD Escalation", "vulnerability_ref": "custom-ad-kerb-dcsync"},
+                ],
+            }
+        ],
+    }
+
+
+def test_parse_spec_v2_hybrid_and_reconciliation():
+    parsed = parse_spec(sample_hybrid_spec())
+    assert parsed.spec.metadata.id == "citadel-hybrid"
+    assert parsed.resolved_ips == {"web01": "10.42.10.10", "dc01": "10.42.20.10"}
+    assert parsed.management_cidr == "10.42.0.0/24"
+    assert parsed.bastion_ip == "10.42.0.4"
+    # Generic reconciliation excluded smb_signing to preserve custom-ad-kerb-dcsync
+    assert parsed.reconciliation.resolved_controls["smb_signing"] == "disable"
+    assert len(parsed.reconciliation.excluded_controls) == 1
+    assert "vuln:custom-ssti-leak" in parsed.dependency_graph
+    assert export_json_schema()["$schema"].endswith("2020-12/schema")
+
+
+def test_parse_spec_rejects_bad_os_driver_and_conflicts():
+    bad = sample_hybrid_spec()
+    bad["vulnerabilities"][0]["implementation"]["driver"] = "powershell"  # powershell on linux web01!
+    bad["defense"]["on_conflict"] = "fail"
+    with pytest.raises(SpecValidationError) as exc:
+        parse_spec(bad)
+    joined = "\n".join(exc.value.errors)
+    assert "cannot target linux machine" in joined
+    assert "on_conflict=fail" in joined
+
+
+def test_parse_spec_pure_linux_without_ad_and_auto_ip():
+    raw = {
+        "schema_version": "2.0",
+        "metadata": {"id": "linux-only", "name": "Linux Only CTF"},
+        "network": {"supernet": "10.99.0.0/16", "segments": [{"id": "apps", "cidr": "10.99.1.0/24"}]},
+        "machines": [
+            {"id": "box01", "os": {"family": "linux", "distro": "debian-12"}, "role": "standalone", "segment": "apps"}
+        ],
+    }
+    parsed = parse_spec(raw)
+    assert parsed.resolved_ips["box01"] == "10.99.1.10"
+    assert parsed.spec.active_directory is None
+
+
+def test_artifact_resolver_inline_and_security(tmp_path):
+    parsed = parse_spec(sample_hybrid_spec())
+    resolver = ArtifactResolver(tmp_path)
+    out = tmp_path / "generated" / "citadel-hybrid"
+    resolved = resolver.resolve_all(parsed.spec, out)
+    assert len(resolved) == 1
+    assert resolved[0].verified
+    assert (out / "artifacts" / "portal-src" / "app.py").is_file()
+    assert (out / "artifacts" / "manifest.json").is_file()
+
+    # Path traversal rejected
+    bad = sample_hybrid_spec()
+    bad["artifacts"][0]["files"][0]["path"] = "../../etc/passwd"
+    with pytest.raises(ArtifactResolutionError, match="unsafe inline file path"):
+        resolver.resolve_all(parse_spec(bad).spec, out)
+
+    # Non-HTTPS URL rejected
+    bad2 = sample_hybrid_spec()
+    bad2["artifacts"].append(
+        {
+            "id": "bad-http",
+            "kind": "http_file",
+            "target_machines": ["web01"],
+            "destination": "/opt/x",
+            "source": "http://example.com/pkg.tar.gz",
+        }
+    )
+    with pytest.raises(ArtifactResolutionError, match="only https://"):
+        resolver.resolve_all(parse_spec(bad2).spec, out, dry_run=True)
+
+
+def test_deterministic_infra_and_config_generation_plus_hot_change(tmp_path):
+    parsed = parse_spec(sample_hybrid_spec())
+    profile = DeploymentProfile(provider="aws", region="eu-west-1", auto_shutdown="20:00 Europe/Madrid")
+
+    # Determinism: two independent runs with the same seed produce byte-identical secrets & config
+    out1 = tmp_path / "run1"
+    out2 = tmp_path / "run2"
+    s1 = derive_v2_secrets(parsed.spec)
+    s2 = derive_v2_secrets(parsed.spec)
+    assert s1 == s2
+
+    a1 = ArtifactResolver(tmp_path).resolve_all(parsed.spec, out1)
+    a2 = ArtifactResolver(tmp_path).resolve_all(parsed.spec, out2)
+    tf1 = generate_infrastructure(parsed, profile, out1, secrets=s1)
+    cfg1 = generate_configuration(parsed, a1, out1, secrets=s1)
+    cfg2 = generate_configuration(parsed, a2, out2, secrets=s2)
+
+    assert (tf1 / "linux.tf").is_file()
+    tfvars = json.loads((tf1 / "terraform.tfvars.json").read_text())
+    assert [m["name"] for m in tfvars["machines"]] == ["dc01"]
+    assert [m["name"] for m in tfvars["linux_machines"]] == ["web01"]
+
+    # Mandated ordering: hardening (04) before vulnerabilities (05) before flags (06)
+    site = yaml.safe_load((cfg1 / "playbooks" / "site.yml").read_text())
+    imports = [x["import_playbook"] for x in site]
+    assert imports.index("04-defense-hardening.yml") < imports.index("05-vulnerabilities.yml") < imports.index("06-flags.yml")
+
+    # Byte-identical site + vulnerabilities across runs (invariant #5)
+    assert (cfg1 / "playbooks" / "05-vulnerabilities.yml").read_bytes() == (
+        cfg2 / "playbooks" / "05-vulnerabilities.yml"
+    ).read_bytes()
+
+    # Incremental hot-change playbook + rollback generation
+    apply_pb, rb_pb = generate_hot_change_playbook(
+        "hc-001",
+        [
+            HotChangeStep(
+                id="add-debug-flag",
+                target_machine="web01",
+                description="Write hot config",
+                implementation=ImplementationSpec(
+                    driver="bash",
+                    script="echo 'DEBUG=1' > /etc/portal-debug.conf",
+                    rollback_script="rm -f /etc/portal-debug.conf",
+                ),
+            )
+        ],
+        parsed,
+        out1,
+    )
+    assert apply_pb.is_file() and rb_pb.is_file()
+    assert "DEBUG=1" in apply_pb.read_text()
+    assert "rm -f /etc/portal-debug.conf" in rb_pb.read_text()
+
+
+def test_validation_executor_and_state_drift_reconciliation(tmp_path):
+    parsed = parse_spec(sample_hybrid_spec())
+    lab_dir = tmp_path / "generated" / "citadel-hybrid"
+
+    # 1. Before deployment: drift reports infra_change required
+    drift0 = reconcile_states(parsed, discover_actual_state(lab_dir, parsed))
+    assert not drift0.deployed and drift0.requires_infra_change and not drift0.in_sync
+
+    # 2. Simulate deployed lab with one failed scenario check -> hot_change drift!
+    lab_dir.mkdir(parents=True, exist_ok=True)
+    (lab_dir / "terraform-outputs.json").write_text(
+        json.dumps({"hosts": {"web01": "10.42.10.10", "dc01": "10.42.20.10"}}), encoding="utf-8"
+    )
+
+    def mixed_probe(probe, _parsed, _dir):
+        status = "failed" if probe.id == "scn-ssti-eval" else "passed"
+        return ProbeEvidence(
+            probe_id=probe.id,
+            level=probe.level,
+            target=probe.target,
+            driver=probe.driver,
+            status=status,
+            summary=f"mock {status}",
+        )
+
+    val = ValidationExecutor(lab_dir, parsed, probe_runner=mixed_probe).run(phase="initial")
+    assert val.overall_status == "partially_satisfied"
+    v_ssti = next(v for v in val.vulnerabilities if v.vulnerability_id == "custom-ssti-leak")
+    assert v_ssti.config_status == "passed" and v_ssti.scenario_status == "failed"
+    assert v_ssti.overall_status == "partially_satisfied"
+
+    snap = discover_actual_state(lab_dir, parsed, validation=val, provider="aws")
+    save_actual_state(lab_dir, snap)
+    assert load_actual_state(lab_dir) is not None
+
+    drift1 = reconcile_states(parsed, snap, validation=val)
+    assert drift1.deployed and not drift1.in_sync
+    assert drift1.requires_hot_change and not drift1.requires_infra_change
+    assert any(i.resource == "vulnerability:custom-ssti-leak" for i in drift1.items)

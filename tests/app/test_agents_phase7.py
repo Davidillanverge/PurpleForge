@@ -11,12 +11,11 @@ import uuid
 
 import httpx
 import pytest
-from _appkit import ALICE, seed_lab, wait_for
+from _appkit import ALICE, engine_registry, seed_lab, wait_for
 from _fakes import ScriptedLLM, call, reply
 
 from agents import deploy_operator
 from api.forge_ops import compile_and_guardrail
-from api.registry import default_registry
 
 SPEC = "specs/winrm-validate-lab.yml"
 LAB = "winrm-validate-lab"
@@ -24,7 +23,7 @@ LAB = "winrm-validate-lab"
 
 @pytest.fixture
 async def app_client(make_app):
-    app = make_app(registry=default_registry())
+    app = make_app(registry=engine_registry())
     async with app.router.lifespan_context(app):
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://t", headers=ALICE) as c:
             c.app = app

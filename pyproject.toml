@@ -7,7 +7,7 @@ name = "purpleforge"
 version = "0.1.0"
 description = "Spec-driven harness that compiles a lab-spec.yml into Terraform + Ansible for isolated, Purple-Team-instrumented Active Directory labs."
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.12,<3.14"
 license = { text = "Proprietary" }
 # Pinned exactly (not ">="): invariant #5 promises byte-identical artifacts from
 # the same spec+seed, and the renderer's output depends on the exact Jinja2 (and
@@ -35,6 +35,7 @@ dev = [
 # Agent service (src/): LLM providers, agent engine, API. Not part of the
 # deterministic renderer, so it never affects invariant #5.
 app = [
+    "crewai>=1.15.48",
     "anthropic==2.14.0",
     "httpx==0.28.1",
     "pydantic==2.14.4",
@@ -65,11 +66,36 @@ purpleforge-mcp = "mcp_server.__main__:main"
 [tool.setuptools]
 # `forge` is a package (scripts/forge/), `population` a top-level module
 # (scripts/population.py) — matches the package's `from population import ...`.
-packages = ["forge", "core", "llm", "agents", "db", "api", "api.routes", "ui", "mcp_server"]
+packages = [
+    "forge",
+    "forge.spec",
+    "forge.artifacts",
+    "forge.infra",
+    "forge.config",
+    "forge.state",
+    "forge.validation",
+    "core",
+    "llm",
+    "agents",
+    "db",
+    "api",
+    "api.routes",
+    "ui",
+    "mcp_server",
+    "crew",
+    "crew.flows",
+    "crew.agents",
+    "crew.tools",
+    "crew.crews",
+    "crew.crews.design_crew",
+    "crew.crews.deploy_crew",
+]
 py-modules = ["population"]
 
 [tool.setuptools.package-data]
 ui = ["templates/*.html", "templates/partials/*.html", "static/css/*.css", "static/js/*.js"]
+"crew.crews.design_crew" = ["config/*.yaml"]
+"crew.crews.deploy_crew" = ["config/*.yaml"]
 
 [tool.setuptools.package-dir]
 "" = "scripts"
@@ -81,10 +107,17 @@ ui = ["templates/*.html", "templates/partials/*.html", "static/css/*.css", "stat
 "api" = "src/api"
 "ui" = "src/ui"
 "mcp_server" = "src/mcp_server"
+"crew" = "src/crew"
+"crew.flows" = "src/crew/flows"
+"crew.agents" = "src/crew/agents"
+"crew.tools" = "src/crew/tools"
+"crew.crews" = "src/crew/crews"
+"crew.crews.design_crew" = "src/crew/crews/design_crew"
+"crew.crews.deploy_crew" = "src/crew/crews/deploy_crew"
 
 [tool.ruff]
 line-length = 120
-target-version = "py310"
+target-version = "py312"
 extend-exclude = ["vendor", "generated"]
 
 [tool.ruff.lint]
@@ -94,7 +127,7 @@ select = ["F", "I", "W", "UP", "B", "C4", "E4", "E7", "E9"]
 ignore = ["B008"]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.12"
 files = ["scripts", "src"]
 ignore_missing_imports = true
 # Pragmatic baseline for a large existing module: check what's annotated, don't

@@ -1,0 +1,61 @@
+design_infrastructure:
+  description: >
+    Design the complete infrastructure for laboratory `{lab_id}` based on the request:
+
+    Request: {request}
+
+    Produce a structured `InfraDesign` covering:
+    - Network topology: supernet, segments/VLANs, routing rules, vpn-only isolation.
+    - Windows and/or Linux virtual machines, OS distros, roles, resource hints.
+    - Active Directory architecture (if applicable): domains, OUs, DCs, trusts,
+      base users, groups, ACLs, and optional deterministic population parameters.
+    - Base services, packages, applications, and infrastructure artifacts.
+    - Defense/hardening baseline profile and deployment constraints.
+
+    STRICT RULE: Do NOT design vulnerabilities, misconfigurations, or attack chains.
+  expected_output: >
+    A structured InfraDesign JSON object covering network, machines, AD, services,
+    defense baseline, and deployment constraints (zero vulnerabilities).
+  agent: lab_designer
+
+design_ctf_scenario:
+  description: >
+    Using the `InfraDesign` produced in the previous task as your infrastructure context,
+    design a coherent CTF scenario and vulnerability chain for `{lab_id}`.
+
+    Original request: {request}
+
+    Requirements:
+    - Design coherent multi-stage attack chains (initial access -> pivot/lateral movement ->
+      privilege escalation -> objective/flags), not isolated random bugs.
+    - You may design novel, previously unseen vulnerabilities and misconfigurations using
+      generic drivers (powershell, bash, file_template, registry, ad_declarative, ansible_tasks)
+      without depending on any predefined vulnerability catalog.
+    - Specify exact preconditions, dependencies (`machine:...`, `service:...`, `ad_user:...`),
+      mitigation summary, `neutralized_by` controls, and concrete `config_checks` + `scenario_checks`.
+    - List any missing users, groups, services, packages, or ports in `required_infra_additions`
+      so spec-creator can reconcile them.
+  expected_output: >
+    A structured CTFDesign JSON object with vulnerabilities, ordered attack chains,
+    flags/objectives, required_infra_additions, and validation criteria.
+  agent: ctf_designer
+
+consolidate_lab_spec:
+  description: >
+    Consolidate `InfraDesign` and `CTFDesign` into a single valid LabSpec v2 file at
+    `specs/{lab_id}.spec.yml` (schema_version: "2.0").
+
+    Steps:
+    1. Merge network, active_directory, machines, artifacts, defense, vulnerabilities,
+       attack_chains, and validation_criteria.
+    2. Apply every item in `required_infra_additions` and resolve all inconsistencies
+       between infrastructure and attack-chain prerequisites.
+    3. Keep the specification 100% independent of Terraform, Ansible, and cloud providers
+       (no provider, region, vm_size, or AMI fields).
+    4. Write `specs/{lab_id}.spec.yml` using `write_file`.
+    5. Run `spec_validate` on `specs/{lab_id}.spec.yml`. If ANY error is reported,
+       fix every error and re-run `spec_validate` until `valid: true`.
+  expected_output: >
+    A structured SpecCreationResult confirming `specs/{lab_id}.spec.yml` is valid,
+    its spec_hash, and the list of inconsistencies resolved.
+  agent: spec_creator

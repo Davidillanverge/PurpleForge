@@ -1,0 +1,133 @@
+"""Per-tenant LLM bridge: translates PurpleForge DB ``ProviderConfig`` rows into ``crewai.LLM``.
+
+Resolution order:
+1. Explicit ``crewai.LLM`` or model string override (e.g. CLI or tests).
+2. Enabled ``ProviderConfig`` rows for the tenant in PostgreSQL/SQLite (ordered
+   by ``priority`` asc), decrypting API keys with ``SecretCipher``.
+3. Fallback to ``llm.settings.LLMSettings`` (``.env`` / environment variables).
+
+This ensures CrewAI agents always use the exact provider, model, base_url, and
+API key configured per tenant in the PurpleForge UI/DB.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from typing import Any
+
+from crewai import LLM
+
+from db.crypto import SecretCipher
+from db.models import ProviderConfig
+from db.states import ProviderKind
+from llm.settings import LLMSettings
+
+
+class TenantLLMConfigError(RuntimeError):
+    """No enabled/usable LLM provider could be resolved for this tenant."""
+
+
+@dataclass(frozen=True)
+class ResolvedCrewLLM:
+    provider: str
+    model: str
+    llm: LLM
+
+
+def _crewai_model_id(kind: ProviderKind | str, model: str) -> str:
+    k = kind.value if isinstance(kind, ProviderKind) else str(kind).lower()
+    if "/" in model:
+        return model
+    if k == "anthropic":
+        return f"anthropic/{model}"
+    if k == "gemini":
+        return f"gemini/{model}"
+    if k == "ollama":
+        return f"ollama/{model}"
+    return f"{k}/{model}"
+
+
+def build_crew_llm_from_config(cfg: ProviderConfig, *, cipher: SecretCipher | None = None) -> ResolvedCrewLLM:
+    """Convert one ``ProviderConfig`` DB row into a ``crewai.LLM`` instance."""
+    api_key: str | None = None
+    if cfg.api_key_encrypted:
+        if cipher is None:
+            raise TenantLLMConfigError(f"provider '{cfg.name}' has an encrypted API key but no SecretCipher was given")
+        api_key = cipher.decrypt(cfg.api_key_encrypted)
+
+    model_id = _crewai_model_id(cfg.kind, cfg.model)
+    kwargs: dict[str, Any] = {"model": model_id}
+    if api_key:
+        kwargs["api_key"] = api_key
+    if cfg.base_url:
+        kwargs["base_url"] = cfg.base_url
+    if cfg.timeout_seconds:
+        kwargs["timeout"] = cfg.timeout_seconds
+
+    return ResolvedCrewLLM(provider=cfg.name, model=cfg.model, llm=LLM(**kwargs))
+
+
+def resolve_tenant_crew_llms(
+    configs: Sequence[ProviderConfig],
+    *,
+    cipher: SecretCipher | None = None,
+    env_fallback: LLMSettings | None = None,
+) -> list[ResolvedCrewLLM]:
+    """Return ordered list of usable ``ResolvedCrewLLM`` for a tenant (DB first, then .env fallback)."""
+    enabled = sorted((c for c in configs if c.enabled), key=lambda c: (c.priority, c.name))
+    out: list[ResolvedCrewLLM] = []
+    for cfg in enabled:
+        # Skip cloud providers that require a key if none is stored
+        if cfg.kind in (ProviderKind.ANTHROPIC, ProviderKind.GEMINI) and not cfg.api_key_encrypted:
+            continue
+        out.append(build_crew_llm_from_config(cfg, cipher=cipher))
+
+    if out:
+        return out
+
+    # Fallback to .env / LLMSettings when tenant has no DB provider rows configured
+    st = env_fallback or LLMSettings()
+    for name in st.providers:
+        if name == "anthropic" and st.anthropic_api_key:
+            kwargs: dict[str, Any] = {
+                "model": _crewai_model_id("anthropic", st.anthropic_model),
+                "api_key": st.anthropic_api_key.get_secret_value(),
+                "timeout": st.anthropic_timeout,
+            }
+            if st.anthropic_base_url:
+                kwargs["base_url"] = st.anthropic_base_url
+            out.append(ResolvedCrewLLM(provider="anthropic", model=st.anthropic_model, llm=LLM(**kwargs)))
+        elif name == "gemini" and st.gemini_api_key:
+            kwargs = {
+                "model": _crewai_model_id("gemini", st.gemini_model),
+                "api_key": st.gemini_api_key.get_secret_value(),
+                "timeout": st.gemini_timeout,
+            }
+            out.append(ResolvedCrewLLM(provider="gemini", model=st.gemini_model, llm=LLM(**kwargs)))
+        elif name == "ollama":
+            out.append(
+                ResolvedCrewLLM(
+                    provider="ollama",
+                    model=st.ollama_model,
+                    llm=LLM(
+                        model=_crewai_model_id("ollama", st.ollama_model),
+                        base_url=st.ollama_base_url,
+                        timeout=st.ollama_timeout,
+                    ),
+                )
+            )
+    if not out:
+        raise TenantLLMConfigError(
+            "no LLM provider configured for tenant (configure one in UI/DB providers or set PF_LLM_* / API keys in .env)"
+        )
+    return out
+
+
+def primary_tenant_crew_llm(
+    configs: Sequence[ProviderConfig],
+    *,
+    cipher: SecretCipher | None = None,
+    env_fallback: LLMSettings | None = None,
+) -> ResolvedCrewLLM:
+    return resolve_tenant_crew_llms(configs, cipher=cipher, env_fallback=env_fallback)[0]

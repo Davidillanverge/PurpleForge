@@ -182,15 +182,16 @@
       <summary>con un agente IA <span class="pf-section-hint">— {{ ai_here|map(attribute="name")|join(", ") }}</span></summary>
       <div class="space-y-3 pt-3">
       {% for agent in ai_here %}
-      {% set infra_agent = agent.name.startswith("deploy-operator") %}
+      {% set infra_agent = agent.name.startswith("deploy-operator") or agent.name == "lab-manager" %}
       <form class="flex w-full flex-col gap-2 rounded border {{ 'border-orange-500/60 bg-orange-500/5' if infra_agent else 'border-term-line' }} p-3"
             hx-post="/ui/labs/{{ lab.id }}/runs"
             {% if agent.name == "deploy-operator" %}hx-confirm="Lanzar el despliegue de {{ lab.name }} con un agente IA: usará credenciales cloud y cada acción sobre infraestructura te pedirá aprobación."{% endif %}
             {% if agent.name == "deploy-operator-teardown" %}hx-confirm="Lanzar el teardown de {{ lab.name }}: destruirá TODOS sus recursos cloud (te pedirá aprobación antes de ejecutar)."{% endif %}
+            {% if agent.name == "lab-manager" %}hx-confirm="Lanzar lab-manager sobre {{ lab.name }}: comparará el estado real y el deseado y pedirá aprobación humana antes de aplicar cualquier cambio."{% endif %}
             {% if agent.name == "lab-designer" and st in ("ready", "approved") %}hx-confirm="Reescribir el spec invalida la compilación y la aprobación. ¿Continuar?"{% endif %}>
         <input type="hidden" name="agent" value="{{ agent.name }}">
         <div class="text-xs text-term-dim"><span class="text-term-fg">{{ agent.name }}</span> — {{ agent.description }}</div>
-        <textarea class="input" name="instructions" rows="{{ 4 if agent.name == 'lab-designer' else 2 }}" placeholder="{{ 'cambios que quieres en el spec…' if agent.name == 'lab-designer' else 'notas para el agente (opcional)' }}"></textarea>
+        <textarea class="input" name="instructions" rows="{{ 4 if agent.name in ('lab-designer', 'lab-manager') else 2 }}" placeholder="{{ 'cambios que quieres en el spec…' if agent.name == 'lab-designer' else ('cambio incremental a aplicar en el lab vivo (usuarios, vulns, servicios, dificultad…)…' if agent.name == 'lab-manager' else 'notas para el agente (opcional)') }}"></textarea>
         {% include "partials/brain_select.html" %}
         {% if infra_agent %}<div class="text-xs text-orange-200">⚠ credenciales cloud · cada acción sobre infraestructura pasa por la puerta de aprobación</div>{% endif %}
         <div><button class="{{ 'pf-btn-danger' if agent.name == 'deploy-operator-teardown' else 'pf-btn-secondary' }}" type="submit">▶ lanzar {{ agent.name }}</button></div>

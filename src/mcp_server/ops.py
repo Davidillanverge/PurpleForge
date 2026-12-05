@@ -17,13 +17,11 @@ import uuid
 from datetime import timedelta
 from typing import Any
 
-from agents.deploy_operator import DeployOperatorAgent, DeployPreconditionError, Mode
+from agents.deploy_operator import Mode, missing_prerequisites
 from agents.events import EventType
-from agents.lab_designer import LabDesignerAgent
 from agents.tools import ForgeInput, ForgeTool, truncate
-from agents.validator import ValidatorAgent, ValidatorPreconditionError
 from api import integrations, services
-from api.registry import DEPLOYER, DESIGNER, TEARDOWN, VALIDATOR, AgentSpec, OutcomeContext
+from api.registry import DEPLOYER, DESIGNER, TEARDOWN, VALIDATOR, AgentSpec, OutcomeContext, _resolve_lab_spec
 from core.outcomes import Outcome, deploy_outcome, teardown_outcome, validate_outcome
 from db import repository as repo
 from db.base import utcnow
@@ -177,12 +175,21 @@ async def generate(ctx: McpContext, name: str) -> services.GenerateOutcome:
 
 async def design_start(ctx: McpContext, name: str, request: str) -> tuple[AgentRun, str]:
     lab = await _lab(ctx, name)
-    expected = LabDesignerAgent.spec_rel(lab.name)
+    expected = f"specs/{lab.name}.yml"
     if lab.spec_path and lab.spec_path != expected:
         raise McpError(f"the designer writes {expected}; this lab uses {lab.spec_path}")
-    designer = LabDesignerAgent(None, repo_root=ctx.app.repo_root)  # type: ignore[arg-type]  # prompt only
     full_request = "\n\n".join(x for x in (lab.description, request) if x and x.strip())
-    task = designer.task(lab.name, full_request, existing=(ctx.app.repo_root / expected).is_file())
+    existing = (ctx.app.repo_root / expected).is_file()
+    verb = "Revise the existing" if existing else "Write the"
+    task = (
+        f"{verb} spec `{expected}` for the lab `{lab.name}` (lab.name MUST be exactly `{lab.name}`; "
+        "it is the only file you can write).\n\n"
+        f"Request:\n{(full_request.strip() or '(no details given: design a sensible small purple-team AD lab)')}\n\n"
+        "Before writing anything, read `specs/schema/lab-spec.schema.json` (the exact contract forge "
+        "validates: required blocks, allowed keys, enums, formats). "
+        "Vulnerability ids are the file names in `catalog/vulnerabilities/`; themes are in `catalog/themes/`.\n\n"
+        f"Before finishing, `forge lab-spec {expected} --check-only` must pass; fix whatever it flags."
+    )
     run, _, _ = await _start_run(ctx, name, DESIGNER, f"design lab {lab.name} → {expected} (Claude Code)")
     return run, task
 
@@ -252,10 +259,17 @@ async def gated(ctx: McpContext, name: str, mode: Mode) -> tuple[AgentRun, uuid.
     if not lab.spec_path:
         raise McpError(f"{name} has no spec")
     spec_path: str = lab.spec_path
-    try:  # same toolchain preflight as the standalone deploy-operator
-        DeployOperatorAgent(None, repo_root=ctx.app.repo_root).lab_context(spec_path, mode)  # type: ignore[arg-type]
-    except DeployPreconditionError as exc:
+    try:
+        spec_rel, lab_name, provider = _resolve_lab_spec(ctx.app.repo_root, spec_path)
+    except Exception as exc:
         raise McpError(str(exc)) from exc
+    missing = missing_prerequisites(provider, mode)
+    if missing:
+        raise McpError(
+            f"this host can't {mode.value} a {provider or '?'} lab — missing on PATH: {', '.join(missing)}"
+        )
+    if mode is Mode.TEARDOWN and not (ctx.app.repo_root / "generated" / lab_name).is_dir():
+        raise McpError(f"generated/{lab_name}/ not found — nothing was rendered/deployed from here")
     run, lab, rec = await _start_run(ctx, name, spec, f"{mode.value} lab {lab.name} ({spec_path}) from Claude Code")
     overlay = await integrations.load_tenant_env(ctx.sessionmaker, ctx.tenant, ctx.cipher)
     tool = ForgeTool(
@@ -278,7 +292,7 @@ async def gated(ctx: McpContext, name: str, mode: Mode) -> tuple[AgentRun, uuid.
     call = ToolCall(id=f"mcp-{uuid.uuid4().hex[:12]}", name="forge", arguments={"subcommand": sub, "args": args})
     await rec.emit(EventType.TOOL_CALL, id=call.id, name=call.name, arguments=call.arguments)
     await rec.emit(EventType.APPROVAL_REQUESTED, id=call.id, name=call.name, arguments=call.arguments, reason=reason)
-    from agents.engine import ApprovalRequest
+    from agents.engine import ApprovalRequest  # noqa: E402 — deferred to avoid circular
 
     async with transaction(ctx.sessionmaker) as s:
         approval = await repo.create_approval(
@@ -342,9 +356,12 @@ async def validate(ctx: McpContext, name: str) -> AgentRun:
         raise McpError(f"{name} has no spec")
     spec_path: str = lab.spec_path
     try:
-        ValidatorAgent(None, repo_root=ctx.app.repo_root).lab_context(spec_path)  # type: ignore[arg-type]
-    except ValidatorPreconditionError as exc:
+        _resolve_lab_spec(ctx.app.repo_root, spec_path)
+    except Exception as exc:
         raise McpError(str(exc)) from exc
+    lab_dir = ctx.app.repo_root / "generated" / lab.name
+    if not (lab_dir / "lab-manifest.json").is_file():
+        raise McpError(f"{lab_dir / 'lab-manifest.json'} not found — deploy first")
     run, lab, rec = await _start_run(ctx, name, VALIDATOR, f"validate lab {lab.name} ({spec_path}) from Claude Code")
     tool = ForgeTool(ctx.app.repo_root, allowed_subcommands={"validate"}, spec_lock=spec_path)
 

@@ -115,7 +115,7 @@ class RunCreate(BaseModel):
     agent: str
     lab_id: uuid.UUID | None = None
     instructions: str = Field(default="", max_length=10_000)
-    #: "engine" (LLM API pool) or "claude-subscription" (headless Claude Code); default PF_AGENT_BRAIN
+    #: "crewai" (CrewAI Flows + tenant LLM providers), "claude-subscription" or "copilot-subscription"; default PF_AGENT_BRAIN
     brain: str | None = None
 
 
@@ -136,9 +136,9 @@ class RunOut(_ORM):
     created_at: datetime
     started_at: datetime | None
     finished_at: datetime | None
-    #: "engine" (AgentEngine + LLM pool), "mcp" (Claude Code via the MCP server) or
+    #: "crewai" (CrewAI Flows + tenant LLM), "cli" (subscription CLI brain), "mcp" (MCP server) or
     #: "forge" (no-AI lab operation run by the API: validate/deploy/stop/start/teardown)
-    source: str = "engine"
+    source: str = "crewai"
     active: bool = False
 
 

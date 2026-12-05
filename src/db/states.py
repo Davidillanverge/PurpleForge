@@ -35,6 +35,7 @@ class LabState(str, Enum):
     DEPLOYED = "deployed"
     VALIDATING = "validating"
     VALIDATED = "validated"
+    MODIFYING = "modifying"
     STOPPING = "stopping"
     STOPPED = "stopped"
     STARTING = "starting"
@@ -54,9 +55,10 @@ LAB_TRANSITIONS: dict[LabState, frozenset[LabState]] = {
     S.APPROVED: frozenset({S.DESIGNING, S.DESIGNED, S.DEPLOYING}),
     # READY: the deploy never touched infra (no approved action ran) — re-approval required
     S.DEPLOYING: frozenset({S.DEPLOYED, S.FAILED, S.READY}),
-    S.DEPLOYED: frozenset({S.VALIDATING, S.STOPPING, S.STOPPED, S.DESTROYING}),
+    S.DEPLOYED: frozenset({S.VALIDATING, S.MODIFYING, S.STOPPING, S.STOPPED, S.DESTROYING}),
     S.VALIDATING: frozenset({S.VALIDATED, S.DEPLOYED, S.FAILED}),
-    S.VALIDATED: frozenset({S.VALIDATING, S.DEPLOYED, S.STOPPING, S.STOPPED, S.DESTROYING}),
+    S.VALIDATED: frozenset({S.VALIDATING, S.MODIFYING, S.DEPLOYED, S.STOPPING, S.STOPPED, S.DESTROYING}),
+    S.MODIFYING: frozenset({S.DEPLOYED, S.VALIDATED, S.FAILED}),
     # forge stop (stop.sh): powered off on success; a failed stop leaves the VMs as they
     # were (still running → deployed; validation isn't assumed to survive a failed stop)
     S.STOPPING: frozenset({S.STOPPED, S.DEPLOYED}),
@@ -80,6 +82,7 @@ INFRA_STATES = frozenset(
         LabState.DEPLOYED,
         LabState.VALIDATING,
         LabState.VALIDATED,
+        LabState.MODIFYING,
         LabState.STOPPING,
         LabState.STOPPED,
         LabState.STARTING,

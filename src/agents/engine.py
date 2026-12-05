@@ -30,35 +30,13 @@ from agents.background import CURRENT_CALL
 from agents.budget import Budget, BudgetLimits
 from agents.events import EventCallback, EventEmitter, EventType
 from agents.tools import Tool, ToolResult, truncate
+from core.approvals import ApprovalDecision, ApprovalRequest, Approver
+from core.events import RunStatus
 from llm.pool import FailoverEvent
 from llm.provider import LLMProvider, Message, ProviderError, Role, StopReason, ToolCall, Usage
 
 #: Max chars of a tool result copied into the event stream (the model still gets it whole).
 EVENT_RESULT_PREVIEW = 4_000
-
-
-class RunStatus(str, Enum):
-    COMPLETED = "completed"
-    BUDGET_EXCEEDED = "budget_exceeded"
-    REFUSED = "refused"
-    FAILED = "failed"
-    CANCELLED = "cancelled"
-
-
-class ApprovalRequest(BaseModel):
-    run_id: str
-    agent: str
-    tool_call: ToolCall
-    reason: str
-
-
-class ApprovalDecision(BaseModel):
-    approved: bool
-    by: str | None = None
-    comment: str | None = None
-
-
-Approver = Callable[[ApprovalRequest], Awaitable[ApprovalDecision]]
 
 
 class AgentResult(BaseModel):

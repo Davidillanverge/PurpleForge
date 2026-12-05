@@ -27,6 +27,7 @@ STATE_LABELS: dict[LabState, str] = {
     S.DEPLOYED: "desplegado",
     S.VALIDATING: "validando…",
     S.VALIDATED: "validado",
+    S.MODIFYING: "modificando…",
     S.STOPPING: "parando…",
     S.STOPPED: "parado",
     S.STARTING: "encendiendo…",
@@ -36,7 +37,7 @@ STATE_LABELS: dict[LabState, str] = {
 }
 
 #: an operation (agent or no-AI forge run) owns the lab: no actions, show progress
-BUSY_STATES = frozenset({S.DESIGNING, S.DEPLOYING, S.VALIDATING, S.STOPPING, S.STARTING, S.DESTROYING})
+BUSY_STATES = frozenset({S.DESIGNING, S.DEPLOYING, S.VALIDATING, S.MODIFYING, S.STOPPING, S.STARTING, S.DESTROYING})
 
 STAGES: list[tuple[str, str]] = [
     ("design", "Diseño"),
@@ -61,6 +62,7 @@ _STAGE_OF: dict[LabState, tuple[str, str]] = {
     S.DEPLOYED: ("validate", "todo"),
     S.VALIDATING: ("validate", "running"),
     S.VALIDATED: ("operate", "current"),
+    S.MODIFYING: ("operate", "running"),
     S.STOPPING: ("operate", "running"),
     S.STOPPED: ("operate", "current"),
     S.STARTING: ("operate", "running"),
@@ -68,7 +70,7 @@ _STAGE_OF: dict[LabState, tuple[str, str]] = {
     S.DESTROYED: ("destroy", "done"),
 }
 #: where a FAILED lab failed, from the state it left
-_FAILED_FROM = {S.DEPLOYING: "deploy", S.DESTROYING: "destroy", S.VALIDATING: "validate"}
+_FAILED_FROM = {S.DEPLOYING: "deploy", S.DESTROYING: "destroy", S.VALIDATING: "validate", S.MODIFYING: "operate"}
 
 
 @dataclass
@@ -113,8 +115,13 @@ def stages(state: LabState, transitions: Sequence[Any] = ()) -> list[Stage]:
         else:
             st = "pending"
         out.append(Stage(key, label, st))
-    if state in (S.STOPPED, S.STOPPING, S.STARTING):
-        out[_IDX["operate"]].label = {S.STOPPED: "Parado", S.STOPPING: "Parando", S.STARTING: "Encendiendo"}[state]
+    if state in (S.STOPPED, S.STOPPING, S.STARTING, S.MODIFYING):
+        out[_IDX["operate"]].label = {
+            S.STOPPED: "Parado",
+            S.STOPPING: "Parando",
+            S.STARTING: "Encendiendo",
+            S.MODIFYING: "Modificando",
+        }[state]
     return out
 
 
@@ -136,6 +143,7 @@ def next_step(state: LabState, *, has_spec: bool, has_report: bool, validation_o
                 S.DESIGNING: "El agente está escribiendo el spec",
                 S.DEPLOYING: "Desplegando el lab",
                 S.VALIDATING: "Validando las vulnerabilidades",
+                S.MODIFYING: "Aplicando cambios incrementales al lab",
                 S.STOPPING: "Parando las VMs",
                 S.STARTING: "Encendiendo el lab",
                 S.DESTROYING: "Destruyendo el lab",
@@ -240,6 +248,7 @@ def short_next(state: LabState) -> str:
         S.DEPLOYED: "validar",
         S.VALIDATING: "en curso…",
         S.VALIDATED: "usar · parar",
+        S.MODIFYING: "en curso…",
         S.STOPPING: "en curso…",
         S.STOPPED: "encender",
         S.STARTING: "en curso…",

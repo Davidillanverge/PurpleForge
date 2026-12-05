@@ -27,6 +27,7 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agents import background
+from agents.definitions import load_agent_definition
 from agents.engine import AgentResult, ApprovalDecision, ApprovalRequest, RunStatus, relay_failover
 from agents.events import AgentEvent
 from api import claude_brain, copilot_brain, integrations
@@ -54,7 +55,7 @@ CLI_BRAINS: dict[str, type[CliBrain]] = {
     claude_brain.BRAIN: claude_brain.ClaudeSubscriptionBrain,
     copilot_brain.BRAIN: copilot_brain.CopilotSubscriptionBrain,
 }
-BRAINS = ("engine", *CLI_BRAINS)
+BRAINS = ("crewai", *CLI_BRAINS)
 
 
 class _NoLLM:
@@ -130,12 +131,32 @@ class AgentRunner:
                 raise AgentPreconditionError(f"{cli.label} unavailable: {reason}")
 
         # 1) check the lab and build the LLM; 2) prepare (preconditions) outside any transaction
+        crew_llm = None
+        crew_provider: str | None = None
+        crew_model: str | None = None
         async with transaction(self.sessionmaker) as s:
             lab = await repo.get_lab(s, tenant, lab_id) if lab_id else None
             if lab is not None:
                 self._check_state(spec, lab.state)
-            # a subscription brain needs no API provider at all: don't build (or require) the pool
-            llm = _NoLLM() if cli is not None else await self.llm_factory(s, tenant)
+            # CLI brains use their own LLM subscription — don't build the API pool.
+            if cli is not None:
+                llm = _NoLLM()
+            else:
+                try:
+                    llm = await self.llm_factory(s, tenant)
+                except Exception:
+                    llm = _NoLLM()
+                # Resolve per-tenant CrewAI LLM from DB ProviderConfig rows (with .env fallback)
+                try:
+                    from crew.llm_bridge import primary_tenant_crew_llm
+
+                    cfgs = await repo.list_provider_configs(s, tenant, enabled_only=True)
+                    resolved = primary_tenant_crew_llm(cfgs, cipher=self.cipher)
+                    crew_llm = resolved.llm
+                    crew_provider = resolved.provider
+                    crew_model = resolved.model
+                except Exception:
+                    crew_llm = None
             deploy_env = await integrations.tenant_env(s, tenant, self.cipher) if spec.deploy_env else {}
         try:
             prepared = spec.prepare(
@@ -147,6 +168,10 @@ class AgentRunner:
                     lab=lab,
                     instructions=instructions,
                     deploy_env=deploy_env,
+                    crew_llm=crew_llm,
+                    crew_provider=crew_provider,
+                    crew_model=crew_model,
+                    approval_timeout_seconds=self.settings.approval_timeout_seconds,
                 )
             )
         except Exception:
@@ -167,6 +192,7 @@ class AgentRunner:
                     lab_id=lab_id,
                     created_by=principal.actor,
                     worker_id=self.worker_id,
+                    source="crewai" if cli is None else "cli",
                 )
                 if lab is not None and spec.running_state is not None:
                     await repo.transition_lab(
@@ -191,10 +217,12 @@ class AgentRunner:
 
     def _via_cli(self, cli: type[CliBrain], tenant: str, spec: AgentSpec, prepared: PreparedRun) -> PreparedRun:
         """Same agent, same toolset/lanes/gate/outcome — only the brain changes."""
-        if prepared.definition is None or not prepared.brief:
-            raise AgentPreconditionError(f"{spec.name} can't run on {cli.label} (no brief)")
+        try:
+            definition = load_agent_definition(self.settings.repo_root, spec.name)
+        except (FileNotFoundError, ValueError) as exc:
+            raise AgentPreconditionError(f"{spec.name} can't run on {cli.label}: {exc}") from exc
         brain = cli(self.settings, self.sessionmaker, tenant, cipher=self.cipher)
-        definition, brief = prepared.definition, prepared.brief
+        brief = prepared.task
 
         def execute(run_id: str) -> Any:
             return brain.run(
@@ -209,8 +237,6 @@ class AgentRunner:
         return PreparedRun(
             task=f"{prepared.task} [{cli.provider_label}]",
             execute=execute,
-            brief=brief,
-            definition=definition,
             lab_name=prepared.lab_name,
             spec_path=prepared.spec_path,
         )

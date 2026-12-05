@@ -364,19 +364,91 @@ class BrainInfo(BaseModel):
 
 async def brains(session: AsyncSession, principal: Principal, settings: AppSettings) -> list[BrainInfo]:
     """Which brains can run an agent on this install right now (shown in the launch forms)."""
-    engine_reason = None
+    crew_reason = None
     if not await repo.list_provider_configs(session, principal.tenant, enabled_only=True):
         try:
             st = LLMSettings()
             keyed = {"anthropic": st.anthropic_api_key, "gemini": st.gemini_api_key}
             if not [n for n in st.providers if n not in keyed or keyed[n]]:
-                engine_reason = "no LLM API provider configured (set a key in .env or add one under providers)"
+                crew_reason = "no LLM API provider configured (set a key in .env or add one under providers)"
         except ValueError as exc:
-            engine_reason = f"invalid LLM settings: {exc}"
+            crew_reason = f"invalid LLM settings: {exc}"
     from api.runner import CLI_BRAINS
 
-    out = [BrainInfo(name="engine", label="API LLM (motor)", available=engine_reason is None, reason=engine_reason)]
+    out = [BrainInfo(name="crewai", label="CrewAI (API LLM)", available=crew_reason is None, reason=crew_reason)]
     for name, cli in CLI_BRAINS.items():
         reason = cli.availability(settings)
         out.append(BrainInfo(name=name, label=cli.label, available=reason is None, reason=reason))
+    return out
+
+
+async def lab_state_and_drift(
+    session: AsyncSession, principal: Principal, settings: AppSettings, lab_id: uuid.UUID
+) -> dict[str, Any]:
+    """Return Desired State summary, Actual State snapshot, and DriftReport for a lab."""
+    lab = await repo.get_lab(session, principal.tenant, lab_id)
+    lab_dir = settings.repo_root / "generated" / lab.name
+
+    from forge.spec import SpecValidationError, parse_spec
+    from forge.state import discover_actual_state, load_actual_state, reconcile_states
+
+    actual = load_actual_state(lab_dir)
+    desired_summary: dict[str, Any] | None = None
+    drift_dict: dict[str, Any] | None = None
+    spec_error: str | None = None
+
+    if lab.spec_path:
+        spec_file = settings.repo_root / lab.spec_path
+        if spec_file.is_file():
+            try:
+                parsed = parse_spec(spec_file)
+                desired_summary = {
+                    "schema_version": parsed.spec.schema_version,
+                    "lab_id": parsed.spec.metadata.id,
+                    "spec_hash": parsed.spec_hash,
+                    "machines": [m.id for m in parsed.spec.machines],
+                    "vulnerabilities": [v.id for v in parsed.spec.vulnerabilities],
+                    "attack_chains": [c.id for c in parsed.spec.attack_chains],
+                }
+                if actual is None:
+                    actual = discover_actual_state(lab_dir, parsed, provider=lab.cloud)
+                drift = reconcile_states(parsed, actual)
+                drift_dict = drift.model_dump(mode="json")
+            except SpecValidationError as exc:
+                spec_error = str(exc)
+
+    return {
+        "lab_id": str(lab.id),
+        "lab_name": lab.name,
+        "fsm_state": lab.state.value,
+        "spec_path": lab.spec_path,
+        "desired": desired_summary,
+        "actual": actual.model_dump(mode="json") if actual is not None else None,
+        "drift": drift_dict,
+        "spec_error": spec_error,
+    }
+
+
+async def list_lab_reports(
+    session: AsyncSession, principal: Principal, settings: AppSettings, lab_id: uuid.UUID
+) -> list[dict[str, Any]]:
+    """List generated Markdown reports for a lab (from report-writer and forge)."""
+    lab = await repo.get_lab(session, principal.tenant, lab_id)
+    lab_dir = settings.repo_root / "generated" / lab.name
+    out: list[dict[str, Any]] = []
+    candidates: list[Path] = []
+    if (lab_dir / "lab-report.md").is_file():
+        candidates.append(lab_dir / "lab-report.md")
+    reports_dir = lab_dir / "reports"
+    if reports_dir.is_dir():
+        candidates.extend(sorted(reports_dir.glob("*.md")))
+    for p in candidates:
+        out.append(
+            {
+                "name": p.stem,
+                "path": str(p.relative_to(settings.repo_root)),
+                "size_bytes": p.stat().st_size,
+                "markdown": p.read_text(encoding="utf-8"),
+            }
+        )
     return out

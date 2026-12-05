@@ -46,6 +46,7 @@ lab-manifest.json
 
 # Python
 .venv/
+.venv-*/
 venv/
 __pycache__/
 *.pyc

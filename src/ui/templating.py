@@ -32,6 +32,7 @@ LAB_STATE_CLASSES: dict[str, str] = {
     LabState.DEPLOYED: "border-green-600/80 text-green-300",
     LabState.VALIDATING: "border-cyan-500/80 text-cyan-200 animate-pulse",
     LabState.VALIDATED: "border-emerald-500/80 text-emerald-300",
+    LabState.MODIFYING: "border-amber-500/80 text-amber-200 animate-pulse",
     LabState.STOPPING: "border-zinc-500 text-zinc-300 animate-pulse",
     LabState.STOPPED: "border-zinc-500 text-zinc-300",
     LabState.STARTING: "border-green-600/80 text-green-300 animate-pulse",

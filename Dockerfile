@@ -13,7 +13,7 @@
 # forge resolves REPO_ROOT from its own __file__, so the harness is NOT pip-installed:
 # it runs from /app via PYTHONPATH, exactly like an editable checkout.
 
-ARG PYTHON_IMAGE=python:3.14-slim@sha256:22eafb370920ad8b429e0aec3fff433e0669968519f5d60469d83729c138b28b
+ARG PYTHON_IMAGE=python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 
 # --------------------------------------------------------------------------- css
 FROM ${PYTHON_IMAGE} AS css
