@@ -35,9 +35,34 @@ class ResolvedCrewLLM:
     llm: LLM
 
 
+_KNOWN_CREWAI_PREFIXES = (
+    "openai/",
+    "anthropic/",
+    "claude/",
+    "gemini/",
+    "google/",
+    "ollama/",
+    "ollama_chat/",
+    "openrouter/",
+    "azure/",
+    "azure_openai/",
+    "bedrock/",
+    "aws/",
+    "deepseek/",
+    "hosted_vllm/",
+    "cerebras/",
+    "dashscope/",
+    "snowflake/",
+    "deepinfra/",
+)
+
+
 def _crewai_model_id(kind: ProviderKind | str, model: str) -> str:
     k = kind.value if isinstance(kind, ProviderKind) else str(kind).lower()
-    if "/" in model:
+    # Only keep model verbatim if it already carries a known CrewAI provider prefix;
+    # org/model names (e.g. OpenRouter's "nvidia/nemotron-3-ultra-550b-a55b:free")
+    # must still be prefixed with the configured provider kind ("openai/...").
+    if model.lower().startswith(_KNOWN_CREWAI_PREFIXES):
         return model
     if k == "anthropic":
         return f"anthropic/{model}"

@@ -19,6 +19,7 @@ from crewai.project import CrewBase, agent, crew, task
 
 from core.approvals import ApprovalGate
 from core.events import EventEmitter
+from crew.callbacks import make_step_callback, make_task_callback
 from crew.schemas import ChangePlan, ExecutionEvidence
 from crew.toolsets import deploy_operator_tools, lab_manager_tools
 
@@ -111,6 +112,8 @@ class DeployCrew:
             agents=[self.lab_manager()],
             tasks=[self.plan_laboratory_changes()],
             process=Process.sequential,
+            step_callback=make_step_callback(self._emitter, self._event_loop, phase="modify"),
+            task_callback=make_task_callback(self._emitter, self._event_loop, phase="modify"),
             verbose=False,
         )
 
@@ -119,6 +122,8 @@ class DeployCrew:
             agents=[self.deploy_operator()],
             tasks=[self.execute_approved_plan()],
             process=Process.sequential,
+            step_callback=make_step_callback(self._emitter, self._event_loop, phase="modify"),
+            task_callback=make_task_callback(self._emitter, self._event_loop, phase="modify"),
             verbose=False,
         )
 

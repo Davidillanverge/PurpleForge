@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
@@ -14,6 +15,8 @@ from typing import Any
 from crewai import Agent, Crew, Process, Task
 from crewai.project import CrewBase, agent, crew, task
 
+from core.events import EventEmitter
+from crew.callbacks import make_step_callback, make_task_callback
 from crew.schemas import DesignValidationReport, SpecCreationResult, VulnCreationResult
 from crew.toolsets import design_validator_tools, spec_creator_tools, vuln_creator_tools
 
@@ -32,12 +35,16 @@ class ArchitectCrew:
         *,
         llm: Any = None,
         agent_llms: Mapping[str, Any] | None = None,
+        emitter: EventEmitter | None = None,
+        event_loop: asyncio.AbstractEventLoop | None = None,
         max_iter: int = 15,
     ) -> None:
         self._repo_root = Path(repo_root).resolve()
         self._lab_id = lab_id
         self._llm = llm
         self._agent_llms = dict(agent_llms or {})
+        self._emitter = emitter
+        self._event_loop = event_loop
         self._max_iter = max_iter
 
     def _llm_for(self, agent_name: str) -> Any:
@@ -100,12 +107,19 @@ class ArchitectCrew:
             output_pydantic=VulnCreationResult,
         )
 
+    def _cb_kwargs(self) -> dict[str, Any]:
+        return {
+            "step_callback": make_step_callback(self._emitter, self._event_loop, phase="architecture"),
+            "task_callback": make_task_callback(self._emitter, self._event_loop, phase="architecture"),
+        }
+
     def validator_crew(self) -> Crew:
         return Crew(
             agents=[self.design_validator()],
             tasks=[self.validate_design_compatibility()],
             process=Process.sequential,
             verbose=False,
+            **self._cb_kwargs(),
         )
 
     def spec_crew(self) -> Crew:
@@ -114,6 +128,7 @@ class ArchitectCrew:
             tasks=[self.create_lab_specification()],
             process=Process.sequential,
             verbose=False,
+            **self._cb_kwargs(),
         )
 
     def vuln_crew(self) -> Crew:
@@ -122,6 +137,7 @@ class ArchitectCrew:
             tasks=[self.create_primitive_vulnerabilities()],
             process=Process.sequential,
             verbose=False,
+            **self._cb_kwargs(),
         )
 
     @crew

@@ -56,6 +56,8 @@ class BuildFlowState(BaseModel):
     spec_hash: str = ""
     design_attempt: int = 0
     max_design_retries: int = 2
+    translate_attempt: int = 0
+    max_translate_retries: int = 2
     monitor_attempt: int = 0
     max_monitor_retries: int = 2
     design_feedback: str = ""
@@ -180,7 +182,14 @@ class BuildLabFlow(Flow[BuildFlowState]):
                     self.state.ctf_design = ctf.model_dump(mode="json")
                 else:
                     crew_out = (
-                        DesignCrew(self._repo_root, self._lab_id, llm=self._llm, agent_llms=self._agent_llms)
+                        DesignCrew(
+                            self._repo_root,
+                            self._lab_id,
+                            llm=self._llm,
+                            agent_llms=self._agent_llms,
+                            emitter=self._emitter,
+                            event_loop=self._event_loop,
+                        )
                         .crew()
                         .kickoff(
                             inputs={
@@ -210,7 +219,14 @@ class BuildLabFlow(Flow[BuildFlowState]):
                     val_rep = self._design_validator_runner(self.state.infra_design or {}, self.state.ctf_design or {})
                 else:
                     out = (
-                        ArchitectCrew(self._repo_root, self._lab_id, llm=self._llm, agent_llms=self._agent_llms)
+                        ArchitectCrew(
+                            self._repo_root,
+                            self._lab_id,
+                            llm=self._llm,
+                            agent_llms=self._agent_llms,
+                            emitter=self._emitter,
+                            event_loop=self._event_loop,
+                        )
                         .validator_crew()
                         .kickoff(
                             inputs={
@@ -252,7 +268,14 @@ class BuildLabFlow(Flow[BuildFlowState]):
             )
         else:
             out = (
-                ArchitectCrew(self._repo_root, self._lab_id, llm=self._llm)
+                ArchitectCrew(
+                    self._repo_root,
+                    self._lab_id,
+                    llm=self._llm,
+                    agent_llms=self._agent_llms,
+                    emitter=self._emitter,
+                    event_loop=self._event_loop,
+                )
                 .spec_crew()
                 .kickoff(
                     inputs={
@@ -275,7 +298,14 @@ class BuildLabFlow(Flow[BuildFlowState]):
             res = self._vuln_creator_runner(self.state.ctf_design or {}, self.state.fix_context)
         else:
             out = (
-                ArchitectCrew(self._repo_root, self._lab_id, llm=self._llm)
+                ArchitectCrew(
+                    self._repo_root,
+                    self._lab_id,
+                    llm=self._llm,
+                    agent_llms=self._agent_llms,
+                    emitter=self._emitter,
+                    event_loop=self._event_loop,
+                )
                 .vuln_crew()
                 .kickoff(
                     inputs={
@@ -341,9 +371,40 @@ class BuildLabFlow(Flow[BuildFlowState]):
             self.state.error = f"architect_crew failed: {exc}"
             self._emit_phase("architecture", "failed", self.state.error)
             return "done"
-        if not self._run_pure_translator():
-            self._emit_phase("architecture", "failed", self.state.error)
-            return "done"
+
+        while True:
+            self.state.translate_attempt += 1
+            if self._run_pure_translator():
+                self.state.status = "running"
+                self.state.error = ""
+                self.state.monitor_diagnosis = None
+                break
+            if self.state.translate_attempt > self.state.max_translate_retries:
+                self._emit_phase("architecture", "failed", self.state.error)
+                return "done"
+            # Feed exact LabSpecV2 validation errors back to spec_creator for bounded self-repair
+            self._emit_phase(
+                "architecture",
+                "running",
+                f"Corrigiendo esquema LabSpec v2 (reintento {self.state.translate_attempt}/{self.state.max_translate_retries})...",
+            )
+            self.state.fix_context = json.dumps(
+                {
+                    "schema_validation_error": self.state.error[:4000],
+                    "instruction": (
+                        "Read specs/schema/lab-spec-v2.schema.json and specs/citadel-hybrid.spec.yml, "
+                        "then rewrite specs/{lab_id}.spec.yml fixing every missing/extra field error above."
+                    ),
+                }
+            )
+            try:
+                self._run_spec_creator()
+            except Exception as exc:  # noqa: BLE001
+                self.state.status = "failed"
+                self.state.error = f"spec_creator schema repair failed: {exc}"
+                self._emit_phase("architecture", "failed", self.state.error)
+                return "done"
+
         self._emit_phase("architecture", "done", f"Arquitectura compilada en {self.state.generated_dir}")
         if not self.state.auto_deploy:
             self._emit_phase("deploy", "skipped", "Despliegue automático desactivado")

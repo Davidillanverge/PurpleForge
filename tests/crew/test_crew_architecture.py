@@ -523,6 +523,58 @@ def test_build_flow_deploy_and_validation_confirmation_gates_skip_to_reporting(t
     assert flow2.state.report is not None
 
 
+def test_build_flow_repairs_invalid_spec_schema_via_bounded_retry(tmp_path):
+    from types import SimpleNamespace
+    from core.events import EventEmitter
+    from crew.callbacks import make_step_callback, make_task_callback
+
+    seen_events = []
+    emitter = EventEmitter("run-test", "lab-creator", lambda ev: seen_events.append(ev))
+    attempts = 0
+
+    def flaky_spec_creator(_infra, _ctf, fix_ctx):
+        nonlocal attempts
+        attempts += 1
+        spec_dir = tmp_path / "specs"
+        spec_dir.mkdir(parents=True, exist_ok=True)
+        if attempts == 1:
+            (spec_dir / "citadel-hybrid.spec.yml").write_text("scenario:\n  name: wrong-schema\n", encoding="utf-8")
+            return SpecCreationResult(lab_id="citadel-hybrid", spec_path="specs/citadel-hybrid.spec.yml")
+        assert "schema_validation_error" in fix_ctx
+        return SpecCreationResult(
+            lab_id="citadel-hybrid", spec_path=_write_primitive_spec(tmp_path, "citadel-hybrid")
+        )
+
+    flow = BuildLabFlow(
+        tmp_path,
+        "citadel-hybrid",
+        "Build lab",
+        auto_deploy=False,
+        emitter=emitter,
+        design_runner=lambda lid, _r, _f: (_mini_infra(lid), _mini_ctf()),
+        design_validator_runner=lambda _i, _c: DesignValidationReport(lab_id="citadel-hybrid", compatible=True),
+        spec_creator_runner=flaky_spec_creator,
+        vuln_creator_runner=lambda _c, _f: VulnCreationResult(
+            lab_id="citadel-hybrid", spec_path="specs/citadel-hybrid.spec.yml"
+        ),
+    )
+    flow.kickoff()
+
+    assert flow.state.status == "completed"
+    assert attempts == 2
+    assert flow.state.translate_attempt == 2
+    assert flow.state.error == ""
+
+    # Callbacks emit assistant_message events cleanly
+    step_cb = make_step_callback(emitter, None, phase="design")
+    task_cb = make_task_callback(emitter, None, phase="design")
+    assert step_cb is not None and task_cb is not None
+    step_cb(SimpleNamespace(tool="read_file", tool_input="specs/schema/lab-spec-v2.schema.json", result="ok"))
+    task_cb(SimpleNamespace(agent="lab_designer", name="design_infrastructure", raw="done"))
+    assert any("read_file" in (e.data.get("content") or "") for e in seen_events)
+    assert any("lab_designer" in (e.data.get("content") or "") for e in seen_events)
+
+
 # --------------------------------------------------------------------------- OperateLabFlow E2E
 
 

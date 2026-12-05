@@ -354,6 +354,19 @@ async def test_lab_creation_window_and_five_phases(ui):
     assert phases["validation"].status == "pending"
     assert phases["reporting"].status == "pending"
 
+    # Event partial must render CrewAI assistant_message events without a `usage` key
+    from datetime import datetime, timezone
+    from ui.routes import fragment
+
+    crew_ev = SimpleNamespace(
+        seq=2,
+        type="assistant_message",
+        ts=datetime.now(timezone.utc),
+        data={"content": "[DESIGN] Ejecutando design_crew...", "phase": "design", "phase_status": "running"},
+    )
+    rendered = fragment("partials/event.html", ev=crew_ev)
+    assert "Ejecutando design_crew..." in rendered and "design" in rendered
+
 
 async def test_hot_modify_window_and_structured_change_plan_card(ui):
     draft = await seed_lab(ui.app, "draft-mod", LabState.DESIGNED)

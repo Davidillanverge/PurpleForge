@@ -33,15 +33,25 @@ create_lab_specification:
     CTFDesign:
     {ctf_design}
 
-    Design validation adjustments / monitor fix context (if any):
+    Design validation adjustments / schema or monitor fix context (if any):
     {fix_context}
 
-    Requirements:
-    - Include metadata, network (isolation: vpn-only), active_directory (if applicable),
-      machines, artifacts, defense (incorporating all required_defense_adjustments),
-      attack_chains, flags, and validation_criteria.
-    - Keep the spec 100% independent of Terraform, Ansible, and cloud providers.
-    - Write `specs/{lab_id}.spec.yml` via `write_file` / `edit_file`.
+    MANDATORY steps before writing:
+    1. Call `read_file` on `specs/schema/lab-spec-v2.schema.json` and on a reference spec
+       (`specs/citadel-hybrid.spec.yml` or `specs/linux-webapp.spec.yml`) so every top-level
+       key, nested field name, and enum value matches `LabSpecV2` EXACTLY.
+    2. NEVER invent top-level keys like `scenario`, `validation`, `domain`, or field names like
+       `artifact_id`, `vuln_id`, `stage_id`, `chain_id`, `filename`. Use the exact schema keys:
+       `schema_version: "2.0"`, `metadata` (`id`, `name`, `description`, `seed`, ...),
+       `network` (`isolation: "vpn-only"`, `segments`, ...), `active_directory` (if applicable),
+       `machines` (each with `id`, `os`, `distro`, `role`, `segment`, ...), `artifacts`
+       (each with `id`, `kind`, `files` using `path` + `content`), `defense`, `vulnerabilities`,
+       `attack_chains` (each with `id`, `stages` using `id`, `order`, `title`, `vulnerability_ref`),
+       `flags`, and `validation_criteria`.
+    3. If `fix_context` contains Pydantic validation errors from a previous attempt, fix EVERY
+       reported missing field and forbidden extra key.
+    4. Keep the spec 100% independent of Terraform, Ansible, and cloud providers.
+    5. Write `specs/{lab_id}.spec.yml` via `write_file` / `edit_file`.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.
@@ -58,15 +68,22 @@ create_primitive_vulnerabilities:
     Monitor fix context (if re-running after a vulnerability_error):
     {fix_context}
 
-    Steps:
-    1. Call `list_primitives` and `get_primitive_schema` to verify exact primitive names and
+    MANDATORY rules:
+    1. First call `read_file` on `specs/{lab_id}.spec.yml` (and `specs/schema/lab-spec-v2.schema.json`
+       if needed) to inspect the existing valid `LabSpecV2` document.
+    2. PRESERVE all existing top-level sections (`schema_version`, `metadata`, `network`,
+       `active_directory`, `machines`, `artifacts`, `defense`, `attack_chains`, `flags`,
+       `validation_criteria`) verbatim — NEVER replace the file with a different schema or
+       remove `metadata`, `network`, or `machines`.
+    3. Call `list_primitives` and `get_primitive_schema` to verify exact primitive names and
        parameter schemas for the target OS families (Windows/Linux).
-    2. For each vulnerability, author an ordered `steps:` list of `{primitive, target, params}`
-       plus concrete `validation.config_checks` and `validation.scenario_checks` and
-       `mitigate.summary`.
-    3. Only use `exec_script` with an explicit `justification` if no typed primitive covers
+    4. For each entry in `vulnerabilities:` (using exact LabSpecV2 fields: `id`, `targets`,
+       `mitigate: {summary: ...}`, `mitre_attack`, `implementation: {driver: "primitives", steps: [...]}`,
+       `validation: {config_checks: [...], scenario_checks: [...]}`), author an ordered `steps:`
+       list of `{primitive, target, params}`.
+    5. Only use `exec_script` with an explicit `justification` if no typed primitive covers
        the operation.
-    4. Update `specs/{lab_id}.spec.yml` so every vulnerability has complete `steps:` and probes.
+    6. Update `specs/{lab_id}.spec.yml` keeping the entire file valid against `LabSpecV2`.
   expected_output: >
     A structured VulnCreationResult listing every synthesized vulnerability, the primitives
     used, and the updated spec_path.

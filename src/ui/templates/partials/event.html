@@ -16,13 +16,20 @@
 
   {% if t == "run_started" %}
     <span class="text-term-purple">▶ run iniciado</span>
-    <span class="text-term-dim">· {{ d.provider }}/{{ d.model }} · tools: {{ (d.tools or [])|join(", ") }}</span>
-    <details class="mt-1"><summary class="cursor-pointer text-xs text-term-dim">tarea</summary><pre class="mt-1 text-term-dim">{{ d.task }}</pre></details>
+    <span class="text-term-dim">
+      {% if d.get("provider") or d.get("model") %}· {{ d.get("provider") or "crewai" }}{% if d.get("model") %}/{{ d.get("model") }}{% endif %}{% endif %}
+      {% if d.get("tools") %} · tools: {{ d.get("tools")|join(", ") }}{% endif %}
+    </span>
+    <details class="mt-1"><summary class="cursor-pointer text-xs text-term-dim">tarea</summary><pre class="mt-1 text-term-dim">{{ d.get("task", "") }}</pre></details>
 
   {% elif t == "assistant_message" %}
-    <span class="text-term-purple">assistant ›</span>
-    <span class="text-[11px] text-term-dim">{{ d.provider }} · in {{ d.usage.input_tokens }} / out {{ d.usage.output_tokens }}{% if d.stop_reason not in ("end_turn", "tool_use") %} · {{ d.stop_reason }}{% endif %}</span>
-    {% if d.content %}<pre class="mt-1 text-term-fg">{{ d.content }}</pre>{% endif %}
+    <span class="text-term-purple">{{ d.get("phase") or "assistant" }} ›</span>
+    {% if d.get("usage") %}
+    <span class="text-[11px] text-term-dim">{{ d.get("provider", "") }} · in {{ d.usage.get("input_tokens", 0) }} / out {{ d.usage.get("output_tokens", 0) }}{% if d.get("stop_reason") and d.get("stop_reason") not in ("end_turn", "tool_use") %} · {{ d.get("stop_reason") }}{% endif %}</span>
+    {% elif d.get("phase_status") %}
+    <span class="text-[11px] text-term-dim">{{ d.get("phase_status") }}</span>
+    {% endif %}
+    {% if d.get("content") %}<pre class="mt-1 text-term-fg">{{ d.get("content") }}</pre>{% endif %}
 
   {% elif t == "tool_call" %}
     {% set a = d.arguments or {} %}
@@ -45,8 +52,8 @@
     <pre class="text-xs text-term-fg/90">{{ d.content }}</pre>
 
   {% elif t == "approval_requested" %}
-    <span class="text-amber-300">⚠ APROBACIÓN REQUERIDA</span> <span class="text-amber-100">{{ d.reason }}</span>
-    <pre class="mt-1 text-xs text-term-dim">{{ d.name }} {{ (d.arguments or {})|pretty_json }}</pre>
+    <span class="text-amber-300">⚠ APROBACIÓN REQUERIDA</span> <span class="text-amber-100">{{ d.get("reason", "") }}</span>
+    <pre class="mt-1 text-xs text-term-dim">{{ d.get("name") or d.get("tool_name") or "" }} {{ (d.get("arguments") or {})|pretty_json }}</pre>
     <div class="text-xs text-amber-200">→ decide en el panel de aprobación de arriba o en <a href="/approvals">/approvals</a></div>
 
   {% elif t == "approval_resolved" %}

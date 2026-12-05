@@ -19,6 +19,7 @@ from crewai.project import CrewBase, agent, crew, task
 
 from core.approvals import ApprovalGate
 from core.events import EventEmitter
+from crew.callbacks import make_step_callback, make_task_callback
 from crew.schemas import MonitorDiagnosis
 from crew.toolsets import lab_monitor_tools, lab_validator_tools
 from forge.validation import ProbeRunner, ValidationReport
@@ -116,6 +117,8 @@ class ValidationCrew:
             agents=[self.lab_monitor()],
             tasks=[self.monitor_initial_deploy()],
             process=Process.sequential,
+            step_callback=make_step_callback(self._emitter, self._event_loop, phase="deploy"),
+            task_callback=make_task_callback(self._emitter, self._event_loop, phase="deploy"),
             verbose=False,
         )
 
@@ -124,6 +127,8 @@ class ValidationCrew:
             agents=[self.lab_validator()],
             tasks=[self.validate_laboratory()],
             process=Process.sequential,
+            step_callback=make_step_callback(self._emitter, self._event_loop, phase="validation"),
+            task_callback=make_task_callback(self._emitter, self._event_loop, phase="validation"),
             verbose=False,
         )
 

@@ -244,6 +244,8 @@ class OperateLabFlow(Flow[OperateFlowState]):
                         mode=self._mode,
                         llm=self._llm,
                         agent_llms=self._agent_llms,
+                        emitter=self._emitter,
+                        event_loop=self._event_loop,
                     )
                     .manager_crew()
                     .kickoff(inputs=ctx_payload)
