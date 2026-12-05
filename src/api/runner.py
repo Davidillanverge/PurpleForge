@@ -150,15 +150,23 @@ class AgentRunner:
                     llm = await self.llm_factory(s, tenant)
                 except Exception:
                     llm = _NoLLM()
-                # Resolve per-tenant CrewAI LLM from DB ProviderConfig rows (with .env fallback)
+                # Per-agent provider override: if the agent has a specific provider mapped, use only that one
+                agent_mapping = await repo.get_agent_provider_mapping(s, tenant, agent)
                 try:
-                    from crew.llm_bridge import primary_tenant_crew_llm
+                    from crew.llm_bridge import build_crew_llm_from_config, primary_tenant_crew_llm
 
-                    cfgs = await repo.list_provider_configs(s, tenant, enabled_only=True)
-                    resolved = primary_tenant_crew_llm(cfgs, cipher=self.cipher)
-                    crew_llm = resolved.llm
-                    crew_provider = resolved.provider
-                    crew_model = resolved.model
+                    if agent_mapping is not None:
+                        mapped_cfg = await repo.get_provider_config(s, tenant, agent_mapping.provider_name)
+                        resolved = build_crew_llm_from_config(mapped_cfg, cipher=self.cipher)
+                        crew_llm = resolved.llm
+                        crew_provider = resolved.provider
+                        crew_model = resolved.model
+                    else:
+                        cfgs = await repo.list_provider_configs(s, tenant, enabled_only=True)
+                        resolved = primary_tenant_crew_llm(cfgs, cipher=self.cipher)
+                        crew_llm = resolved.llm
+                        crew_provider = resolved.provider
+                        crew_model = resolved.model
                 except Exception:
                     crew_llm = None
             deploy_env = await integrations.tenant_env(s, tenant, self.cipher) if spec.deploy_env else {}

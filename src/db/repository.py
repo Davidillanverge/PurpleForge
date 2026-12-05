@@ -24,7 +24,7 @@ from core.events import AgentEvent as EngineEvent
 from core.events import AgentResult, EventType
 from db.base import utcnow
 from db.crypto import SecretCipher
-from db.models import AgentEvent, AgentRun, Approval, IntegrationConfig, Lab, LabTransition, ProviderConfig
+from db.models import AgentEvent, AgentProviderMapping, AgentRun, Approval, IntegrationConfig, Lab, LabTransition, ProviderConfig
 from db.states import INFRA_STATES, ApprovalStatus, LabState, ProviderKind, RunState, check_transition
 from llm.anthropic_provider import AnthropicProvider
 from llm.gemini_provider import DEFAULT_BASE_URL as GEMINI_DEFAULT_BASE_URL
@@ -570,6 +570,56 @@ async def get_provider_config(session: AsyncSession, tenant_id: str, name: str) 
     if cfg is None:
         raise NotFound(f"provider {name!r} not found")
     return cfg
+
+
+# --------------------------------------------------------------------------- agent → provider mappings
+
+
+async def list_agent_provider_mappings(
+    session: AsyncSession, tenant_id: str
+) -> Sequence[AgentProviderMapping]:
+    stmt = (
+        select(AgentProviderMapping)
+        .where(AgentProviderMapping.tenant_id == tenant_id)
+        .order_by(AgentProviderMapping.agent_name)
+    )
+    return (await session.execute(stmt)).scalars().all()
+
+
+async def get_agent_provider_mapping(
+    session: AsyncSession, tenant_id: str, agent_name: str
+) -> AgentProviderMapping | None:
+    stmt = select(AgentProviderMapping).where(
+        AgentProviderMapping.tenant_id == tenant_id, AgentProviderMapping.agent_name == agent_name
+    )
+    return (await session.execute(stmt)).scalar_one_or_none()
+
+
+async def upsert_agent_provider_mapping(
+    session: AsyncSession, tenant_id: str, *, agent_name: str, provider_name: str
+) -> AgentProviderMapping:
+    stmt = select(AgentProviderMapping).where(
+        AgentProviderMapping.tenant_id == tenant_id, AgentProviderMapping.agent_name == agent_name
+    )
+    m = (await session.execute(stmt)).scalar_one_or_none()
+    if m is None:
+        m = AgentProviderMapping(tenant_id=tenant_id, agent_name=agent_name)
+        session.add(m)
+    m.provider_name = provider_name
+    await session.flush()
+    return m
+
+
+async def delete_agent_provider_mapping(session: AsyncSession, tenant_id: str, agent_name: str) -> bool:
+    stmt = select(AgentProviderMapping).where(
+        AgentProviderMapping.tenant_id == tenant_id, AgentProviderMapping.agent_name == agent_name
+    )
+    m = (await session.execute(stmt)).scalar_one_or_none()
+    if m is None:
+        return False
+    await session.delete(m)
+    await session.flush()
+    return True
 
 
 # --------------------------------------------------------------------------- integration configs

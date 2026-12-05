@@ -596,6 +596,8 @@ async def providers_page(request: Request, session: SessionDep, principal: UIPri
     env_rows, env_error = services.env_providers()
     providers_list = await repo.list_provider_configs(session, principal.tenant)
     editing = next((p for p in providers_list if p.name == edit), None) if edit else None
+    int_configs = await repo.list_integration_configs(session, principal.tenant)
+    agent_rows = integrations.status(int_configs, catalog=integrations.AGENT_INTEGRATIONS)
     return render(
         request,
         "providers.html",
@@ -607,6 +609,7 @@ async def providers_page(request: Request, session: SessionDep, principal: UIPri
         cipher_ready=request.app.state.cipher is not None,
         env_rows=env_rows,
         env_error=env_error,
+        agent_rows=agent_rows,
     )
 
 
@@ -697,6 +700,54 @@ async def test_provider(name: str, request: Request, session: SessionDep, princi
     return render(request, "partials/provider_test.html", principal, result=result)
 
 
+# --------------------------------------------------------------------------- agents (per-agent provider)
+
+
+@router.get("/settings/agents", response_class=HTMLResponse)
+async def agents_page(request: Request, session: SessionDep, principal: UIPrincipal):
+    agents = list(request.app.state.runner.registry.values())
+    providers_list = await repo.list_provider_configs(session, principal.tenant, enabled_only=True)
+    provider_names = [p.name for p in providers_list]
+    raw = await repo.list_agent_provider_mappings(session, principal.tenant)
+    mappings = {m.agent_name: m.provider_name for m in raw}
+    return render(
+        request,
+        "agents.html",
+        principal,
+        nav_active="agents",
+        agents=agents,
+        provider_names=provider_names,
+        mappings=mappings,
+    )
+
+
+@router.post("/ui/agents/{agent_name}/provider")
+async def save_agent_provider(
+    agent_name: str,
+    request: Request,
+    session: SessionDep,
+    principal: UIPrincipal,
+    provider_name: Annotated[str, Form()] = "",
+) -> Response:
+    if agent_name not in request.app.state.runner.registry:
+        return flash_response(f"agente desconocido: {agent_name}")
+    if provider_name:
+        cfg = await repo.list_provider_configs(session, principal.tenant, enabled_only=True)
+        valid = {p.name for p in cfg}
+        if provider_name not in valid:
+            return flash_response(f"proveedor {provider_name!r} no existe o no está habilitado")
+        await repo.upsert_agent_provider_mapping(session, principal.tenant, agent_name=agent_name, provider_name=provider_name)
+    else:
+        await repo.delete_agent_provider_mapping(session, principal.tenant, agent_name)
+    return hx_redirect("/settings/agents")
+
+
+@router.post("/ui/agents/{agent_name}/provider/clear")
+async def clear_agent_provider(agent_name: str, session: SessionDep, principal: UIPrincipal) -> Response:
+    await repo.delete_agent_provider_mapping(session, principal.tenant, agent_name)
+    return hx_redirect("/settings/agents")
+
+
 # --------------------------------------------------------------------------- integrations
 
 
@@ -756,7 +807,8 @@ async def save_integration(name: str, request: Request, session: SessionDep, pri
         )
     except integrations.IntegrationInputError as exc:
         return flash_response(str(exc))
-    return hx_redirect(f"/settings/integrations#int-{name}")
+    redirect = "/settings/providers" if integ.group == "agents" else f"/settings/integrations#int-{name}"
+    return hx_redirect(redirect)
 
 
 @router.post("/ui/integrations/{name}/test", response_class=HTMLResponse)
@@ -771,4 +823,6 @@ async def test_integration(name: str, request: Request, session: SessionDep, pri
 async def delete_integration(name: str, session: SessionDep, principal: UIPrincipal) -> Response:
     if not await repo.delete_integration_config(session, principal.tenant, name):
         return flash_response(f"{name}: no hay nada guardado")
-    return hx_redirect("/settings/integrations")
+    integ = integrations.BY_NAME.get(name)
+    redirect = "/settings/providers" if integ and integ.group == "agents" else "/settings/integrations"
+    return hx_redirect(redirect)

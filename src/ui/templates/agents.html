@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}agentes{% endblock %}
+{% block content %}
+<div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+  <h1 class="prompt text-lg">agents --providers</h1>
+  <a href="/settings/providers" class="text-xs text-cyan-300 hover:underline">→ gestionar proveedores LLM</a>
+</div>
+<p class="mb-6 max-w-3xl text-term-dim">Asigna un proveedor LLM específico a cada agente. Si no se asigna ninguno, el agente usa el pool global (todos los proveedores habilitados por prioridad, con failover).</p>
+
+{% if not provider_names %}
+<div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
+  <p class="font-bold">No hay proveedores LLM configurados</p>
+  <p class="text-xs text-amber-200/80">Añade al menos un proveedor en <a href="/settings/providers" class="underline">proveedores</a> antes de asignar uno a un agente.</p>
+</div>
+{% endif %}
+
+<section class="panel overflow-x-auto">
+  <div class="panel-title">asignaciones agente → proveedor</div>
+  <table class="table">
+    <thead><tr><th>agente</th><th>descripción</th><th>proveedor asignado</th><th></th></tr></thead>
+    <tbody>
+      {% for a in agents %}
+      {% set current = mappings.get(a.name) %}
+      <tr>
+        <td class="text-term-fg font-mono">{{ a.name }}</td>
+        <td class="max-w-md text-xs text-term-dim">{{ a.description[:120] }}{% if a.description|length > 120 %}…{% endif %}</td>
+        <td>
+          <form class="flex items-center gap-2" hx-post="/ui/agents/{{ a.name }}/provider" hx-swap="none">
+            <select class="input w-48" name="provider_name">
+              <option value=""{% if not current %} selected{% endif %}>(pool global)</option>
+              {% for pn in provider_names %}
+              <option value="{{ pn }}"{% if current == pn %} selected{% endif %}>{{ pn }}</option>
+              {% endfor %}
+            </select>
+            <button class="btn-primary text-xs" type="submit">guardar</button>
+          </form>
+        </td>
+        <td class="text-right">
+          {% if current %}
+          <button class="btn-ghost text-xs" hx-post="/ui/agents/{{ a.name }}/provider/clear">quitar</button>
+          {% endif %}
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</section>
+
+<p class="mt-4 text-[11px] text-term-dim">El proveedor asignado debe estar habilitado y tener una API key configurada para funcionar.
+  Si el proveedor asignado falla, el agente <strong>no</strong> hace failover al pool global (usa uno concreto o falla).</p>
+{% endblock %}

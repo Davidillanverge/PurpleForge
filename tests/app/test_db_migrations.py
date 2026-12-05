@@ -34,6 +34,7 @@ async def test_every_table_has_tenant_id(engine):
         "approvals",
         "provider_configs",
         "integration_configs",
+        "agent_provider_mappings",
     }
     for table, names in cols.items():
         assert "tenant_id" in names, table

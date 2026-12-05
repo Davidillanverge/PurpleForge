@@ -174,3 +174,18 @@ class IntegrationConfig(TenantMixin, TimestampMixin, Base):
     values: Mapped[dict[str, Any]] = mapped_column(default=dict)
     #: env var -> Fernet token (secret fields only); never the plaintext
     secrets_encrypted: Mapped[dict[str, Any]] = mapped_column(default=dict)
+
+
+class AgentProviderMapping(TenantMixin, TimestampMixin, Base):
+    """Per-tenant assignment of which LLM provider a specific agent should use.
+
+    When absent for an agent, the global priority-based failover pool is used.
+    ``provider_name`` refers to a ``ProviderConfig.name`` of the same tenant.
+    """
+
+    __tablename__ = "agent_provider_mappings"
+    __table_args__ = (UniqueConstraint("tenant_id", "agent_name"),)
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
+    agent_name: Mapped[str] = mapped_column(String(64))
+    provider_name: Mapped[str] = mapped_column(String(64))

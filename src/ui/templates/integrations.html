@@ -3,9 +3,12 @@
 {% block content %}
 <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
   <h1 class="prompt text-lg">integrations --list</h1>
-  <a href="/settings/providers" class="text-xs text-cyan-300 hover:underline">→ ir a proveedores LLM (API keys)</a>
+  <div class="flex gap-4 text-xs">
+    <a href="/settings/providers" class="text-cyan-300 hover:underline">→ proveedores LLM y suscripciones</a>
+    <a href="/settings/agents" class="text-cyan-300 hover:underline">→ asignar proveedor por agente</a>
+  </div>
 </div>
-<p class="mb-6 max-w-3xl text-term-dim">Credenciales, tokens de suscripción y endpoints de despliegue (cloud, telemetría, BAS y agentes).
+<p class="mb-6 max-w-3xl text-term-dim">Credenciales y endpoints de despliegue (cloud, telemetría y BAS).
   Por campo: <span class="text-term-fg">lo guardado aquí</span> gana sobre
   <span class="text-term-fg">.env</span>; lo que dejes vacío sigue saliendo de <span class="text-term-fg">.env</span>.
   Una integración deshabilitada no aporta nada. Los secretos se cifran en reposo y nunca se vuelven a mostrar.</p>

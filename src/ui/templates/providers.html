@@ -3,11 +3,14 @@
 {% block content %}
 <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
   <h1 class="prompt text-lg">providers --list</h1>
-  <a href="/settings/integrations" class="text-xs text-cyan-300 hover:underline">→ ir a integraciones (cloud, telemetría y suscripciones)</a>
+  <div class="flex gap-4 text-xs">
+    <a href="/settings/agents" class="text-cyan-300 hover:underline">→ asignar proveedor por agente</a>
+    <a href="/settings/integrations" class="text-cyan-300 hover:underline">→ integraciones (cloud, telemetría)</a>
+  </div>
 </div>
-<p class="mb-6 max-w-3xl text-term-dim">Configura aquí tus proveedores LLM y sus API keys (Anthropic, OpenAI / OpenAI-compatible, Gemini u Ollama).
+<p class="mb-6 max-w-3xl text-term-dim">Configura aquí tus proveedores LLM, API keys, cerebro por defecto y suscripciones CLI.
   Los agentes usan los proveedores habilitados por orden de prioridad, con failover automático.
-  Las API keys se cifran en reposo con <span class="text-term-fg">PF_SECRET_KEY</span> y nunca se vuelven a mostrar.</p>
+  Las API keys y tokens se cifran en reposo con <span class="text-term-fg">PF_SECRET_KEY</span> y nunca se vuelven a mostrar.</p>
 
 {% if not cipher_ready %}
 <div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
@@ -17,10 +20,11 @@
 </div>
 {% endif %}
 
+{# ── LLM providers (UI DB) ─────────────────────────────────────────── #}
 <div class="mb-8 grid gap-6 lg:grid-cols-[1fr_25rem]">
   <section class="panel overflow-x-auto">
     <div class="panel-title flex items-center justify-between">
-      <span>configurados en la UI (base de datos)</span>
+      <span>proveedores LLM (base de datos)</span>
       {% if providers %}<span class="normal-case tracking-normal text-green-300">● prioridad sobre .env</span>
       {% else %}<span class="normal-case tracking-normal text-term-dim">○ sin configurar (usa .env si existe)</span>{% endif %}
     </div>
@@ -113,6 +117,67 @@
   </section>
 </div>
 
+{# ── Agent defaults & subscriptions ────────────────────────────────── #}
+<h2 class="mb-3 mt-2 text-xs uppercase tracking-wider text-term-dim">agentes y suscripciones</h2>
+<div class="pf-int-grid mb-8">
+  {% for row in agent_rows %}
+  {% set i = row.integration %}
+  <section class="panel h-fit" id="int-{{ i.name }}">
+    <div class="panel-title flex items-center justify-between">
+      <span>{{ i.label }}</span>
+      <span class="normal-case tracking-normal">
+        {% if row.enabled %}<span class="text-green-300">● UI</span>
+        {% elif row.config is not none %}<span class="text-term-dim">○ deshabilitada (usa .env)</span>
+        {% elif row.configured %}<span class="text-cyan-300">● .env</span>
+        {% else %}<span class="text-term-dim">○ sin configurar</span>{% endif %}
+      </span>
+    </div>
+    <form class="space-y-3 p-4" hx-post="/ui/integrations/{{ i.name }}" hx-encoding="multipart/form-data">
+      <p class="text-xs text-term-dim">{{ i.description }}</p>
+      {% for fs in row.fields %}
+      {% set f = fs.field %}
+      {% set fid = i.name ~ "-" ~ f.env %}
+      {% if f.secret %}
+      <div>
+        <label class="label flex items-center justify-between" for="{{ fid }}">
+          <span>{{ f.label }} <code class="pf-int-env">{{ f.env }}</code></span>
+          {% if fs.source == "ui" %}<span class="pf-int-src pf-int-src-ui">✓ cifrado</span>
+          {% elif fs.source == "env" %}<span class="pf-int-src pf-int-src-env">.env</span>
+          {% else %}<span class="pf-int-src">—</span>{% endif %}
+        </label>
+        <input class="input" id="{{ fid }}" name="s:{{ f.env }}" type="password" autocomplete="off"
+          placeholder="{{ 'vacío = conservar el guardado' if fs.source == 'ui' else (f.placeholder or '') }}" {% if not cipher_ready %}disabled{% endif %}>
+        {% if f.secret and fs.source == "ui" %}
+        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear:{{ f.env }}" value="yes"> borrar el guardado</label>
+        {% endif %}
+        {% if f.help %}<p class="mt-1 text-[11px] text-term-dim">{{ f.help }}</p>{% endif %}
+      </div>
+      {% else %}
+      <div>
+        <label class="label flex items-center justify-between" for="{{ fid }}">
+          <span>{{ f.label }} <code class="pf-int-env">{{ f.env }}</code></span>
+          {% if fs.source == "ui" %}<span class="pf-int-src pf-int-src-ui">UI</span>
+          {% elif fs.source == "env" %}<span class="pf-int-src pf-int-src-env">.env</span>
+          {% else %}<span class="pf-int-src">—</span>{% endif %}
+        </label>
+        <input class="input" id="{{ fid }}" name="v:{{ f.env }}" autocomplete="off" spellcheck="false"
+          value="{{ fs.value if fs.source == 'ui' else '' }}"
+          placeholder="{{ fs.value if fs.source == 'env' else f.placeholder }}">
+        {% if f.help %}<p class="mt-1 text-[11px] text-term-dim">{{ f.help }}</p>{% endif %}
+      </div>
+      {% endif %}
+      {% endfor %}
+      <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="yes" {% if row.config is none or row.config.enabled %}checked{% endif %}> habilitada (sobrescribe .env)</label>
+      <div class="flex flex-wrap items-center gap-2 border-t border-term-line pt-3">
+        <button class="btn-primary" type="submit">guardar</button>
+        {% if row.config is not none %}<button class="btn-danger ml-auto" type="button" hx-post="/ui/integrations/{{ i.name }}/delete" hx-confirm="¿Borrar lo guardado de {{ i.label }}? (vuelve a .env)">borrar</button>{% endif %}
+      </div>
+    </form>
+  </section>
+  {% endfor %}
+</div>
+
+{# ── .env fallback ──────────────────────────────────────────────────── #}
 <section class="panel overflow-x-auto">
   <div class="panel-title flex items-center justify-between">
     <span>respaldo desde el entorno (.env / PF_LLM_*)</span>

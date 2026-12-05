@@ -360,6 +360,9 @@ INTEGRATIONS: tuple[Integration, ...] = (
             Field("PF_VM_SIZE", "SKU / tipo de VM", placeholder="(auto-sizing: el más barato)"),
         ),
     ),
+)
+
+AGENT_INTEGRATIONS: tuple[Integration, ...] = (
     Integration(
         "agent_defaults",
         "Agentes — valores por defecto",
@@ -414,12 +417,11 @@ INTEGRATIONS: tuple[Integration, ...] = (
     ),
 )
 
-BY_NAME: dict[str, Integration] = {i.name: i for i in INTEGRATIONS}
+BY_NAME: dict[str, Integration] = {i.name: i for i in (*INTEGRATIONS, *AGENT_INTEGRATIONS)}
 GROUP_LABELS = {
     "infra": "infraestructura",
     "detect": "DETECT (telemetría)",
     "bas": "BAS",
-    "agents": "agentes y suscripciones",
     "general": "general",
 }
 DEPLOY_GROUPS = frozenset({"infra", "detect", "bas", "general"})
@@ -639,11 +641,16 @@ class IntegrationStatus:
         return any(f.source for f in self.fields if f.field.kind != "bool")
 
 
-def status(configs: Sequence[IntegrationConfig], environ: Mapping[str, str] | None = None) -> list[IntegrationStatus]:
+def status(
+    configs: Sequence[IntegrationConfig],
+    environ: Mapping[str, str] | None = None,
+    *,
+    catalog: tuple[Integration, ...] | None = None,
+) -> list[IntegrationStatus]:
     environ = os.environ if environ is None else environ
     by_name = {c.name: c for c in configs}
     rows: list[IntegrationStatus] = []
-    for integ in INTEGRATIONS:
+    for integ in (catalog or INTEGRATIONS):
         cfg = by_name.get(integ.name)
         active = cfg is not None and cfg.enabled
         fields = []

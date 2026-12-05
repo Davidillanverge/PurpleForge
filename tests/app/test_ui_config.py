@@ -208,7 +208,37 @@ async def test_agent_settings_validation(client, values, error):
         await _save(client.app, "agent_defaults", values=values)
 
 
-async def test_integrations_page_lists_agent_group(ui):
-    page = (await ui.get("/settings/integrations")).text
+async def test_providers_page_lists_agent_group(ui):
+    page = (await ui.get("/settings/providers")).text
     assert "agentes y suscripciones" in page
     assert "CLAUDE_CODE_OAUTH_TOKEN" in page and "COPILOT_GITHUB_TOKEN" in page and "PF_AGENT_BRAIN" in page
+
+
+async def test_agents_page_shows_all_agents_and_provider_dropdown(ui):
+    page = (await ui.get("/settings/agents")).text
+    assert "agents --providers" in page
+    assert "purple-validator" in page
+    assert "(pool global)" in page
+
+
+async def test_agent_provider_mapping_crud(client, ui):
+    app = client.app
+    async with transaction(app.state.sessionmaker) as s:
+        await repo.upsert_provider_config(
+            s, "default", name="test-prov", kind=ProviderKind.OLLAMA, model="qwen3:8b"
+        )
+
+    r = await ui.post("/ui/agents/purple-validator/provider", data={"provider_name": "test-prov"}, headers=hx(ui))
+    assert r.headers["HX-Redirect"] == "/settings/agents"
+
+    async with transaction(app.state.sessionmaker) as s:
+        m = await repo.get_agent_provider_mapping(s, "default", "purple-validator")
+    assert m is not None and m.provider_name == "test-prov"
+
+    await ui.post("/ui/agents/purple-validator/provider/clear", headers=hx(ui))
+    async with transaction(app.state.sessionmaker) as s:
+        m = await repo.get_agent_provider_mapping(s, "default", "purple-validator")
+    assert m is None
+
+    r = await ui.post("/ui/agents/purple-validator/provider", data={"provider_name": ""}, headers=hx(ui))
+    assert r.headers["HX-Redirect"] == "/settings/agents"
