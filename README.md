@@ -1,928 +1,513 @@
 # PurpleForge
 
-A spec-driven harness that compiles one declarative `specs/<lab>.yml` into
-complete automation (Terraform + Ansible + PowerShell) for deploying isolated,
-**Purple-Team-instrumented Active Directory labs** on **Azure, AWS, or on-prem
-Proxmox VE**. Every lab ships its **defensive stack**
-(CIS/STIG hardening, Defender AV, deception) *alongside* the intentional
-vulnerabilities — attack and defense are generated, reconciled, and deployed
-together.
+Plataforma agéntica y determinista para **diseñar, compilar, desplegar, validar y gestionar dinámicamente** laboratorios de ciberseguridad y entornos CTF híbridos (**Windows Active Directory + Linux**) en **AWS, Azure o Proxmox VE**.
 
-It does not reinvent Windows/AD deployment or hardening: it wraps mature
-upstream projects pinned as git submodules in `vendor/` — **GOAD v3** (IaC + AD
-engine), **Vulnerable-AD** (vulnerability primitives), and **ansible-lockdown**
-(CIS/STIG roles).
+PurpleForge combina:
+1. **Arquitectura multi-agente en CrewAI Flows + 4 Crews** (`src/crew/`) para diseñar topologías, narrativas CTF, validar compatibilidad ataque/defensa, componer vulnerabilidades desde primitivas atómicas, diagnosticar fallos de despliegue y gestionar cambios en caliente.
+2. **Catálogo de 22 primitivas atómicas genéricas** (`catalog/primitives/`): sin catálogo rígido de vulnerabilidades prefabricadas; cada vulnerabilidad se construye componiendo operaciones básicas de SO, AD, red y sistema de archivos.
+3. **Traductor determinista puro sin validación estática** (`scripts/forge/translator.py`): convierte la especificación declarativa **`LabSpec v2`** (`specs/<lab>.spec.yml`) + un overlay de proveedor (`profiles/<provider>.yml`) directamente en artefactos **Terraform + Ansible + scripts de ciclo de vida**, envolviendo proyectos probados en `vendor/` (**GOAD**, **Vulnerable-AD**, **ansible-lockdown**).
+4. **Servicio web autoalojado (FastAPI + HTMX + SSE)** con control de acceso por tokens, proveedores LLM y credenciales cloud cifradas por tenant, máquina de estados y **aprobaciones humanas obligatorias (fail-closed)** antes de cualquier cambio de infraestructura.
+
+> **Solo uso autorizado.** PurpleForge despliega exclusivamente laboratorios aislados (acceso únicamente por túnel WireGuard) para formación, pruebas Purple Team y ejercicios en infraestructuras propias o explícitamente autorizadas.
 
 ---
 
-## Objective
+## Tabla de contenidos
 
-Stand up realistic, **safe-by-construction** AD environments for Purple-Team
-practice from a single, portable, human-readable spec — and make them
-**reproducible**: the same spec always produces the same lab, so a lab can be
-shared, versioned, and rebuilt identically on any infrastructure.
-
-The design goals, in priority order:
-
-1. **Reuse, don't reinvent.** Thin generation layers over `vendor/`; never
-   re-implement upstream deployment/hardening.
-2. **Spec-driven & reproducible.** `specs/<lab>.yml` is the *only* hand-edited
-   source. Everything under `generated/<lab>/` is derived, deterministic, and
-   gitignored — **the spec alone reproduces the entire lab, byte for byte**,
-   secrets included (all are seeded from `population.seed`).
-3. **Purple = offense ∧ defense, coupled.** Every catalog vulnerability ships
-   `mitigate` + `neutralized_by` + a valid ATT&CK id. A lab is *always* deployed
-   with its defensive stack, never the offensive half alone.
-4. **Offense and defense are reconciled**, not merely coexisting: before
-   generation, hardening is cross-checked against the selected vulnerabilities so
-   a control never silently cancels an intended gap.
-5. **Secure by construction.** VPN-only access, deny-by-default networking,
-   auto-shutdown, and budget alerts are all encoded, not left to the operator.
-
-> **Authorized use only.** Isolated labs, for systems you own or are explicitly
-> authorized to test. PurpleForge generates nothing aimed at third-party or
-> production systems.
-
-**Scope today:** PREVENT/RESPOND — CIS/STIG hardening, Defender AV, deception.
-No SIEM/Sysmon/WEF telemetry; detection engineering is deliberately out of
-scope. Azure, AWS, and Proxmox VE are supported.
+- [Despliegue rápido (Quick Start)](#despliegue-rápido-quick-start)
+  - [Opción 1: Servicio completo con Docker Compose (recomendado)](#opción-1-servicio-completo-con-docker-compose-recomendado)
+  - [Opción 2: Ejecución local en Python 3.12 (sin Docker)](#opción-2-ejecución-local-en-python-312-sin-docker)
+  - [Opción 3: Solo CLI determinista (`forge`) sin IA](#opción-3-solo-cli-determinista-forge-sin-ia)
+  - [Opción 4: Modo MCP (Claude Code / Cursor)](#opción-4-modo-mcp-claude-code--cursor)
+- [Arquitectura general](#arquitectura-general)
+- [Flujos de CrewAI (`src/crew/flows/`)](#flujos-de-crewai-srccrewflows)
+  - [1. `BuildLabFlow` (creación, traducción y primer despliegue)](#1-buildlabflow-creación-traducción-y-primer-despliegue)
+  - [2. `OperateLabFlow` (operación continua, cambios incrementales y teardown)](#2-operatelabflow-operación-continua-cambios-incrementales-y-teardown)
+- [Crews y agentes](#crews-y-agentes)
+- [Catálogo de primitivas atómicas (`catalog/primitives/`)](#catálogo-de-primitivas-atómicas-catalogprimitives)
+- [Traductor determinista puro y CLI `forge`](#traductor-determinista-puro-y-cli-forge)
+- [Validación en 3 niveles y reconciliación de estado](#validación-en-3-niveles-y-reconciliación-de-estado)
+- [Despliegue en proveedores (AWS, Azure, Proxmox VE) e integraciones](#despliegue-en-proveedores-aws-azure-proxmox-ve-e-integraciones)
+- [Modelo de seguridad e invariantes](#modelo-de-seguridad-e-invariantes)
+- [API REST y cerebros disponibles](#api-rest-y-cerebros-disponibles)
+- [Estructura del repositorio](#estructura-del-repositorio)
+- [Desarrollo y tests](#desarrollo-y-tests)
 
 ---
 
-## Capabilities
+## Despliegue rápido (Quick Start)
 
-| Area | What PurpleForge does |
-|---|---|
-| **Infrastructure as code** | Renders Terraform for Azure (VNet, deny-by-default NSGs, WireGuard bastion, Windows VMs) or Proxmox VE (pool, firewall, VLAN-isolated bridges, cloned VMs, bastion) — a thin wrapper over `vendor/GOAD`. |
-| **AD topology** | Multi-domain forests, child domains, and trusts (parent-child / external / forest / shortcut), promoted and joined by GOAD's own Ansible roles. |
-| **Themed population** | Fully deterministic OU tree, users (with passwords), groups, computers, and ACL noise — generated in Python (`scripts/population.py`) from a theme's vocabulary and `population.seed`. No BadBlood at runtime. |
-| **Vulnerability injection** | 26 catalog vulns (AD, ADCS/ESC, delegation, ACL abuse, OS/service local-privesc) injected as **named, idempotent** artifacts on the correct host, cast onto real population objects — not random picks. |
-| **Defensive stack** | CIS L1/L2 or STIG baselines (via `ansible-lockdown`), fixed hardening toggles (LAPS, LSA protection, SMB/LDAP signing, LLMNR/NBT-NS off, Credential Guard, Protected Users), Defender AV (ASR/tamper/network protection), and deception honey accounts. |
-| **Reconciliation** | Cross-checks hardening against each vuln's `neutralized_by` and resolves conflicts per `on_conflict` (`warn` / `exclude-control` / `fail`) — so intended gaps survive an otherwise-hardened box. |
-| **Attack-chain design** | `independent` mode (each vuln targets its own object) or `ctf` mode (vulns deliberately share a real object, so exploiting one is a prerequisite for the next). |
-| **Cost & lifecycle** | Every lab carries `auto_shutdown` + `budget_alert_usd`; `teardown` verifies cost-zero; `reset` rolls back to a clean-state snapshot between exercises. |
-| **Validation** | `validate --run` drives the injected vulns live over the tunnel (roasting auto-confirmed with `nxc`; the rest emit a ready-to-run command). `ad-inventory` dumps the live domain (LDAP + DCSync hashes) and checks it against the plan. |
-| **Deterministic, no-AI lifecycle** | `generate` → `guardrail` → `deploy` → `validate` → `reset`/`teardown` are pure scripts. AI (skills/agents) only helps *author* a spec and *drive* those scripts; nothing about deployment depends on it. |
-| **Agentic Architecture (CrewAI v2)** | **CrewAI Flows + Crews** (`src/crew/`, Python 3.12): `DesignFlow` (`lab-designer` → `ctf-designer` → `spec-creator`) produces provider-independent, open-world **LabSpec v2** specs (`specs/schema/lab-spec-v2.schema.json`, Windows + Linux, no mandatory vulnerability catalog); `DeployFlow` (`lab-validator` 3-level validation, `lab-manager` Desired vs Actual state reconciliation & `hot_change` vs `infra_change` planning, `deploy-operator` behind a fail-closed `ApprovalGate`); and independent `report-writer` strictly grounded in real evidence. Resolves LLMs from per-tenant DB/UI `ProviderConfig` rows (Anthropic / Gemini / Ollama) and preserves `claude-subscription`, `copilot-subscription`, and MCP modes. |
-| **Desired vs Actual State & API** | `GET /api/labs/{id}/state` exposes Desired State, live `ActualStateSnapshot`, and deterministic `DriftReport`; `GET /api/labs/{id}/reports` serves evidence-grounded reports; `lab-manager` applies incremental hot-change playbooks without full redeployment. |
-| **Agent service (Web UI + API)** | Self-hosted FastAPI + HTMX dashboard (`src/api/`, `src/ui/`), live SSE streaming, per-tenant encrypted providers & deploy-time integrations, and mandatory human approvals on every infra-mutating action. See [Agent service](#agent-service-web-ui--api). |
-
----
-
-## Get started
+Clona el repositorio **con sus submódulos** (`vendor/` contiene GOAD, Vulnerable-AD y ansible-lockdown):
 
 ```bash
-git clone --recurse-submodules <this-repo>   # or: git submodule update --init --recursive
-python3 -m venv .venv && source .venv/bin/activate
-pip install -e . -c constraints.txt            # runtime; puts the `forge` command on PATH
-# ...or with the dev extras (linters, type-checker, tests):
-pip install -e ".[dev]" -c constraints.txt
+git clone --recurse-submodules <url-del-repo>
+cd PurpleForge
+# Si ya clonaste sin submódulos:
+git submodule update --init --recursive
 ```
 
-Deps are pinned exactly (`pyproject.toml`) and `constraints.txt` locks the full
-transitive closure, so every deployer runs the same renderer — the install side
-of invariant #5 (byte-identical artifacts from the same spec+seed).
+### Opción 1: Servicio completo con Docker Compose (recomendado)
 
-`forge <command>` works anywhere after the editable install. Without installing,
-`python3 -m forge <command>` from the repo root is the exact same entry point.
-
-The full deterministic lifecycle for an existing spec:
+Levanta la aplicación (**FastAPI + Web UI HTMX + CrewAI + Postgres 17 + Redis 7**) publicada únicamente en `127.0.0.1:8000`:
 
 ```bash
-forge from-exercise <layer.json>          # (optional) author specs/<lab>.yml from a BAS exercise's ATT&CK layer
-forge lab-spec  specs/<lab>.yml           # validate + reconcile -> lab-manifest.json
-forge generate  specs/<lab>.yml           # render Terraform + Ansible + deploy/start/stop/restart/reset/teardown scripts
-forge guardrail specs/<lab>.yml           # PASS/FAIL the CLAUDE.md invariants before any spend
-forge deploy    specs/<lab>.yml           # build infra + tunnel + AD + hardening + vulns + clean snapshot
-forge validate  specs/<lab>.yml --run     # confirm each vuln is applied + exploitable
-forge stop      specs/<lab>.yml           # graceful power-off to minimal cost WITHOUT destroying (terraform state untouched)
-forge start     specs/<lab>.yml           # power a stopped lab back on + tunnel + verify reachability (no terraform apply)
-forge restart   specs/<lab>.yml           # reboot every VM — unstick a hung machine (power reboot, NOT a snapshot rollback)
-forge reset     specs/<lab>.yml           # re-run the Ansible phase on the running VMs (restore the spec's logical state)
-forge reset     specs/<lab>.yml --snapshot  # ...or roll every VM back to the clean-state snapshot
-forge teardown  specs/<lab>.yml           # confirm (type the lab name, or --force) -> destroy to cost-zero + purge local caches
+# 1. Crea tu .env a partir de la plantilla
+cp .env.example .env
+
+# 2. Genera los 3 secretos obligatorios y pégalos en .env
+python3 - <<'EOF'
+import json, secrets
+print("POSTGRES_PASSWORD=" + secrets.token_urlsafe(24))
+print("PF_SECRET_KEY=" + secrets.token_urlsafe(48))
+print("PF_API_TOKENS=" + json.dumps({secrets.token_urlsafe(32): "admin"}))
+EOF
+
+# 3. Añade al menos una clave LLM en .env (o configúrala luego desde la UI en /settings/providers)
+#    Por ejemplo: ANTHROPIC_API_KEY=...  o  GEMINI_API_KEY=...  o  Ollama local
+
+# 4. Construye y arranca
+docker compose up -d --build
 ```
 
-Every generated script also runs standalone and takes the lab directory as its
-first argument (default: the directory it lives in), e.g.
-`./generated/<lab>/start.sh generated/<lab>`. `deploy.sh` writes
-`terraform-outputs.json` (`terraform output -json`) and, after bringing up the
-tunnel, `connectivity.json` (bastion SSH, WireGuard handshake, WinRM 5986 on every
-host); `start.sh` and `reset.sh` re-run the same probe. `PF_CONNECT_TIMEOUT`
-(default 900 s) bounds the wait.
+Abre `http://127.0.0.1:8000` e inicia sesión con el token generado en `PF_API_TOKENS`.
 
-**Performance.** The scripts are generated for minimum wall-clock time:
+- En Linux, si deseas que el contenedor escriba con tu mismo usuario en `./specs` y `./generated`, define `PF_UID=$(id -u)` y `PF_GID=$(id -g)` en `.env`.
+- Desde la propia UI puedes configurar proveedores LLM (`/settings/providers`) y credenciales cloud/telemetría (`/settings/integrations`) cifradas con `PF_SECRET_KEY` y probar la conexión antes de desplegar.
 
-- *Connectivity is probed in parallel and discovered, not hardcoded.* Terraform
-  publishes a `lab_endpoints` output (node → IP + TCP probes), built from the
-  per-role probe table in `scripts/forge/core.py` (`ENDPOINT_PROBES`: SSH on the
-  bastion; WinRM-HTTPS required, plus LDAP/Kerberos/SMB/WMI-RPC informational on
-  Windows hosts). Every probe of every node is its own background job (`&` +
-  one `wait`), so a round costs one `PF_PROBE_TIMEOUT` (3 s) however many nodes
-  there are. Measured: 52 probes against packet-dropping hosts in 3 s (~156 s
-  serially). Labs deployed before `lab_endpoints` existed fall back to
-  `windows_hosts` + the inventory's `ansible_port`.
-- *Terraform*: `-parallelism=$PF_TF_PARALLELISM` (30) on the first apply/destroy
-  attempt; retries drop to `$PF_TF_RETRY_PARALLELISM` (1), because the failures
-  that trigger a retry (Azure ARM read-after-write lag, Proxmox clone locks) are
-  cured by low concurrency. Providers are cached in `TF_PLUGIN_CACHE_DIR`.
-- *Ansible*: every `ansible`/`ansible-playbook` call runs with
-  `ANSIBLE_FORKS`/`-f $PF_ANSIBLE_FORKS` (50), `ANSIBLE_PIPELINING=True` and SSH
-  `ControlPersist`. Pipelining and ControlPersist only help SSH-managed hosts;
-  the Windows hosts use WinRM, where forks is what parallelises. The control
-  node runs from a locally cached image (`PF_ANSIBLE_IMAGE`, built once) instead of
-  re-running `pip`/`ansible-galaxy` on every deploy/reset.
-- *Per-VM provider calls* (start, graceful stop, status polling, clean-state
-  snapshots) run concurrently, and there is no fixed `sleep` after starting VMs.
-  The probe waits exactly as long as needed.
+### Opción 2: Ejecución local en Python 3.12 (sin Docker)
 
-| Variable | Default | Effect |
-|---|---|---|
-| `PF_TF_PARALLELISM` / `PF_TF_RETRY_PARALLELISM` | 30 / 1 | terraform apply/destroy concurrency, first attempt / retries |
-| `PF_ANSIBLE_FORKS` | 50 | Ansible forks |
-| `PF_ANSIBLE_IMAGE` | `purpleforge/ansible-control:2.12.6-1` | cached control-node image (bump the tag to rebuild) |
-| `PF_PROBE_TIMEOUT` / `PF_PROBE_INTERVAL` / `PF_CONNECT_TIMEOUT` | 3 / 10 / 900 s | per-probe timeout / pause between rounds / overall wait |
-
-```text
-script        terraform            VMs                       Ansible
-deploy.sh     init + apply         create / start            site.yml + snapshot
-start.sh      reads outputs only   start                     —
-stop.sh       untouched            graceful shutdown         —
-reset.sh      reads outputs only   untouched (must be up)    site.yml again
-rollback.sh   untouched            restore clean snapshot    —
-teardown.sh   destroy              destroyed                 — (purges local caches/state)
-```
-
-`terraform` (>= 1.5) is only needed for `generate … --plan` (a structural dry
-run); without it, `generate` renders everything and skips the plan. Full deploy
-prerequisites are in [Deploying a lab](#deploying-a-lab-azure--proxmox-ve).
-
-### Working on the harness itself
+CrewAI requiere **Python 3.12** (`>=3.12,<3.14`):
 
 ```bash
-pip install -e ".[dev,app]" -c constraints.txt   # + the agent service deps (FastAPI, SQLAlchemy, Anthropic SDK…)
-pytest                                   # invariant + unit + guardrail + catalog-schema + determinism tests
-                                         #   + tests/app/: LLM layer, agent engine, DB, API, UI, cluster
-ruff check . && ruff format --check .    # lint + format
-mypy                                     # type-check scripts/ and src/
+python3.12 -m venv .venv
+source .venv/bin/activate
+pip install -e ".[dev,app]" -c constraints.txt
 ```
 
-Tests own their inputs — they build specs in code with `make_spec()`
-(`tests/_helpers.py`) and assert **invariants that hold for any spec** (IP plan
-has no collisions, reconciliation excludes/warns correctly, generation is
-byte-for-byte deterministic, every catalog entry matches its schema). There are
-no committed golden specs to keep in sync.
-
----
-
-## Lab creation flow
-
-A lab is one YAML file in `specs/`. From description to a deploy-ready lab:
-
-```
-     natural language   ──/new-lab────────▶ ┐
-  (AI, optional)                             │
-     BAS exercise layer ──forge from-exercise▶ specs/<lab>.yml ──forge generate──▶ generated/<lab>/ ──forge deploy──▶ live lab
-  (ATT&CK technique list)                    │  (hand-editable)    (deterministic, no AI)            (deterministic, no AI)
-     by hand (copy an example) ────────────▶ ┘
-```
-
-1. **Author the spec.** Three fronts, all producing the same hand-editable
-   `specs/<lab>.yml`:
-   - **By hand** from an example.
-   - **`/new-lab`** — turn a description into a validated spec:
-     ```bash
-     /new-lab "2 medieval domains, ESC1 + Kerberoasting, Azure, Defender AV + CIS L1"
-     ```
-   - **`forge from-exercise`** — the inverse direction: hand it the ATT&CK
-     technique list a Breach & Attack Simulation exercise produced (an ATT&CK
-     Navigator layer JSON) and it selects the catalog vulnerabilities that
-     reproduce those techniques, so the lab is *provably vulnerable to the attack
-     that was designed first*:
-     ```bash
-     forge from-exercise specs/example-exercise.json --name apt-demo --provider azure
-     ```
-     It routes required services (e.g. ADCS → a member-server) and
-     workstation-local-privesc vulns onto the right hosts, forces every selected
-     gap open (`intentional_gaps_auto` + `on_conflict: exclude-control`), and
-     reports any technique with no catalog coverage (a runtime-only TTP, or a
-     precondition no catalog vuln builds yet) rather than dropping it silently.
-     See [`specs/README.md`](specs/README.md) for the input format and flags.
-     The **`/lab-from-exercise`** command wraps this with the coverage-gap
-     judgement, the `lab-spec`/`guardrail` gates, and a human spend gate — the
-     exercise-driven twin of `/new-lab`.
-
-   **Example — `/lab-from-exercise` on the bundled sample layer.** The example
-   layer mixes catalog-covered techniques with runtime-only TTPs; the command
-   authors the spec and tells you exactly what mapped and what did not:
-   ```console
-   $ forge from-exercise specs/example-exercise.json --name apt-demo
-   from-exercise — example-exercise.json: 8 technique(s)
-     matched 11 vuln(s):
-       - adcs-esc1  <- T1649
-       - constrained-delegation (approx)  <- T1558.003
-       - dcsync-acl  <- T1003.006
-       - esc4-template-acl  <- T1649
-       - gpp-cpassword  <- T1552.006
-       - kerberoasting  <- T1558.003
-       - laps-read-acl (approx)  <- T1552.006
-       - passwords-in-description (approx)  <- T1552.006
-       - rbcd-abuse (approx)  <- T1558.003
-       - unconstrained-delegation  <- T1558.003
-       - writable-gpo  <- T1484.001
-     3 technique(s) with no catalog coverage (not built into the lab):
-       T1566.001, T1059.001, T1071.001          # phishing / PowerShell / C2 — runtime TTPs
-   OK: wrote specs/apt-demo.yml (11 vuln(s), 2 machine(s))
-     next: forge lab-spec specs/apt-demo.yml
-   ```
-   The `approx` entries are parent↔sub-technique roll-ups (e.g. the layer's
-   `T1552.006` reaching the parent `T1552`'s `laps-read-acl`); `--exact-only`
-   keeps just the verbatim matches (5 vulns). Then follow the normal pipeline
-   (`forge lab-spec` → `generate` → `deploy`).
-
-   The spec declares: the `lab` (name, theme, provider, region, isolation,
-   auto-shutdown, budget), the `forest` (domains + trusts), the `machines`
-   (roles, OS, services), the `population` (count, density, **seed**), the
-   `vulnerabilities[]`, the `defense` block, and `on_conflict`.
-2. **Validate & reconcile** — `forge lab-spec` runs JSON-Schema validation,
-   semantic checks (name/IP collisions, trust references, vuln prerequisites),
-   resolves the defense profile, assigns the IP plan, estimates cost, and runs
-   the hardening ⟷ vulnerability reconciliation. It emits
-   `generated/<lab>/lab-manifest.json` — the single artifact every later step
-   consumes.
-3. **Generate** — `forge generate` renders the whole `generated/<lab>/` tree
-   (Terraform, Ansible, `site.yml`, `deploy.sh`/`teardown.sh`/`reset.sh`,
-   `lab-report.md`). Deterministic and AI-free.
-4. **Guardrail** — `forge guardrail` hard-fails if any machine-checkable
-   invariant is violated (isolation, purple coupling, reconciliation recorded,
-   lifecycle/state). It gates `deploy`.
-5. **Deploy → validate → reset/teardown** — see
-   [Deploying a lab](#deploying-a-lab-azure--proxmox-ve).
-
-To share a lab, share its `specs/<lab>.yml`: determinism guarantees the recipient
-regenerates byte-identical artifacts (and the same credentials).
-
----
-
-## Vulnerability creation flow
-
-Adding a vulnerability is **"add one YAML, touch no generator code"**:
-
-1. **Write** `catalog/vulnerabilities/<id>.yml` with the required shape (see
-   below). Model it on an existing entry (`kerberoasting.yml`, `adcs-esc1.yml`).
-2. **Author the inject primitive** it references — either a `vendor/Vulnerable-AD`
-   function or an Ansible task file under `templates/ansible/vulns/<id>.yml`. It
-   must create a **named, deterministic, idempotent** artifact.
-3. **Validate the shape** against the schema (this is the author-time contract
-   for invariant #3 — offense must ship its blue counterpart):
-   ```bash
-   python3 -c "import yaml,jsonschema,forge; \
-     jsonschema.Draft202012Validator(forge.load_vulnerability_schema()).validate(\
-       yaml.safe_load(open('catalog/vulnerabilities/<id>.yml'))); print('OK')"
-   # or validate the whole catalog:  pytest tests/test_catalog_schema.py
-   ```
-
-```yaml
-id: adcs-esc1
-name: "ADCS ESC1 - enrollee-supplies-subject certificate template"
-severity: critical
-attack:
-  mitre_attack: [T1649]
-  requires_services: [adcs]          # or: target_role: workstation (for OS-level vulns)
-  intended_path: "..."
-inject:
-  type: ansible
-  playbook: templates/ansible/vulns/adcs-esc1.yml
-  params: {}
-neutralized_by:                       # MANDATORY — the blue counterpart
-  - hardening.controls.adcs_template_hardening
-  - { hardening.baseline: [cis-l2] }
-mitigate: { summary: "..." }          # MANDATORY
-validate: { bloodhound_edge: ADCSESC1, atomic: T1649 }
-chain: { target_shape: none }         # none | account | group_scope
-```
-
-The `catalog-author` agent researches the ATT&CK id and the upstream primitive,
-and enforces the schema for you. `neutralized_by` may reference either a fixed
-`hardening.controls.<toggle>` or a `{ hardening.baseline: [...] }` list; the
-reconciler uses it to keep the gap open when the baseline would otherwise close
-it. `themes/` have their own schema (`catalog/schema/theme.schema.json`) and the
-same author-time validation.
-
----
-
-## Results
-
-Two things constitute a lab, both under version control of the *spec*:
-
-### 1. The spec (`specs/<lab>.yml`) — the portable definition
-
-Hand-edited YAML validated by `specs/schema/lab-spec.schema.json`. **It contains
-everything needed to replicate the lab on any infrastructure**: topology,
-machines, population parameters, the vulnerability set, the full defensive stack,
-and the seed. Because every generated value (down to the domain-admin password)
-is a deterministic function of the spec, the spec *is* the lab. Example:
-
-```yaml
-lab:
-  name: kanto-league
-  theme: pokemon
-  provider: azure                # azure | proxmox
-  region: westeurope
-  isolation: vpn-only
-  auto_shutdown: "20:00 Europe/Madrid"
-  budget_alert_usd: 50
-forest:
-  - { domain: kanto.local, netbios: KANTO, functional_level: "2016", domain_controllers: 1 }
-machines:
-  - { role: domain-controller, os: windows-server-2019, domain: kanto.local, count: 1 }
-  - { role: member-server,     os: windows-server-2022, domain: kanto.local, count: 1, services: [adcs] }
-population: { users: 200, density: realistic, seed: 1337 }
-vulnerabilities: [kerberoasting, adcs-esc1, dcsync-acl]
-defense:
-  profile: realistic
-  edr: [{ product: defender-av, mode: enabled, settings: { asr_rules: audit }, targets: all }]
-  hardening: { baseline: cis-l1, apply_to: all, intentional_gaps_auto: true }
-  deception: { honey_accounts: 3 }
-on_conflict: exclude-control
-```
-
-**No-AD labs (`role: standalone`).** A machine with `role: standalone` is a
-workgroup Windows host: it takes no `domain`, is never promoted or joined, and
-lands on its own isolated `workgroup` subnet (bastion-only, like any domain's).
-A lab made only of standalone hosts omits `forest:` entirely; it then gets no AD
-population, and `forge` rejects AD-only pieces up front: vulnerabilities, LAPS,
-Protected Users and honey accounts. Hardening, Defender AV, `telemetry:` and
-`bas:` all apply:
-
-```yaml
-machines:
-  - { role: standalone, os: windows-server-2022, count: 1 }   # no forest:, no domain:
-vulnerabilities: []
-defense:
-  profile: realistic
-  hardening: { baseline: baseline-controls, controls: { laps: false } }  # profile turns laps on
-  deception: { honey_accounts: 0 }
-```
-
-### 2. The generated lab (`generated/<lab>/`) — ready to deploy
-
-`forge generate` produces a self-contained, gitignored directory:
-
-| Artifact | What it is |
-|---|---|
-| `lab-manifest.json` | The resolved plan every step reads: network plan, cost, reconciliation, population, planned vulns, hardening/EDR/deception plans, attack chain. |
-| `terraform/<provider>/` | The full infra layer. `terraform.tfvars.json` is secret-free & shareable; the two seed-derived infra secrets sit in the gitignored `secrets.auto.tfvars.json`. |
-| `ansible/` | Inventory (`hosts.yml`) + playbooks (`ad-topology`, `ad-population`, `defensive-controls`, `vuln-injection`, `service-provisioning`, `verify`) + `site.yml` (the single ordered entry point) + seed-derived secrets in `inventory/group_vars/all/`. |
-| `deploy.sh` / `start.sh` / `stop.sh` / `reset.sh` / `rollback.sh` / `restart.sh` / `teardown.sh` | The deterministic, no-AI lifecycle scripts (deploy, power on, graceful power-off, re-run Ansible, clean-snapshot restore, reboot, confirmed cost-zero teardown). `forge deploy`/`start`/`stop`/`reset`/`restart`/`teardown` are thin wrappers (deploy adds the guardrail gate. |
-| `lab-report.md` | Human-readable documentation of the whole lab (see below). |
-
-**The lab report (`lab-report.md`)** is the manifest as prose: machines, network
-topology, forest, the *complete* population (every user name + password), all
-credentials (domain admin, WinRM, local admin, each injection account),
-hardening applied (with exact `--tags` and skip-rule exclusions), EDR,
-vulnerabilities + target + neutralization status, and the suggested attack path.
-**Every value in it is reproducible from the spec** — running `forge generate`
-on the same spec anywhere regenerates the exact same report. Because it holds
-secrets, it lives in gitignored `generated/<lab>/` and is never committed. (The
-only value *not* in the report is the honey-account passwords, randomized by an
-Ansible lookup at deploy time; read them post-deploy via `ad-inventory`.)
-
----
-
-## Agent service (web UI + API)
-
-An optional, self-hosted service that runs the four agents of `.claude/agents/`
-— either with its own engine against **any LLM API**, or with **Claude Code as
-the LLM** through an MCP server — with a web UI, a JSON API, live streaming,
-token accounting and a **human approval gate** in front of anything that touches
-infrastructure. The deterministic core is unchanged: agents call `forge` (in a
-subprocess) exactly as an operator would; the CLI keeps working on its own.
-
-```
-                         ┌─────────────── shared core (src/core, db, api/services) ───────────────┐
-                         │ lab FSM · forge gates (check/compile/guardrail/generate) · ForgeTool    │
-                         │ policy (spec lock) · approval gate · deterministic outcomes · tokens   │
-                         └──────────────▲──────────────────────────────────────▲───────────────────┘
-                                        │                                      │
- browser (Jinja2+HTMX, SSE) ─┐          │                                      │
- API clients (Bearer)      ──┴► FastAPI ─► AgentRunner ─► AgentEngine ─► LLMPool ─► Anthropic / Gemini / Ollama
-                                   │                                           (standalone mode)
- Claude Code / Cursor ──stdio──► mcp_server (lab_* tools, prompts from .claude/agents/*.md)
-                                   │                                           (MCP mode: the client is the LLM)
-                                   ▼
-             Postgres / SQLite ◄── labs (FSM), runs (engine | mcp), events, approvals, provider configs
-             Redis (optional)  ◄── live events · approvals/cancels across workers · heartbeats
-```
-
-### Two execution modes
-
-The same agents, database, lab state machine, deterministic gates and outcomes —
-only the "brain" differs:
-
-| Mode | Who is the LLM | Cost | Interface | Use it for |
-|---|---|---|---|---|
-| **Standalone** | `AgentEngine` + LLM pool (Anthropic / Gemini / Ollama) | API billing | Web UI + JSON API | unattended runs, teams, CI |
-| **MCP** | Claude Code / Cursor / Claude Desktop (`python -m mcp_server`) | your client's subscription | your MCP client + the same web UI | individual use, development |
-
-**MCP mode.** `.mcp.json` registers the `purpleforge` server, so Claude Code picks
-it up when you open the repo (`pip install -e ".[app,mcp]" -c constraints.txt`).
-It exposes `lab_*` tools (`lab_status`, `lab_create`, `lab_design_start` /
-`lab_design_finish`, `lab_check`, `lab_compile`, `lab_generate`, `lab_deploy`,
-`lab_teardown`, `lab_validate`, `approvals_pending`) and the four agents as
-prompts built from `.claude/agents/*.md`. Everything is recorded in the same DB
-(runs marked `MCP · Claude Code`), so the dashboard shows it live.
-
-- **Claude can't approve.** `lab_deploy` / `lab_teardown` create a pending
-  approval and return immediately; a human decides it in the dashboard, then the
-  operation runs in the background under the same `ForgeTool` policy and the
-  lab state comes from `core/outcomes.py` (forge's exit codes).
-- **Infra only moves through the MCP tools.** Claude Code also has its own shell,
-  which would bypass the MCP server, so the repo's `.claude/settings.json`
-  **denies** from that shell: `forge deploy|teardown` (also as `.venv/bin/forge`,
-  `python -m forge`, …), running the generated `deploy.sh`/`teardown.sh`, and
-  `terraform apply|destroy`. Deny rules hold even in bypass-permissions mode
-  (verified). They match command prefixes, so they stop mistakes, not a model
-  set on evading them (e.g. wrapping a command in `sh -c`) — the MCP layer adds
-  the lab state, the gates and the approval, not a sandbox.
-- Token usage of MCP runs is your client's subscription (not visible to the service).
-
-### Brains: API engine, your Claude subscription or your GitHub Copilot seat
-
-Within the standalone mode, each run launched from the UI/API picks a **brain** — the API engine, your Claude subscription or your GitHub Copilot seat
-(the `cerebro` selector next to every launch button; `"brain"` in `POST /api/runs`;
-default `PF_AGENT_BRAIN`):
-
-- **`engine`** — the `AgentEngine` + LLM pool (Anthropic / Gemini / Ollama API keys).
-- **`claude-subscription`** — the official `claude` CLI headless with **your Claude
-  Pro/Max login, no API key** (the same idea as PentestGPT). Per run the API launches
-  `claude -p … --output-format stream-json --tools "" --strict-mcp-config
-  --allowedTools mcp__pf`, where `pf` is `python -m mcp_server.agent_tools` for that
-  run: Claude gets **none of Claude Code's own tools**, only the agent's toolset
-  (`agents/toolsets.py`) executed through the engine's own `_execute` — same lanes,
-  same spec lock, same human approval gate, same events, and the same
-  deterministic outcomes. `ANTHROPIC_API_KEY` is stripped from its environment, and
-  a run is refused if Claude reports any API-key auth (no silent API billing).
-  Tokens are counted per turn from the stream (cache reads/writes included).
-  - Auth: the host's `claude` login, or `CLAUDE_CODE_OAUTH_TOKEN` from
-    `claude setup-token` (headless hosts). Model: `PF_CLAUDE_MODEL` (e.g. `sonnet`).
-  - **Personal use only**: Anthropic allows your own subscription in the unmodified
-    Claude Code binary for ordinary individual use and forbids routing other
-    users' requests through it, so this brain refuses to run on an install with
-    more than one user in `PF_API_TOKENS`. It counts against your plan's limits.
-
-- **`copilot-subscription`** — the official GitHub Copilot CLI (`npm install -g
-  @github/copilot`, then `copilot login`) headless with **your Copilot seat**:
-  `copilot -p <agent .md + task> --output-format json --additional-mcp-config @pf
-  --disable-builtin-mcps --allow-tool pf --deny-tool shell|write|read|url|memory`.
-  In prompt mode anything not allowed is denied and deny rules win over every
-  allow, so Copilot's own shell, file, web and memory tools are off and only the
-  same per-run agent-tools server runs. Copilot has no system-prompt flag, so the
-  agent's `.md` travels at the top of the prompt. Tokens come from
-  `assistant.usage` events (fallback: `--usage-output-file`), premium requests are
-  recorded on the run. Model: `PF_COPILOT_MODEL` (e.g. `claude-sonnet-4.6`).
-  Auth: the host's `copilot login` or `COPILOT_GITHUB_TOKEN`. Same one-user rule —
-  and an **Enterprise seat is governed by your employer's agreement**: check its
-  policy allows this use.
-
-Both subscription brains share `api/cli_brain.py` (per-run MCP server, scrubbed
-environment, event stream, wall-clock cap, cancellation, token accounting).
-`GET /api/brains` tells which brains are usable on the install and why not.
-
-### The agents
-
-| Agent | Starts from | What it does | Lane (enforced by its tools, not its prompt) |
-|---|---|---|---|
-| `lab-designer` | `draft` … `approved`, `destroyed` | Lab description + notes → `specs/<lab>.yml`, checked with `forge lab-spec --check-only` | Writes exactly one file (its spec). `forge lab-spec --check-only` only. **No shell.** |
-| `deploy-operator` | `approved` | `forge generate --plan` → `forge deploy` (guardrail gate, deploy.sh, clean snapshot) | The only agent with cloud credentials. `forge deploy` **and every non-read-only shell command** need a human OK. |
-| `deploy-operator-teardown` | `deployed`, `validated`, `stopped`, `failed` | `forge teardown --force` → cost-zero verified | `forge teardown` only, needs a human OK. |
-| `purple-validator` | `deployed`, `validated` | Per vuln APPLIED + EXPLOITABLE, writes `lab-report.md` | Writes only `generated/<lab>/`. No infra commands, no cloud credentials. |
-| `catalog-author` | — (no lab) | New/changed catalog entries, validated with forge's own schemas | Writes only `catalog/`, `templates/ansible/vulns/`. Web access only to MITRE ATT&CK / GitHub / Microsoft Learn. **No shell.** |
-
-System prompts are the `.claude/agents/*.md` bodies verbatim, plus a short
-runtime preamble mapping Claude Code tool names to the service's tools.
-
-### Lab lifecycle
-
-```
-draft ─► designing ─► designed ─► compiled ─► ready ─► approved ─► deploying ─► deployed ─► validating ─► validated
-         lab-designer           forge lab-spec  forge      HUMAN      deploy-operator         purple-validator
-                                                guardrail  (#6 check)                 └─► destroying ─► destroyed
-                                                                                        deploy-operator-teardown
-```
-
-- **`ready` only after a deterministic `forge guardrail` PASS**, run by the API itself — an LLM can't talk a lab into it.
-- **`deploying` only from `approved`**, and only a human (`user:<id>`) can approve, after confirming authorized use (invariant #6) with cost, isolation and reconciliation from the manifest on screen. Re-designing or recompiling drops the approval.
-- **The outcome of a run comes from what actually happened, never from the agent's claim:** `deployed` only if `forge deploy` exited 0; an approved action that then failed → `failed`; nothing touched → back to `ready`.
-- **`failed` can only be left through a teardown** that verifies cost-zero — a half-deployed lab can't be forgotten or deleted.
-
-### Run it
-
-**Locally** (the host's toolchain and cloud credentials are what the deploy-operator uses):
+Arranque rápido de desarrollo (SQLite local, sin autenticación solo para dev):
 
 ```bash
-pip install -e ".[app]" -c constraints.txt
-cp .env.example .env    # PF_API_TOKENS + an LLM: ANTHROPIC_API_KEY, or GEMINI_API_KEY with
-                        #   PF_LLM_PROVIDERS=gemini, or PF_LLM_PROVIDERS=ollama (local)
-PF_DATABASE_URL=sqlite+aiosqlite:///pf.db PF_AUTO_MIGRATE=true \
-  uvicorn api.app:create_app --factory --app-dir src
-# → http://127.0.0.1:8000  (log in with your token)
+export PF_DATABASE_URL="sqlite+aiosqlite:///./pf.db"
+export PF_SECRET_KEY="$(python -c 'import secrets; print(secrets.token_urlsafe(48))')"
+export PF_AUTH_DISABLED=true
+export PF_AUTO_MIGRATE=true
+# Proveedor LLM (ejemplo con Anthropic, Gemini u Ollama):
+export PF_LLM_PROVIDERS="anthropic,ollama"
+export ANTHROPIC_API_KEY="sk-ant-..."
+
+uvicorn api.app:create_app --factory --app-dir src --reload --host 127.0.0.1 --port 8000
 ```
 
-**With Claude Code (MCP mode, no LLM API key):**
+> Para compilar el CSS de Tailwind manualmente tras cambios en `src/ui/templates/`: `./src/ui/build_css.sh`.
+
+### Opción 3: Solo CLI determinista (`forge`) sin IA
+
+El traductor determinista funciona sin ningún LLM ni servicio web. Puedes probarlo inmediatamente con cualquiera de las dos especificaciones de referencia incluidas en `specs/`:
+
+```bash
+source .venv/bin/activate
+
+# 1. Traducir un lab híbrido (Windows AD + Linux) para AWS
+forge generate specs/citadel-hybrid.spec.yml --profile profiles/aws-default.yml
+
+#    ...o un lab puro Linux webapp para Proxmox
+forge generate specs/linux-webapp.spec.yml --profile profiles/proxmox-default.yml
+
+# 2. Verificar invariantes de seguridad/aislamiento/presupuesto antes de gastar
+forge guardrail specs/citadel-hybrid.spec.yml
+
+# 3. Desplegar (requiere Terraform, Docker, WireGuard y credenciales del proveedor)
+forge deploy specs/citadel-hybrid.spec.yml
+
+# 4. Validar en 3 niveles (infraestructura, configuración, escenario)
+forge validate specs/citadel-hybrid.spec.yml --phase post_deploy
+
+# 5. Consultar estado real vs deseado (drift)
+forge state specs/citadel-hybrid.spec.yml
+
+# 6. Pausar / reanudar / restaurar / destruir a coste cero
+forge stop specs/citadel-hybrid.spec.yml
+forge start specs/citadel-hybrid.spec.yml
+forge reset specs/citadel-hybrid.spec.yml            # re-aplica Ansible (o --snapshot)
+forge teardown specs/citadel-hybrid.spec.yml         # destruye todo y verifica coste cero
+```
+
+### Opción 4: Modo MCP (Claude Code / Cursor)
+
+Si prefieres usar tu propio cliente MCP (Claude Code / Cursor / Desktop) sin pagar API keys adicionales:
 
 ```bash
 pip install -e ".[app,mcp]" -c constraints.txt
-# keep the dashboard running (above) — that's where a human approves deploys
-claude          # in the repo: accept the "purpleforge" MCP server from .mcp.json (or /mcp)
-# then e.g.: "use the lab_designer prompt for a small AD lab with kerberoasting"
 ```
 
-The MCP server (`python -m mcp_server`, launched by Claude Code over stdio) reads
-the same `.env` and database as the dashboard.
-
-**With Docker** (app + Postgres + Redis, 2 workers):
-
-```bash
-cp .env.example .env    # POSTGRES_PASSWORD, PF_SECRET_KEY, PF_API_TOKENS (+ LLM key)
-docker compose up -d --build
-# → http://127.0.0.1:8000
-```
-
-The container is the right place for designing, compiling, cataloguing and
-reviewing. **Deploying and validating need the operator toolchain on the host
-running the service** (`terraform`, `docker` for the Ansible runner, `az`/`aws`,
-`sudo wg-quick`, `nxc`): `deploy.sh` mounts the repo into a Docker Ansible runner
-and brings the WireGuard tunnel up with sudo, which a container could only do
-with root-equivalent host access. The deploy-operator checks this before
-starting and refuses with the exact list of what's missing.
-
-### Using the web UI
-
-1. **labs → nuevo lab**: name + a description of the lab you want (or point it at an existing `specs/<name>.yml`).
-2. On the lab page: **▶ lanzar lab-designer** writes the spec (live console), then
-   - **check** — `forge lab-spec --check-only`: validates, writes nothing, no state change;
-   - **generar scripts** — `forge generate`: Terraform + Ansible + lifecycle scripts into `generated/<lab>/`
-     (cloud-free; no state change — generating is not a guardrail PASS nor an approval);
-   - **forge lab-spec + guardrail** — the deterministic gate: `designed → compiled → ready`.
-3. In `ready`, a human reviews cost/isolation/reconciliation and **approves** (authorized-use confirmation, invariant #6).
-4. **deploy-operator** → **purple-validator** → **deploy-operator-teardown**, each infra action approved in **approvals**.
-5. Or operate the lab **without AI** (*operación del lab — sin IA*): each button runs one deterministic
-   `forge` command in the background, its live output in the run console (`forge · sin IA` runs, 0 tokens);
-   the confirmed click is the approval. API: `POST /api/labs/{id}/forge/{action}`.
-
-   | button | command | from → to |
-   |---|---|---|
-   | **desplegar** | `forge generate` + `forge deploy` | `approved → deploying → deployed` |
-   | **validar** | `forge validate --run` | `deployed\|validated → validating → validated` |
-   | **parar** | `forge stop` | `deployed\|validated → stopping → stopped` |
-   | **encender** | `forge start` | `stopped → starting → deployed` |
-   | **destruir lab** (type the lab name) | `forge teardown --force` | `→ destroying → destroyed` |
-
-   A failed stop leaves the lab `deployed`, a failed start `stopped`, a failed validation `deployed`;
-   deploy/teardown failures follow the agent rules (`failed` only if infrastructure was touched).
-   These runs can't be cancelled midway (the lab would be left in an unknown state).
-6. **📋 reporte de operación del lab** (`/labs/{id}/report`, once `generated/<lab>/` exists): forge's
-   `lab-report.md` (hosts and IPs, credentials, AD users/groups/computers, hardening, EDR, telemetry/BAS
-   agents, vulns, attack path) plus live access (bastion IP, `wg-quick up` command, bastion SSH,
-   per-host reachability from `connectivity.json`) and, when present, `validation-report.md` and
-   `ad-inventory.md`. It holds lab secrets: authenticated only, served `Cache-Control: no-store`.
-
-These buttons are hidden (and the API answers 409) while an agent or a no-AI forge run owns the lab.
-
-**Tokens.** Every engine run records input/output tokens (thinking tokens count as
-output), updated live on each LLM turn: a `Σ … tok` counter in the run console,
-a per-lab total with a per-agent breakdown on the lab page, a per-lab column and a
-total on the dashboard, and the tenant total in the navigation bar. API:
-`GET /api/usage`. Note that input dominates: each turn re-sends the conversation.
-
-### LLM providers
-
-`PF_LLM_PROVIDERS` sets the failover order (`anthropic`, `gemini`, `ollama`;
-`anthropic,ollama` by default; a provider without a key is skipped). Transient
-errors (429/5xx) are retried with backoff — honouring the wait the provider asks
-for (`Retry-After`, Gemini's `retryDelay`; per-minute quotas need ~30–60 s) up to
-`PF_LLM_MAX_RETRY_AFTER` — then the pool fails over; a failing provider is cooled down so later turns go
-straight to the healthy one. Per-tenant providers can also be configured in the
-UI (*providers*); their API keys are encrypted at rest with `PF_SECRET_KEY` and
-never shown again. The providers page also lists the `.env` ones (model, key
-present, in use or shadowed) with a live **test** button. Anthropic model aliases: `opus`, `sonnet`, `haiku`. Gemini: set
-`GEMINI_API_KEY` and add `gemini` to `PF_LLM_PROVIDERS` (default model
-`gemini-flash-latest`; pick a less loaded one with `PF_LLM_GEMINI_MODEL` when it
-answers 503 "high demand").
-
-**Integrations (deploy-time credentials).** Everything section B of `.env.example`
-holds — AWS, Azure (service principal), Proxmox (API token + SSH key), Elastic Fleet,
-Cloudflare WARP, Defender for Endpoint (upload the onboarding `.cmd`), Caldera and the
-`PF_REGION`/`PF_VM_SIZE` overrides — can also be set per tenant in the UI
-(*integrations*, `/settings/integrations`; JSON: `/api/integrations`). Each field is the
-env var the generated scripts already read; per field, the UI value wins over `.env`
-and an empty one falls back to it. Secrets are encrypted with `PF_SECRET_KEY`, never
-shown again, and injected only into the deploy paths (UI forge buttons, the
-deploy-operator agent on any brain, MCP deploys). Each card has a **probar conexión**
-button (STS, Azure token + subscription, PVE `/version`, Fleet `/api/status`, …).
-
-### Security model
-
-- **Approval gate**: `forge deploy`/`teardown` always, and every deploy-operator
-  shell command that isn't a single, provably read-only command. No approver or
-  a timeout ⇒ denied (fail closed). Decisions are final and attributed.
-- **Spec lock**: every agent's `forge` calls are pinned to its own lab's spec
-  (`--out-dir`/`--skip-guardrail` refused), so an approval for lab A can never be
-  spent on lab B.
-- **Credential isolation**: tool subprocesses never get the LLM keys; only the
-  deploy-operator gets cloud credentials; `.env`, `*.pem`, `.git/` are unreadable
-  by agents. These guards keep a well-meaning model in its lane — they are **not
-  a sandbox** against a hostile one; the real boundaries are the per-agent tool
-  sets, credential isolation and the approval gate.
-- **Web**: Bearer tokens (≥ 24 chars) or an `HttpOnly`/`SameSite=Strict` session
-  cookie with CSRF double-submit; strict CSP (`script-src 'self'`, no inline
-  scripts/styles, htmx vendored); agent output is always escaped text. Compose
-  publishes the app on `127.0.0.1` only; Postgres/Redis sit on an internal network.
-
-### Operations
-
-- **Migrations** run on startup (`PF_AUTO_MIGRATE=true`) under a Postgres
-  advisory lock, so N workers/replicas migrate exactly once.
-- **Multiple workers** need `PF_REDIS_URL` (compose sets it): live events,
-  approval decisions and cancellations reach the worker that owns the run.
-  Without Redis the service refuses to start more than one worker.
-- **Crash recovery**: workers heartbeat through Redis; runs of a dead worker are
-  failed, their approvals expired and their labs rolled back (a deploy that died
-  mid-way → `failed`, i.e. teardown required). Each mode judges only its own
-  runs: the MCP server recovers MCP runs by checking whether the owning process
-  is still alive.
-- **Live view across processes**: the SSE stream takes live events from the
-  broker and polls the DB when it is quiet, so runs recorded by another process
-  (the MCP server, or a worker without Redis) stream live too.
-- Every setting is documented in `.env.example`.
-
-**Status:** the service is covered by an automated suite (226 tests in
-`tests/app/`: scripted LLMs, real forge, real subprocesses, SQLite, fakeredis and
-an in-memory MCP client) and was exercised end-to-end in Docker Compose
-(Postgres + Redis, 2 workers); the MCP server was verified over stdio exactly as
-Claude Code launches it. The `lab-designer` has run end-to-end against a live
-model (Gemini 3.1 Flash-Lite: wrote the spec, hit a `forge lab-spec --check-only`
-failure, fixed it, passed). The other agents have not yet run against a live
-model, and the deploy-operator has not yet driven a real cloud deploy — treat
-those paths with the same caution as any first run.
+El repositorio incluye [`.mcp.json`](.mcp.json) ya configurado para levantar `python -m mcp_server` sobre `stdio`. Las herramientas `lab_deploy` y `lab_teardown` pasan por el mismo registro de ejecuciones, estado y política de seguridad.
 
 ---
 
-## Folder structure
+## Arquitectura general
 
+PurpleForge separa estrictamente el **razonamiento creativo/diagnóstico** (agentes CrewAI) de la **traducción y ejecución determinista** (`scripts/forge/`):
+
+```mermaid
+flowchart TD
+    H["Usuario / API / Web UI"] --> DC
+
+    subgraph DC["1. design_crew (Diseño conceptual)"]
+        LD["lab_designer<br/>Topología, red, hosts, AD y defensas"] --> CD["ctf_designer<br/>Narrativa CTF, cadenas y flags"]
+    end
+
+    DC --> AC
+
+    subgraph AC["2. architect_crew (Arquitectura y primitivas)"]
+        DV["design_validator<br/>Compatibilidad vulns vs defensas"]
+        SC["spec_creator<br/>Genera LabSpec v2 YAML"]
+        VC["vuln_creator<br/>Compone vulns con primitivas"]
+        DV --> SC --> VC
+    end
+
+    DV -. "Conflictos críticos<br/>(bucle acotado)" .-> DC
+
+    AC --> TR["Traductor determinista puro<br/>scripts/forge/translator.py<br/>(SIN validación estática)<br/>LabSpec v2 -> Terraform + Ansible"]
+
+    TR --> VCW
+
+    subgraph VCW["3. validation_crew (Primer despliegue y validación)"]
+        LM["lab_monitor<br/>ApprovalGate -> deploy + diagnóstico"] --> LV["lab_validator<br/>Sondas 3 niveles y explotabilidad"]
+    end
+
+    LM -. "spec_error / vulnerability_error<br/>(bucle acotado)" .-> AC
+    LM -. "translator_error<br/>(parada inmediata)" .-> STOP["Escalado a ingeniería"]
+
+    LV --> RW["report_writer<br/>Informe solo con evidencia real"]
+    LV --> LIVE["Laboratorio en ejecución<br/>(actual-state.json)"]
+
+    LIVE <--> DEP
+
+    subgraph DEP["4. deploy_crew (Operación y cambios humanos)"]
+        LMAN["lab_manager<br/>Viabilidad, conflictos y ChangePlan"] --> GATE{"ApprovalGate<br/>fail-closed"} --> DOP["deploy_operator<br/>Hot-change / infra / teardown"]
+    end
+
+    DOP --> LV
 ```
-CLAUDE.md                     # invariant rules + deploy order for any agent in this repo
-README.md                     # this file
-AZURE-DEPLOY-RUNBOOK.md       # Azure symptom->cause reference + manual step-by-step
-PROXMOX-DEPLOY-RUNBOOK.md     # Proxmox host prep + deploy reference
-IMAGES-AND-TEMPLATES.md       # image/template requirements and overrides
-pyproject.toml                # packaging; the `forge` console script
 
-.claude/
-  settings.json               # deny rules: infra changes only via the MCP lab_deploy/lab_teardown tools
-  agents/                     # lab-designer, catalog-author, deploy-operator, purple-validator
-  commands/                   # /new-lab /lab-from-exercise /deploy /validate /destroy
-  skills/                     # lab-spec, network-topology, infra-azure/proxmox/aws, ad-topology,
-                              #   ad-theming, vuln-injection, defensive-controls, purple-validation, ...
-
-specs/
-  schema/lab-spec.schema.json # the spec contract
-  <lab>.yml                   # your specs (gitignored — they are harness input, kept out of git)
-
-catalog/
-  vulnerabilities/            # <id>.yml: attack + inject + neutralized_by + mitigate + validate + chain
-  themes/                     # <theme>.yml: vocabulary + extra_groups + honey naming
-  defense/
-    profiles/                 # none | realistic | hardened (defaults for the defense block)
-    edr/                      # defender-av.yml (the only supported EDR)
-    hardening/                # cis-l1/-l2/stig baselines + control-cis-rules.yml (verified mappings)
-  schema/                     # vulnerability.schema.json + theme.schema.json (author-time contracts)
-
-templates/
-  terraform/azure/            # VNet/NSGs/bastion + Windows VMs
-  terraform/proxmox/          # pool/firewall/VLANs + cloned VMs + bastion
-  ansible/                    # playbooks, vuln task-files, service installers, pf_* roles, inventory
-  *.sh.j2                     # deploy/teardown/reset script templates (per provider)
-  *.md.j2                     # lab-report / ad-inventory templates
-
-scripts/
-  forge/                      # the deterministic core (a Python package — see below)
-  population.py               # the deterministic themed-population generator
-
-src/                          # the agent service (optional — the harness works without it)
-  llm/                        # provider-neutral LLM layer: Anthropic + Ollama, LLMPool (retry/failover/cooldown)
-  agents/                     # agent engine (tool loop, budget, approval gate, events), tools, the 4 agents
-  db/                         # SQLAlchemy 2.0 async models (tenant_id everywhere), lab FSM, Alembic migrations
-  api/                        # FastAPI app, agent runner, SSE, Redis broker, deterministic compile/guardrail
-  ui/                         # server-rendered UI: Jinja2 + HTMX templates, vendored htmx, Tailwind CSS
-  core/                       # shared by both modes: ToolSpec/ToolResult, security (scrub_env, PathGuard), outcomes
-  mcp_server/                 # MCP mode: FastMCP server (lab_* tools, prompts from .claude/agents/*.md)
-
-vendor/                       # version-pinned submodules: GOAD, Vulnerable-AD, ansible-lockdown
-tests/                        # the harness test suite (tests/app/: the agent service)
-generated/                    # gitignored — per-lab output
-
-Dockerfile                    # agent service image (multi-stage, non-root, pinned base + Tailwind)
-docker-compose.yml            # app + Postgres + Redis (app bound to 127.0.0.1)
-alembic.ini                   # DB migrations (src/db/migrations)
-.env.example                  # every setting: service, LLM providers, deploy-time credentials
-.mcp.json                     # MCP servers Claude Code loads: azure + purpleforge (sources in mcp/)
-```
+Principios clave de esta arquitectura:
+- **Separación de responsabilidades**: ningún agente que diseña o planifica puede tocar infraestructura; el único que despliega o modifica máquinas pasa por `ApprovalGate` y comandos acotados.
+- **Sin validación estática en el traductor**: `scripts/forge/translator.py` traduce fielmente lo que produjo `architect_crew` a Terraform y Ansible. La verificación real ocurre primero conceptualmente (`design_validator`) y después en ejecución real (`lab_monitor` + `lab_validator`).
+- **Evidencia real obligatoria**: un exit code `0` de Terraform o Ansible **nunca** equivale a un laboratorio válido; `lab_validator` ejecuta sondas reales sobre el túnel WireGuard y `report_writer` solo puede citar evidencia persistida.
 
 ---
 
-## What each part does
+## Flujos de CrewAI (`src/crew/flows/`)
 
-- **`scripts/forge/`** — the deterministic core, a layered Python package (never
-  re-implement it in prompts):
-  - `core` — paths, constants, `SpecError`, small pure helpers (YAML/schema
-    loading, deterministic naming, `generate_password`).
-  - `catalog` — vulnerability / theme / hardening / defense loaders (+ the
-    catalog schema loaders).
-  - `planning` — schema + semantic validation, IP plan, cost, the reconciliation,
-    and every *plan* (vuln-injection, hardening, EDR, deception, attack chain,
-    `derive_infra_secrets`).
-  - `render` — turns those plans into the Terraform/Ansible/report artifacts.
-  - `lifecycle` — `deploy` / `teardown` / `destroy` / `reset`.
-  - `validate` — live vulnerability validation + `ad-inventory`.
-  - `__init__` — the `generate`/`lab-spec`/`guardrail` commands and the CLI.
-- **`scripts/population.py`** — the seeded, themed population generator that
-  replaced BadBlood: same seed ⇒ same OU tree, users, groups, computers.
-- **`catalog/`** — all reusable content. A vuln, theme, hardening baseline, or
-  EDR profile is data here; adding one never touches the generator.
-- **`templates/`** — the Jinja/Terraform/Ansible sources the renderer fills in.
-  Thin wrappers around `vendor/`.
-- **`vendor/`** — pinned upstream submodules. Never edited; wrapped from
-  `templates/` and the skills.
-- **`specs/`** — the only hand-edited source of truth. Your `<lab>.yml` files are
-  gitignored (they are harness *input*/output, not source code).
-- **`generated/`** — gitignored, regenerable output. Sharing a lab = sharing its
-  spec, never this directory.
-- **`.claude/`** — the (optional) AI layer that only helps *author* specs and
-  catalog content. `skills/` are the deterministic building blocks; `agents/` are
-  the design/deploy/validation roles; `commands/` are the slash-command entry
-  points. None of it is required to deploy — the generated scripts are.
-- **`tests/`** — invariant, unit, guardrail, catalog-schema, and end-to-end
-  determinism tests over the deterministic core and the rendered artifacts.
+Toda la orquestación agéntica vive en dos `Flow` explícitos de CrewAI con estado tipado en Pydantic:
 
-### Core concepts
+### 1. `BuildLabFlow` (creación, traducción y primer despliegue)
 
-**The `defense:` block.** Every spec declares its defensive stack next to the
-vulnerabilities. `profile` (`none` / `realistic` / `hardened`) sets defaults from
-`catalog/defense/profiles/`; `edr` / `hardening` / `deception` override on top.
+Definido en [`src/crew/flows/build_flow.py`](src/crew/flows/build_flow.py) (alias compatible: `DesignFlow`).
 
-| Profile | Deploys | For |
+1. **`run_design`** (`design_crew`): `lab_designer` diseña la infraestructura (redes, VMs Windows/Linux, AD, controles defensivos) y `ctf_designer` crea un contexto CTF coherente (vulnerabilidades conceptuales, cadena de ataque y flags).
+2. **`validate_design`** (`architect_crew.design_validator`): comprueba compatibilidad entre vulnerabilidades y defensas (hardening, firewall, servicios, dependencias de cadena).
+   - Si hay conflictos irresolubles y quedan reintentos (`max_design_retries = 2`), realimenta los conflictos a `design_crew` y repite.
+   - Si es compatible, continúa a la creación del spec.
+3. **`architect_spec`** (`architect_crew.spec_creator` → `vuln_creator`):
+   - `spec_creator` escribe `specs/<lab>.spec.yml` en formato `LabSpec v2`.
+   - `vuln_creator` consulta el catálogo de primitivas (`pf_list_primitives`, `pf_get_primitive_schema`) y traduce cada vulnerabilidad conceptual en `steps:` compuestos de primitivas atómicas + sondas de validación.
+4. **`translate`** (`scripts/forge/translator.py`): traduce el spec directamente a `generated/<lab>/` (Terraform + Ansible + scripts) sin validación estática.
+   - Si `auto_deploy=False` (modo por defecto desde el botón *Design* de la UI), se detiene en estado `ready_for_approval` listo para revisión humana.
+5. **`monitor_first_deploy`** (`validation_crew.lab_monitor`, cuando `auto_deploy=True`):
+   - Pide aprobación humana en `ApprovalGate` (fail-closed) antes de desplegar.
+   - Ejecuta el despliegue inicial y monitoriza errores.
+   - Si falla, clasifica la causa raíz en `MonitorDiagnosis`:
+     - `spec_error` o `vulnerability_error` → vuelve a `architect_crew` con el diagnóstico (hasta `max_remediation_retries = 2`).
+     - `translator_error` → **parada inmediata** con reporte de bug del traductor (no entra en bucle infinito).
+6. **`validate_exploitability`** (`validation_crew.lab_validator`): verifica que las vulnerabilidades están configuradas y son realmente explotables en los 3 niveles.
+7. **`generate_report`** (`report_writer`): redacta el informe final estrictamente basado en evidencia real.
+
+### 2. `OperateLabFlow` (operación continua, cambios incrementales y teardown)
+
+Definido en [`src/crew/flows/operate_flow.py`](src/crew/flows/operate_flow.py) (alias compatible: `DeployFlow`). Modos soportados: `deploy`, `change`, `validate`, `teardown`.
+
+1. **`discover_state`**: lee el `LabSpec v2` deseado, consulta el estado real (`actual-state.json` / outputs de Terraform) y calcula el `DriftReport`.
+2. **`plan_change`** (`deploy_crew.lab_manager`): evalúa la viabilidad de la petición humana, analiza conflictos con las vulnerabilidades/defensas actuales y genera un `ChangePlan` tipado:
+   - Si `feasible == False`, detiene el flujo devolviendo las razones y conflictos detectados.
+   - Clasifica el cambio en `hot_change` (solo Ansible incremental sobre primitivas, sin tocar VMs), `infra_change` (Terraform + Ansible), `deploy`, `teardown` o `noop`.
+3. **`approve_change`** (`ApprovalGate`): si `requires_human_approval == True` o el modo es `deploy`/`teardown`, exige aprobación humana explícita (fail-closed: sin aprobador o por timeout, se deniega).
+4. **`execute_change`** (`deploy_crew.deploy_operator`): ejecuta exactamente el plan aprobado usando las herramientas deterministas (`forge`, compilación de hot-change, `READONLY_BASH` para inspección).
+5. **`validate_post_change`** (`validation_crew.lab_validator`): tras `deploy`, `change` o `validate`, ejecuta las sondas de validación y genera evidencia actualizada.
+6. **`generate_report`** (`report_writer`): emite el informe final con el estado antes/después y los resultados de las sondas.
+
+---
+
+## Crews y agentes
+
+PurpleForge organiza **9 agentes especializados en 4 crews** más un **`report_writer` independiente**. Cada agente tiene un *toolset* estricto definido en [`src/crew/toolsets.py`](src/crew/toolsets.py):
+
+| Crew | Agente | Responsabilidad | Herramientas permitidas (lane) |
+|---|---|---|---|
+| **`design_crew`** | `lab_designer` | Diseña la topología de red, VMs Windows/Linux, dominios AD y postura defensiva. | Solo lectura (`read_file`, `glob`, `grep`, `pf_list_primitives`) |
+| **`design_crew`** | `ctf_designer` | Diseña narrativa CTF, vulnerabilidades conceptuales, cadenas de ataque y flags sobre la infra diseñada. | Solo lectura (`read_file`, `glob`, `grep`, `pf_list_primitives`) |
+| **`architect_crew`** | `design_validator` | Comprueba compatibilidad entre vulnerabilidades, servicios, red y controles defensivos (`DesignValidationReport`). | Solo lectura (`read_file`, `glob`, `grep`, `pf_list_primitives`, `pf_get_primitive_schema`) |
+| **`architect_crew`** | `spec_creator` | Crea el archivo `specs/<lab>.spec.yml` (`LabSpec v2`) y verifica el esquema base. | Lectura + escritura restringida a `specs/` + `pf_parse_spec` |
+| **`architect_crew`** | `vuln_creator` | Construye cada vulnerabilidad componiendo primitivas de `catalog/primitives/` + sondas de validación. | Lectura + escritura restringida a `specs/` + catálogo de primitivas + `pf_parse_spec` |
+| **`validation_crew`** | `lab_monitor` | Ejecuta el primer despliegue detrás de `ApprovalGate`, inspecciona logs y diagnostica `spec_error` / `vulnerability_error` / `translator_error`. | `forge` (con `ApprovalGate` + spec lock) + `READONLY_BASH` + lectura de estado/logs |
+| **`validation_crew`** | `lab_validator` | Ejecuta validación en 3 niveles y confirma que las vulnerabilidades están aplicadas y son explotables. | `pf_validate_lab`, `pf_discover_state`, `READONLY_BASH`, lectura de evidencia |
+| **`deploy_crew`** | `lab_manager` | Analiza viabilidad de cambios humanos, detecta conflictos con el lab activo y elabora el `ChangePlan`. **Nunca ejecuta.** | `pf_discover_state`, `pf_list_primitives`, `pf_get_primitive_schema`, `pf_parse_spec`, lectura |
+| **`deploy_crew`** | `deploy_operator` | Ejecuta el `ChangePlan` aprobado (despliegue, hot-change, reconciliación o teardown). | `forge` (con `ApprovalGate` + spec lock), `pf_apply_hot_change`, `pf_discover_state`, `READONLY_BASH` |
+| **Independiente** | `report_writer` | Redacta informes Markdown/JSON de diseño, despliegue, validación o cambio citando exclusivamente evidencia real. | Sin herramientas de mutación ni red (solo entrada de evidencia estructurada) |
+
+---
+
+## Catálogo de primitivas atómicas (`catalog/primitives/`)
+
+PurpleForge **no tiene un catálogo de vulnerabilidades predefinidas**. En su lugar, expone **22 acciones primitivas genéricas y reutilizables** agrupadas en 7 categorías YAML bajo `catalog/primitives/`. El agente `vuln_creator` (o un autor humano) compone cualquier vulnerabilidad o misconfiguración encadenando estas primitivas, y `scripts/forge/primitives/compiler.py` las compila de forma determinista a tareas Ansible idempotentes (con soporte de rollback):
+
+| Categoría | Primitivas | Descripción |
 |---|---|---|
-| `none` | nothing | purely offensive practice |
-| `realistic` | Defender AV (ASR audit) + CIS L1 (with gaps) + honey accounts | a representative mid-size company |
-| `hardened` | CIS L2/STIG + ASR enforce + LAPS + Credential Guard | evasion / hardening stress-testing |
+| **Software** (`software.yml`) | `install_software`, `configure_software` | Instalar paquetes/aplicaciones (Windows/Linux) y modificar su configuración. |
+| **Active Directory** (`ad.yml`) | `create_user`, `create_group`, `add_group_member`, `set_ad_permission`, `configure_spn`, `configure_trust`, `configure_gpo`, `configure_adcs_template` | Operaciones atómicas sobre identidades, grupos, ACLs, SPNs, trusts, GPOs y plantillas ADCS. |
+| **Windows** (`windows.yml`) | `modify_registry`, `configure_service`, `configure_firewall`, `create_scheduled_task` | Registro de Windows, servicios, reglas de firewall y tareas programadas. |
+| **Linux** (`linux.yml`) | `create_local_user`, `configure_systemd_service`, `configure_cron` | Usuarios locales, unidades systemd y tareas cron. |
+| **Filesystem** (`filesystem.yml`) | `create_file`, `set_file_permissions` | Crear/plantillar archivos y modificar permisos NTFS/POSIX. |
+| **Network** (`network.yml`) | `expose_service`, `configure_dns` | Exponer puertos/servicios en red interna y configurar registros/zonas DNS. |
+| **System** (`system.yml`) | `exec_script` | Válvula de escape auditada (PowerShell/Bash); exige el campo obligatorio `justification`. |
 
-**Reconciliation (hardening ⟷ vulnerabilities).** Hardening can include the exact
-rule that would purge an intended vuln. `lab-spec` cross-references each vuln's
-`neutralized_by` against the resolved hardening and resolves per `on_conflict`:
-`exclude-control` (recommended, with `intentional_gaps_auto: true`) drops just
-the conflicting rule and keeps the rest of the baseline; `warn` applies hardening
-and lists what might get neutralized; `fail` stops generation. Only two vulns
-have a *verified* ansible-lockdown skip-rule mapping today; the rest are honestly
-reported as conceptual rather than guessed.
+### Ejemplo de composición en `LabSpec v2`
 
-**Theming & population.** `lab.theme` + `population` drive a fully deterministic
-population computed before any deploy. `population.users` is the user count;
-groups/computers scale off it by `density`; the theme's vocabulary feeds the
-generator and `population.seed` makes every name/password/OU reproducible.
+```yaml
+vulnerabilities:
+  - id: svc-kerberoast
+    name: Service account with weak password and SPN
+    target: dc01
+    mitre_attack: [T1558.003]
+    steps:
+      - primitive: create_user
+        target: dc01
+        params:
+          username: svc_backup
+          password_secret: svc_backup_pass
+          ou: "OU=ServiceAccounts,DC=citadel,DC=local"
+      - primitive: configure_spn
+        target: dc01
+        params:
+          account: svc_backup
+          spn: "MSSQLSvc/dc01.citadel.local:1433"
+    mitigate:
+      summary: "Use gMSA or 25+ char passwords and enforce AES-only Kerberos encryption."
+    validation:
+      - id: spn-present
+        level: configuration
+        driver: ldap_query
+        target: dc01
+        ldap_filter: "(&(objectClass=user)(sAMAccountName=svc_backup)(servicePrincipalName=*))"
+        expect_non_empty: true
+```
 
-**Deploy order (`site.yml`).** `generate` writes `site.yml` importing
-`ad-topology` → `ad-population` → `defensive-controls` → `vuln-injection` in that
-order, so hardening always lands before the gaps regardless of who runs it. The
-clean-state snapshot is taken as the *last* deploy step (after vulns, before any
-attack); `forge reset --snapshot` restores it.
-
-> The **clean-state snapshot** step has now run against a live AWS deploy
-> (`snapshot_clean` created one AMI per Windows host). `forge reset --snapshot` and
-> `verify.yml` are still rendered from the documented procedures but have not yet
-> been exercised live — treat their first run with that caution.
+Consulta los ejemplos completos en [`specs/citadel-hybrid.spec.yml`](specs/citadel-hybrid.spec.yml) y [`specs/linux-webapp.spec.yml`](specs/linux-webapp.spec.yml), y el esquema formal en [`specs/schema/lab-spec-v2.schema.json`](specs/schema/lab-spec-v2.schema.json).
 
 ---
 
-## Deploying a lab (Azure & Proxmox VE)
+## Traductor determinista puro y CLI `forge`
 
-One command builds infra + tunnel + AD + hardening + vulns + clean snapshot, and
-is safe to re-run:
+`scripts/forge/translator.py` toma el spec YAML y un `DeploymentProfile` (`profiles/{aws,azure,proxmox}-default.yml`) y genera todo el árbol `generated/<lab>/` **sin realizar validación estática de reglas de negocio**:
 
-```bash
-forge deploy specs/<lab>.yml            # == ./generated/<lab>/deploy.sh, behind the guardrail gate
+- **Terraform** (`generated/<lab>/terraform/<provider>/`): VPC/VNet, NSG/SG deny-by-default, bastión WireGuard, VMs Windows y Linux (`linux.tf`), auto-shutdown (Azure/AWS) y outputs unificados (`hosts`, `windows_hosts`, `linux_hosts`, `lab_endpoints`).
+- **Ansible** (`generated/<lab>/ansible/`): `ansible.cfg`, inventario, `secrets.yml` derivados determinísticamente desde `metadata.seed`, y `site.yml` con orden estricto:
+
+```text
+00-ad-topology.yml          (promoción de bosques/dominios/trusts vía vendor/GOAD)
+  → 01-base-windows/linux   (configuración base de SO)
+  → 02-services-apps.yml    (roles de servidor y aplicaciones)
+  → 02-artifacts.yml        (artefactos verificados por SHA-256)
+  → 03-ad-principals.yml    (población temática determinista: scripts/population.py)
+  → 04-defense-hardening.yml (ansible-lockdown CIS/STIG + pf_controls + Defender AV + deception)
+  → convergencia de replicación AD
+  → 05-vulnerabilities.yml  (compilado desde catalog/primitives/)
+  → 06-flags.yml            (colocación de flags CTF)
+  → 07-telemetry.yml        (opcional: Elastic Agent, Cloudflare WARP, MDE)
+  → 08-bas.yml              (opcional: MITRE Caldera sandcat)
+  → snapshot de estado limpio
 ```
 
-You reach the lab **only** through the WireGuard tunnel `deploy.sh` brings up — no
-lab host ever has a public IP or inbound RDP/WinRM. When it finishes,
-`lab-report.md` has every credential and the attack path. Between exercises,
-`forge reset` re-runs the Ansible phase on the running VMs (`--snapshot` rolls every
-VM back to the clean-state snapshot instead); `forge stop`/`forge start` pause and
-resume without touching Terraform; when finished, `forge teardown` (confirm by
-typing the lab name, or `--force`) destroys everything and verifies cost-zero.
+> **Hardening siempre antes que vulnerabilidades.** Así los controles base quedan aplicados y las brechas diseñadas sobreviven de forma controlada y explícita.
 
-### Prerequisites (both providers)
+### Referencia rápida del CLI `forge`
 
-- Repo cloned **with submodules** (`vendor/` holds the Ansible roles).
-- On the deploy host: `terraform` (>= 1.5), `docker`, `wireguard-tools`,
-  `openssl`, `curl`, `python3`, and `nxc`/netexec (for `validate`/`ad-inventory`).
-  Ansible itself runs in a container `deploy.sh` starts — you don't install it.
-  `pip install -r scripts/requirements.txt` for the Python deps (`ldap3`).
-- Passwordless sudo for tunnel bring-up:
+| Comando | Qué hace |
+|---|---|
+| `forge check <spec>` | Valida la estructura del `LabSpec v2` contra el schema JSON/Pydantic. |
+| `forge generate <spec> [--profile <p>] [--provider aws\|azure\|proxmox] [--plan]` | Traductor determinista puro: genera Terraform, Ansible y scripts en `generated/<lab>/`. |
+| `forge guardrail <spec>` | Verifica invariantes de seguridad (aislamiento VPN-only, presupuesto, auto-shutdown, backend remoto). |
+| `forge deploy <spec>` | Ejecuta `./generated/<lab>/deploy.sh` detrás del guardrail (infra + túnel + Ansible + snapshot). |
+| `forge validate <spec> [--phase post_deploy\|post_change\|ad_hoc\|final]` | Ejecuta las sondas de validación en 3 niveles y escribe el reporte de evidencia. |
+| `forge state <spec>` | Descubre el estado real (`actual-state.json`) y muestra el `DriftReport` frente al spec. |
+| `forge stop <spec>` / `forge start <spec>` | Apaga/enciende las VMs sin tocar el estado de Terraform (coste mínimo mientras está parado). |
+| `forge restart <spec>` | Reinicia todas las VMs del laboratorio. |
+| `forge reset <spec> [--snapshot]` | Re-ejecuta Ansible sobre las VMs encendidas o restaura el snapshot limpio (`--snapshot`). |
+| `forge teardown <spec>` (`destroy`) | Pide confirmación (o `--force`), destruye toda la infraestructura a coste cero y limpia cachés locales. |
+
+---
+
+## Validación en 3 niveles y reconciliación de estado
+
+El motor de validación ([`scripts/forge/validation/executor.py`](scripts/forge/validation/executor.py)) evalúa cada laboratorio en tres niveles independientes:
+
+1. **`infrastructure`**: conectividad sobre el túnel WireGuard, puertos expuestos y aislamiento (`reachability`, `tcp_probe`, `port_isolation`).
+2. **`configuration`**: estado real de servicios, archivos, LDAP, comandos WinRM/SSH (`service_status`, `file_exists`, `ldap_query`, `winrm_ps`, `ssh_cmd`, `http_probe`).
+3. **`scenario`**: verificación de cadena de ataque y explotabilidad real declarada en el spec.
+
+Cada sonda y vulnerabilidad devuelve exactamente uno de 4 estados:
+- `passed` — confirmado con evidencia real.
+- `failed` — la comprobación falló.
+- `partially_satisfied` — parte de las sondas pasaron y otras fallaron o no pudieron verificarse.
+- `unable_to_verify` — faltan prerrequisitos (p. ej. librería o túnel) y **nunca** se maquilla como éxito.
+
+Además, `scripts/forge/state/` descubre el estado real en `generated/<lab>/actual-state.json` y calcula el drift (`reconcile_states`), permitiendo a `lab_manager` aplicar **hot-changes** incrementales (`scripts/forge/config/hot_change.py`) con playbooks de aplicación y rollback sin reconstruir las máquinas virtuales.
+
+---
+
+## Despliegue en proveedores (AWS, Azure, Proxmox VE) e integraciones
+
+### Prerrequisitos del host de despliegue
+
+- `terraform >= 1.5`, `docker`, `wireguard-tools`, `openssl`, `curl`, `python3.12`.
+- Opcionales para sondas live: `nxc`/`netexec` (WinRM) y `ldap3` (incluido en `pyproject.toml`).
+- `sudo` sin contraseña solo para levantar/bajar el túnel WireGuard:
   ```bash
   echo "$USER ALL=(root) NOPASSWD: /usr/bin/wg, /usr/bin/wg-quick" \
     | sudo tee /etc/sudoers.d/pf-wireguard && sudo chmod 440 /etc/sudoers.d/pf-wireguard
   ```
 
-Nothing account- or host-specific is baked into a lab: cloud credentials come
-from your environment at deploy time, and **every lab secret is derived from the
-spec's seed** — `deploy.sh` mints nothing, it just deploys what `generate`
-produced.
+### Proveedores soportados y runbooks
 
-### Azure
+| Proveedor | Configuración rápida | Runbook detallado |
+|---|---|---|
+| **AWS** | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, `AWS_REGION` (o `AWS_PROFILE`) + `profiles/aws-default.yml` | [`AWS-DEPLOY-RUNBOOK.md`](AWS-DEPLOY-RUNBOOK.md) |
+| **Azure** | `az login` o Service Principal (`ARM_TENANT_ID`, `ARM_SUBSCRIPTION_ID`, `ARM_CLIENT_ID`, `ARM_CLIENT_SECRET`) + `profiles/azure-default.yml` | [`AZURE-DEPLOY-RUNBOOK.md`](AZURE-DEPLOY-RUNBOOK.md) |
+| **Proxmox VE** | `PROXMOX_VE_ENDPOINT`, `PROXMOX_VE_API_TOKEN` + `host.auto.tfvars.json` + `profiles/proxmox-default.yml` | [`PROXMOX-DEPLOY-RUNBOOK.md`](PROXMOX-DEPLOY-RUNBOOK.md) y [`IMAGES-AND-TEMPLATES.md`](IMAGES-AND-TEMPLATES.md) |
 
-Install the `az` CLI and authenticate one of two ways:
+### Telemetría (DETECT) y BAS opcionales
 
-```bash
-az login && az account set --subscription <sub-id>          # interactive
-# or non-interactive — export a service principal:
-export ARM_TENANT_ID=<t> ARM_SUBSCRIPTION_ID=<s> ARM_CLIENT_ID=<a> ARM_CLIENT_SECRET=<x>
-#   create once: az ad sp create-for-rbac --name pf-deployer --role Contributor \
-#                  --scopes /subscriptions/<sub-id>
+Configurables en `.env` o directamente desde la Web UI en **`/settings/integrations`** (los valores de la UI prevalecen por campo sobre `.env` y se cifran en reposo con `PF_SECRET_KEY`):
+
+- **Elastic Agent / Fleet SIEM**: `PF_FLEET_URL`, `PF_FLEET_ENROLLMENT_TOKEN` → [`TELEMETRY-DEPLOY-RUNBOOK.md`](TELEMETRY-DEPLOY-RUNBOOK.md)
+- **Cloudflare WARP (SWG)**: `PF_CLOUDFLARE_TEAM`, `PF_CLOUDFLARE_ENROLL_CLIENT_ID`, `PF_CLOUDFLARE_ENROLL_CLIENT_SECRET`
+- **Microsoft Defender for Endpoint**: `MDE_WIN_ONBOARDING_PATH` (o carga del script `.cmd` desde la UI)
+- **MITRE Caldera (BAS)**: `PF_CALDERA_SERVER`, `PF_CALDERA_GROUP` → [`BAS-DEPLOY-RUNBOOK.md`](BAS-DEPLOY-RUNBOOK.md)
+
+---
+
+## Modelo de seguridad e invariantes
+
+1. **Aislamiento estricto (`vpn-only`)**: ningún host vulnerable (Windows ni Linux) tiene IP pública ni puertos RDP/WinRM/SSH abiertos a `0.0.0.0/0`. Todo el tráfico entra por el bastión WireGuard con NSG/SG deny-by-default.
+2. **Fail-closed `ApprovalGate`**: todo despliegue, cambio de infraestructura, teardown o comando no estrictamente de solo lectura exige aprobación humana firmada. Sin aprobador o al expirar el timeout → **denegado**.
+3. **Spec Lock**: las llamadas a `forge` desde cualquier agente quedan fijadas al spec de su laboratorio (se rechazan `--out-dir` y `--skip-guardrail`).
+4. **Aislamiento de credenciales**: las claves LLM nunca llegan a subprocesos de herramientas; las credenciales cloud/telemetría solo se inyectan en las rutas de despliegue; `.env`, `*.pem` y `.git/` están bloqueados por `PathGuard`.
+5. **Determinismo y coste controlado**: `metadata.seed` deriva contraseñas y flags de forma reproducible; todos los perfiles exigen `auto_shutdown` y `budget_alert_usd`; `forge teardown` deja coste cero.
+6. **Seguridad web**: Bearer tokens (≥ 24 caracteres) o cookies `HttpOnly`/`SameSite=Strict` con CSRF double-submit, CSP estricta (`script-src 'self'`), output de agentes siempre escapado y Postgres/Redis aislados en red interna Docker.
+
+---
+
+## API REST y cerebros disponibles
+
+### Cerebros (`PF_AGENT_BRAIN` o selector por ejecución en la UI)
+
+- **`crewai`** *(por defecto)*: ejecuta los 4 crews y flows de CrewAI usando los proveedores LLM del tenant configurados en BD/UI (`anthropic`, `gemini`, `ollama`) con failover, retry-after y cooldown automático, o las variables de `.env`.
+- **`claude-subscription`**: CLI headless de Claude Code con suscripción personal (solo entornos de un único usuario).
+- **`copilot-subscription`**: CLI headless de GitHub Copilot con asiento personal.
+
+### Endpoints principales
+
+| Grupo | Endpoints |
+|---|---|
+| **Salud** | `GET /healthz`, `GET /readyz` |
+| **Laboratorios** | `GET/POST /api/labs`, `GET/PATCH/DELETE /api/labs/{id}`, `POST /api/labs/{id}/check`, `POST /api/labs/{id}/generate`, `POST /api/labs/{id}/forge/{action}`, `GET /api/labs/{id}/state`, `GET /api/labs/{id}/reports` |
+| **Agentes y ejecuciones** | `GET /api/agents`, `GET /api/brains`, `POST/GET /api/runs`, `GET /api/runs/{id}/stream` (SSE), `POST /api/runs/{id}/cancel` |
+| **Aprobaciones** | `GET /api/approvals`, `POST /api/approvals/{id}/decision` |
+| **Configuración** | `GET/PUT/DELETE /api/providers/{name}`, `POST /api/providers/{name}/test`, `GET/PUT/DELETE /api/integrations/{name}`, `POST /api/integrations/{name}/test`, `GET /api/usage` |
+
+Agentes registrados en [`src/api/registry.py`](src/api/registry.py): `lab-designer`, `deploy-operator`, `deploy-operator-teardown`, `lab-manager`, `purple-validator` y `report-writer`.
+
+---
+
+## Estructura del repositorio
+
+```text
+PurpleForge/
+├── CLAUDE.md                        # Reglas invariantes y convenciones del repositorio
+├── README.md                        # Esta guía
+├── pyproject.toml / constraints.txt # Dependencias fijadas y entrypoints (`forge`, `purpleforge-mcp`)
+├── Dockerfile / docker-compose.yml  # Despliegue containerizado (app + Postgres + Redis)
+├── .env.example                     # Plantilla completa de variables (servicio, LLMs, cloud, telemetría)
+├── *-DEPLOY-RUNBOOK.md              # Runbooks de AWS, Azure, Proxmox, Telemetría, BAS e imágenes
+│
+├── catalog/
+│   ├── primitives/                  # 22 primitivas atómicas (software, ad, windows, linux, filesystem, network, system)
+│   ├── defense/                     # Perfiles defensivos, hardening (CIS/STIG) y EDR
+│   └── themes/                      # Vocabularios temáticos para población AD determinista
+│
+├── specs/
+│   ├── schema/lab-spec-v2.schema.json
+│   ├── citadel-hybrid.spec.yml      # Ejemplo híbrido Windows AD + Linux
+│   └── linux-webapp.spec.yml        # Ejemplo Linux webapp
+│
+├── profiles/                        # Overlays DeploymentProfile (aws-default, azure-default, proxmox-default)
+│
+├── scripts/
+│   ├── population.py                # Generador determinista de OUs, usuarios, grupos y ACLs
+│   └── forge/                       # Traductor determinista puro y motor CLI v2
+│       ├── translator.py            # Traductor sin validación estática (LabSpec v2 -> Terraform + Ansible)
+│       ├── primitives/              # Registro y compilador de primitivas a tareas Ansible
+│       ├── spec/                    # Modelos LabSpecV2, parser y reconciliación defensa <-> vulns
+│       ├── infra/                   # Generador Terraform (AWS, Azure, Proxmox; Windows + Linux) y scripts
+│       ├── config/                  # Compilador Ansible, drivers genéricos y hot-changes
+│       ├── artifacts/               # Resolución de artefactos de infra/apps con SHA-256
+│       ├── state/                   # Descubrimiento de estado real y cálculo de drift
+│       ├── validation/              # Ejecutor de sondas en 3 niveles
+│       └── lifecycle.py             # Ejecución de deploy/start/stop/restart/reset/teardown
+│
+├── src/
+│   ├── crew/                        # Motor agéntico CrewAI (Python 3.12)
+│   │   ├── flows/                   # BuildLabFlow y OperateLabFlow
+│   │   ├── crews/                   # design_crew, architect_crew, validation_crew, deploy_crew
+│   │   ├── agents/                  # report_writer independiente
+│   │   ├── tools/                   # Herramientas tipadas (primitivas, engine, forge, bash read-only, archivos)
+│   │   ├── toolsets.py              # Lanes estrictos por rol
+│   │   ├── schemas.py               # Contratos Pydantic entre agentes
+│   │   ├── llm_bridge.py            # Puente CrewAI <-> ProviderConfig (BD/UI y .env)
+│   │   └── adapter.py               # Entrypoints consumidos por la API
+│   ├── core/                        # Contratos compartidos (events, approvals, policies, security, outcomes)
+│   ├── llm/                         # Pool LLM multi-proveedor con failover/cooldown
+│   ├── api/                         # FastAPI, runner, SSE, broker Redis, integraciones, registry
+│   ├── ui/                          # Interfaz web Jinja2 + HTMX + Tailwind CSS
+│   ├── db/                          # Modelos SQLAlchemy 2.0 async, FSM de labs y migraciones Alembic
+│   ├── agents/                      # Soporte para CLI brains (claude-subscription, copilot-subscription)
+│   └── mcp_server/                  # Servidor FastMCP sobre stdio
+│
+├── templates/                       # Plantillas Terraform (aws/azure/proxmox), Ansible y scripts .sh.j2
+├── vendor/                          # Submódulos fijados: GOAD, Vulnerable-AD, ansible-lockdown
+├── tests/                           # Suite de pruebas (motor v2, arquitectura CrewAI, API/UI/DB/cluster)
+└── generated/                       # (gitignored) Artefactos generados por laboratorio
 ```
 
-Requirements & behavior:
+---
 
-- The service principal / user needs **Contributor** on the target subscription
-  (it creates a resource group, VNet, NSGs, VMs, and a storage account).
-- `deploy.sh` creates its own **remote-state storage account** (Terraform state
-  is never local on Azure — invariant #4) and **auto-picks the cheapest VM size**
-  your subscription actually offers in the region (the #1 deploy blocker — a
-  region/quota-invalid SKU — is handled for you). On the very first deploy of a
-  new subscription, run it with the Azure MCP available so quota/pricing can be
-  cross-checked; after that the chosen size is baked into `sizes.auto.tfvars.json`.
-- Windows **evaluation images** from the marketplace expire ~180 days after
-  install — plan a redeploy or apply a retail license before then.
-- Optional overrides (no spec edit): `PF_REGION=<region>`, `PF_VM_SIZE=<sku>`,
-  `PF_TFSTATE_RG=<rg>`, and for images `PF_OS=windows-server-2022` or
-  `PF_IMAGE_ID=<resource-id>` (a managed image / gallery version).
-
-> Troubleshooting: [`AZURE-DEPLOY-RUNBOOK.md`](AZURE-DEPLOY-RUNBOOK.md) is the
-> symptom→cause reference and the manual step-by-step equivalent.
-
-### Proxmox VE
-
-> Fresh host? [`PROXMOX-DEPLOY-RUNBOOK.md`](PROXMOX-DEPLOY-RUNBOOK.md) covers host
-> prep (bridges, storage, API token, templates) first.
-
-Export the API connection (the token needs rights to create VMs, pools,
-snippets, and firewall rules; `openssh-client` must be on the host):
+## Desarrollo y tests
 
 ```bash
-export PROXMOX_VE_ENDPOINT="https://pve.example.lan:8006/"
-export PROXMOX_VE_API_TOKEN="user@pam!tokenid=xxxx-...."
-export PROXMOX_VE_INSECURE=true    # only if the PVE cert is self-signed
+source .venv/bin/activate
+
+# Suite completa (326 tests: motor v2, primitivas, traductor, 4 crews, flows, API, DB, UI, cluster, MCP)
+pytest
+
+# Linter, formato y chequeo de tipos
+ruff check . && ruff format --check .
+mypy
+
+# Formato de plantillas Terraform
+terraform fmt -check -recursive templates/terraform
 ```
 
-Then fill the **one host-specific file** (everything else is spec-derived):
+### Estado actual
 
-```bash
-cp generated/<lab>/terraform/proxmox/host.auto.tfvars.example.json \
-   generated/<lab>/terraform/proxmox/host.auto.tfvars.json
-```
-
-| Key | What to put |
-| --- | --- |
-| `node_name` | PVE node (`pvesh get /nodes`) |
-| `datastore_id` | datastore for VM disks (e.g. `local-lvm`) |
-| `snippets_datastore_id` | a datastore with **Snippets** content enabled (often `local`) |
-| `mgmt_bridge` / `lab_bridge` | routable bridge for the bastion / isolated bridge for the lab |
-| `template_map` | each `os` → the **vm_id** of your Windows template to clone |
-| `bastion_template_id` | vm_id of an Ubuntu 22.04+ cloud-init template (qemu-guest-agent) |
-| `jumpbox_external_ip` / `_prefix` / `_gateway` | the bastion's address on `mgmt_bridge` |
-
-Windows templates need only **cloudbase-init** (with UserDataPlugin enabled)
-baked in — WinRM and the `ansible` account are bootstrapped on first boot. See
-[`IMAGES-AND-TEMPLATES.md`](IMAGES-AND-TEMPLATES.md). Then run
-`./generated/<lab>/deploy.sh` (optional: `PF_TEMPLATE_ID=<vmid>` clones every VM
-from one template).
-
-Note: Proxmox deliberately uses a **local** Terraform state backend (no on-prem
-object store to mint per-deployer) — a documented relaxation of the remote-state
-invariant, surfaced as a REVIEW note by the guardrail rather than passing
-silently.
-
-### After deploy
-
-```bash
-forge validate specs/<lab>.yml --run     # writes validation-report.md (applied + exploitable)
-forge ad-inventory specs/<lab>.yml       # writes ad-inventory.md (live users/groups + NT hashes)
-forge reset specs/<lab>.yml              # re-run Ansible to restore the spec's state between exercises
-forge reset specs/<lab>.yml --snapshot   # ...or roll back to the clean-state snapshot
-forge teardown specs/<lab>.yml           # confirm, destroy everything, verify nothing billable remains
-```
-
-> **If a step fails:** re-running `deploy.sh` usually clears transient errors.
-> The runbooks above are the manual, symptom→cause equivalents — one per
-> provider (Azure, AWS, Proxmox).
+- **Verificado automáticamente**: traductor determinista puro, catálogo de 22 primitivas y su compilador Ansible, CLI `forge` v2, estado/drift/hot-changes, validación en 3 niveles, API/UI/DB/SSE/Approvals, y cableado completo de las 4 crews + 2 flows (326/326 tests pasando).
+- **Pendiente de prueba E2E en vivo**: ejecución completa de las 4 crews contra un LLM en producción y despliegue completo de los playbooks generados desde primitivas sobre infraestructura real en AWS/Azure/Proxmox (las primeras ejecuciones reales deben revisarse con el mismo cuidado que cualquier primer despliegue, apoyándose en los runbooks de cada proveedor).

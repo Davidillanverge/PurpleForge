@@ -69,6 +69,7 @@ purpleforge-mcp = "mcp_server.__main__:main"
 packages = [
     "forge",
     "forge.spec",
+    "forge.primitives",
     "forge.artifacts",
     "forge.infra",
     "forge.config",
@@ -88,6 +89,8 @@ packages = [
     "crew.tools",
     "crew.crews",
     "crew.crews.design_crew",
+    "crew.crews.architect_crew",
+    "crew.crews.validation_crew",
     "crew.crews.deploy_crew",
 ]
 py-modules = ["population"]
@@ -95,6 +98,8 @@ py-modules = ["population"]
 [tool.setuptools.package-data]
 ui = ["templates/*.html", "templates/partials/*.html", "static/css/*.css", "static/js/*.js"]
 "crew.crews.design_crew" = ["config/*.yaml"]
+"crew.crews.architect_crew" = ["config/*.yaml"]
+"crew.crews.validation_crew" = ["config/*.yaml"]
 "crew.crews.deploy_crew" = ["config/*.yaml"]
 
 [tool.setuptools.package-dir]
@@ -113,6 +118,8 @@ ui = ["templates/*.html", "templates/partials/*.html", "static/css/*.css", "stat
 "crew.tools" = "src/crew/tools"
 "crew.crews" = "src/crew/crews"
 "crew.crews.design_crew" = "src/crew/crews/design_crew"
+"crew.crews.architect_crew" = "src/crew/crews/architect_crew"
+"crew.crews.validation_crew" = "src/crew/crews/validation_crew"
 "crew.crews.deploy_crew" = "src/crew/crews/deploy_crew"
 
 [tool.ruff]
