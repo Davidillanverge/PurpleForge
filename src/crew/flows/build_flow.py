@@ -539,26 +539,34 @@ class BuildLabFlow(Flow[BuildFlowState]):
             if self.state.translate_attempt > self.state.max_translate_retries:
                 self._emit_phase("architecture", "failed", self.state.error)
                 return "done"
-            # Feed exact LabSpecV2 validation errors back to spec_creator for bounded self-repair
+            # Feed exact errors back to vuln_creator (for primitive errors) or spec_creator (for schema errors)
+            is_prim_error = "unknown primitive" in self.state.error.lower() or "primitive" in self.state.error.lower() and "available:" in self.state.error.lower()
+            repair_agent = "vuln_creator" if is_prim_error else "spec_creator"
             self._emit_phase(
                 "architecture",
                 "running",
-                f"Corrigiendo esquema LabSpec v2 (reintento {self.state.translate_attempt}/{self.state.max_translate_retries})...",
+                f"Corrigiendo {'primitivas' if is_prim_error else 'esquema LabSpec v2'} con {repair_agent} (reintento {self.state.translate_attempt}/{self.state.max_translate_retries})...",
+                crew_agent=repair_agent,
             )
             self.state.fix_context = json.dumps(
                 {
                     "schema_validation_error": self.state.error[:4000],
                     "instruction": (
-                        "Read specs/schema/lab-spec-v2.schema.json and specs/citadel-hybrid.spec.yml, "
-                        "then rewrite specs/{lab_id}.spec.yml fixing every missing/extra field error above."
+                        "Call list_primitives and get_primitive_schema, replace every unknown primitive in "
+                        f"specs/{self._lab_id}.spec.yml with valid catalog primitives, and verify with spec_schema_check."
+                        if is_prim_error
+                        else f"Fix every missing/extra field error in specs/{self._lab_id}.spec.yml and verify with spec_schema_check."
                     ),
                 }
             )
             try:
-                self._run_spec_creator()
+                if is_prim_error:
+                    self._run_vuln_creator()
+                else:
+                    self._run_spec_creator()
             except Exception as exc:  # noqa: BLE001
                 self.state.status = "failed"
-                self.state.error = f"spec_creator schema repair failed: {exc}"
+                self.state.error = f"{repair_agent} repair failed: {exc}"
                 self._emit_phase("architecture", "failed", self.state.error)
                 return "done"
 
