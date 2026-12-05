@@ -619,8 +619,12 @@ REPORT_WRITER = AgentSpec(
 # --------------------------------------------------------------------------- lab-creator (5-phase BuildLabFlow)
 
 
-def _profile_for_lab(repo_root: Path, cloud: str | None, instructions: str) -> tuple[Any, str]:
-    """Load DeploymentProfile from profiles/<cloud>-default.yml + optional [PROFILE]{...} header in instructions."""
+def _profile_for_lab(repo_root: Path, cloud: str | None, instructions: str) -> tuple[Any, str, str]:
+    """Load DeploymentProfile from profiles/<cloud>-default.yml + optional [PROFILE]{...} header in instructions.
+
+    Returns ``(profile, clean_instructions, start_from_phase)``.
+    """
+    from core.checkpoints import BUILD_PHASES, load_build_checkpoint
     from forge.spec import DeploymentProfile
 
     overrides: dict[str, Any] = {}
@@ -634,6 +638,10 @@ def _profile_for_lab(repo_root: Path, cloud: str | None, instructions: str) -> t
                 body = rest.lstrip("\n")
         except ValueError:
             pass
+
+    start_from_phase = str(overrides.get("start_from_phase") or "design").lower()
+    if start_from_phase not in BUILD_PHASES:
+        start_from_phase = "design"
 
     provider = str(overrides.get("provider") or cloud or "aws").lower()
     if provider not in ("aws", "azure", "proxmox"):
@@ -651,7 +659,7 @@ def _profile_for_lab(repo_root: Path, cloud: str | None, instructions: str) -> t
         if overrides.get(key) not in (None, ""):
             data[key] = overrides[key]
     data["provider"] = provider
-    return DeploymentProfile.model_validate(data), body
+    return DeploymentProfile.model_validate(data), body, start_from_phase
 
 
 def _prepare_creator(ctx: AgentContext) -> PreparedRun:
@@ -661,7 +669,7 @@ def _prepare_creator(ctx: AgentContext) -> PreparedRun:
     crew_llm = ctx.crew_llm
     crew_agent_llms = ctx.crew_agent_llms
     deploy_env = integrations.apply(os.environ, ctx.deploy_env) if ctx.deploy_env else None
-    profile, clean_instructions = _profile_for_lab(repo_root, lab.cloud, ctx.instructions or "")
+    profile, clean_instructions, start_from_phase = _profile_for_lab(repo_root, lab.cloud, ctx.instructions or "")
     request = "\n\n".join(x for x in (lab.description, clean_instructions) if x and x.strip())
     name = lab.name
     target_spec = lab.spec_path or f"specs/{name}.spec.yml"
@@ -674,6 +682,7 @@ def _prepare_creator(ctx: AgentContext) -> PreparedRun:
             name,
             request or "(design a sensible small purple-team lab)",
             profile=profile,
+            start_from_phase=start_from_phase,
             auto_deploy=True,
             confirm_deploy=True,
             confirm_validation=True,
@@ -690,8 +699,9 @@ def _prepare_creator(ctx: AgentContext) -> PreparedRun:
     async def execute(run_id: str) -> AgentResult:
         return await _run_flow_async(flow_fn, ctx, "lab-creator", run_id)
 
+    phase_tag = f" [desde {start_from_phase}]" if start_from_phase != "design" else ""
     return PreparedRun(
-        task=f"create lab {name} ({profile.provider}/{profile.region})",
+        task=f"create lab {name} ({profile.provider}/{profile.region}){phase_tag}",
         execute=execute,
         lab_name=name,
         spec_path=target_spec,
@@ -784,7 +794,9 @@ CREATOR = AgentSpec(
     name="lab-creator",
     description="End-to-end 5-phase lab creation: Diseño → Arquitectura → Despliegue (confirmación) → Validación (confirmación) → Reporting",
     prepare=_prepare_creator,
-    allowed_states=frozenset({LabState.DRAFT, LabState.DESIGNED, LabState.DESTROYED}),
+    allowed_states=frozenset(
+        {LabState.DRAFT, LabState.DESIGNED, LabState.COMPILED, LabState.READY, LabState.APPROVED, LabState.DESTROYED}
+    ),
     running_state=LabState.DESIGNING,
     failure_state=lambda lab: LabState.DESIGNED if lab.spec_path else LabState.DRAFT,
     outcome=_creator_outcome,

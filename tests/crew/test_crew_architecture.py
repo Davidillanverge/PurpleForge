@@ -575,6 +575,61 @@ def test_build_flow_repairs_invalid_spec_schema_via_bounded_retry(tmp_path):
     assert any("lab_designer" in (e.data.get("content") or "") for e in seen_events)
 
 
+def test_build_flow_saves_checkpoints_and_resumes_from_architecture(tmp_path):
+    from core.checkpoints import load_build_checkpoint, resumable_phases
+
+    design_calls = 0
+
+    def counting_design(lid, _r, _f):
+        nonlocal design_calls
+        design_calls += 1
+        return _mini_infra(lid), _mini_ctf()
+
+    # Run 1: design succeeds (saves checkpoint), spec_creator crashes -> stops in architecture
+    def broken_spec(_i, _c, _f):
+        raise RuntimeError("simulated spec_creator failure")
+
+    flow1 = BuildLabFlow(
+        tmp_path,
+        "citadel-hybrid",
+        "Build lab",
+        auto_deploy=False,
+        design_runner=counting_design,
+        design_validator_runner=lambda _i, _c: DesignValidationReport(lab_id="citadel-hybrid", compatible=True),
+        spec_creator_runner=broken_spec,
+    )
+    flow1.kickoff()
+    assert flow1.state.status == "failed"
+    assert design_calls == 1
+
+    ck = load_build_checkpoint(tmp_path, "citadel-hybrid")
+    assert ck is not None and "design" in ck["completed_phases"]
+    avail = resumable_phases(tmp_path, "citadel-hybrid")
+    assert avail["design"] is True and avail["architecture"] is True and avail["deploy"] is False
+
+    # Run 2: resume from architecture -> MUST NOT re-run design_crew!
+    flow2 = BuildLabFlow(
+        tmp_path,
+        "citadel-hybrid",
+        "",
+        start_from_phase="architecture",
+        auto_deploy=False,
+        design_runner=counting_design,
+        spec_creator_runner=lambda _i, _c, _f: SpecCreationResult(
+            lab_id="citadel-hybrid", spec_path=_write_primitive_spec(tmp_path, "citadel-hybrid")
+        ),
+        vuln_creator_runner=lambda _c, _f: VulnCreationResult(
+            lab_id="citadel-hybrid", spec_path="specs/citadel-hybrid.spec.yml"
+        ),
+    )
+    flow2.kickoff()
+    assert flow2.state.status == "completed"
+    assert design_calls == 1  # design was restored from checkpoint, NOT re-run!
+    ck2 = load_build_checkpoint(tmp_path, "citadel-hybrid")
+    assert ck2 is not None and "architecture" in ck2["completed_phases"]
+    assert resumable_phases(tmp_path, "citadel-hybrid")["deploy"] is True
+
+
 # --------------------------------------------------------------------------- OperateLabFlow E2E
 
 

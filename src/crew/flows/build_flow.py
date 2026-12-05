@@ -22,12 +22,13 @@ import asyncio
 import json
 from collections.abc import Callable, Mapping
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from crewai.flow.flow import Flow, listen, or_, router, start
 from pydantic import BaseModel, Field
 
 from core.approvals import ApprovalGate
+from core.checkpoints import BUILD_PHASES, BuildPhase, load_build_checkpoint, save_build_checkpoint
 from core.events import EventEmitter, EventType
 from crew.agents.report_writer import generate_report
 from crew.crews.architect_crew import ArchitectCrew
@@ -49,6 +50,8 @@ from forge.validation import ProbeRunner, ValidationReport
 class BuildFlowState(BaseModel):
     lab_id: str = ""
     request: str = ""
+    start_from_phase: BuildPhase = "design"
+    completed_phases: list[str] = Field(default_factory=list)
     auto_deploy: bool = False
     deploy_skipped: bool = False
     validation_skipped: bool = False
@@ -88,6 +91,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         request: str,
         *,
         profile: DeploymentProfile | None = None,
+        start_from_phase: BuildPhase = "design",
         auto_deploy: bool = False,
         confirm_deploy: bool = True,
         confirm_validation: bool = True,
@@ -111,6 +115,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         self._lab_id = lab_id
         self._request = request
         self._profile = profile or DeploymentProfile(provider="aws", region="eu-west-1")
+        self._start_from_phase: BuildPhase = start_from_phase
         self._auto_deploy = auto_deploy
         self._confirm_deploy = confirm_deploy
         self._confirm_validation = confirm_validation
@@ -155,17 +160,99 @@ class BuildLabFlow(Flow[BuildFlowState]):
         except (OSError, ValueError):
             return {}
 
+    def _save_checkpoint(self, completed_phase: str | None = None) -> None:
+        if completed_phase and completed_phase not in self.state.completed_phases:
+            self.state.completed_phases.append(completed_phase)
+        payload = {
+            "lab_id": self._lab_id,
+            "request": self.state.request,
+            "profile": self._profile.model_dump(mode="json"),
+            "completed_phases": list(self.state.completed_phases),
+            "spec_path": self.state.spec_path,
+            "spec_hash": self.state.spec_hash,
+            "fix_context": self.state.fix_context,
+            "infra_design": self.state.infra_design,
+            "ctf_design": self.state.ctf_design,
+            "design_validation": self.state.design_validation,
+            "spec_result": self.state.spec_result,
+            "vuln_result": self.state.vuln_result,
+            "generated_dir": self.state.generated_dir,
+            "terraform_dir": self.state.terraform_dir,
+            "ansible_dir": self.state.ansible_dir,
+            "artifacts": self.state.artifacts,
+            "monitor_diagnosis": self.state.monitor_diagnosis,
+            "validation_report": self.state.validation_report,
+        }
+        save_build_checkpoint(self._repo_root, self._lab_id, payload)
+
+    def _hydrate_from_checkpoint(self) -> bool:
+        ck = load_build_checkpoint(self._repo_root, self._lab_id)
+        if not ck:
+            return False
+        if not self.state.request and ck.get("request"):
+            self.state.request = str(ck["request"])
+            self._request = self.state.request
+        for fld in (
+            "spec_path",
+            "spec_hash",
+            "fix_context",
+            "infra_design",
+            "ctf_design",
+            "design_validation",
+            "spec_result",
+            "vuln_result",
+            "generated_dir",
+            "terraform_dir",
+            "ansible_dir",
+            "artifacts",
+            "monitor_diagnosis",
+            "validation_report",
+        ):
+            val = ck.get(fld)
+            if val is not None and val != "":
+                setattr(self.state, fld, val)
+        # Keep only completed phases strictly before the resume point
+        start_idx = BUILD_PHASES.index(self._start_from_phase)
+        prior = set(BUILD_PHASES[:start_idx])
+        self.state.completed_phases = [p for p in (ck.get("completed_phases") or []) if p in prior]
+        for ph in BUILD_PHASES[:start_idx]:
+            self._emit_phase(ph, "done", "Restaurado desde checkpoint guardado")
+        return True
+
     @start()
     def init_build(self) -> str:
         self.state.lab_id = self._lab_id
         self.state.request = self._request
+        self.state.start_from_phase = self._start_from_phase
         self.state.auto_deploy = self._auto_deploy
         self.state.spec_path = f"specs/{self._lab_id}.spec.yml"
         self.state.status = "running"
-        self._emit(EventType.RUN_STARTED, task=f"build lab {self._lab_id}", lab_id=self._lab_id)
-        return "design"
+        task_label = (
+            f"build lab {self._lab_id} (desde fase {self._start_from_phase})"
+            if self._start_from_phase != "design"
+            else f"build lab {self._lab_id}"
+        )
+        self._emit(EventType.RUN_STARTED, task=task_label, lab_id=self._lab_id)
+        if self._start_from_phase != "design":
+            loaded = self._hydrate_from_checkpoint()
+            if not loaded and self._start_from_phase == "architecture":
+                self.state.status = "failed"
+                self.state.error = "No hay checkpoint previo de la fase de Diseño para reanudar desde Arquitectura"
+                self._emit_phase("architecture", "failed", self.state.error)
+                return "do_report"
+        return self._start_from_phase
 
-    @listen(init_build)
+    @router(init_build)
+    def route_from_start(self, phase: str) -> str:
+        return {
+            "design": "do_design",
+            "architecture": "do_architect_and_translate",
+            "deploy": "do_validation_crew",
+            "validation": "do_validation_only",
+            "reporting": "do_report",
+        }.get(phase, "do_report")
+
+    @listen("do_design")
     def run_design_and_validate(self) -> str:
         """Run design_crew -> architect_crew.design_validator with bounded conflict-resolution loop."""
         while True:
@@ -251,6 +338,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                         "missing_prerequisites": val_rep.missing_prerequisites,
                     }
                 )
+                self._save_checkpoint("design")
                 return "compatible"
 
             if self.state.design_attempt > self.state.max_design_retries:
@@ -405,6 +493,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 self._emit_phase("architecture", "failed", self.state.error)
                 return "done"
 
+        self._save_checkpoint("architecture")
         self._emit_phase("architecture", "done", f"Arquitectura compilada en {self.state.generated_dir}")
         if not self.state.auto_deploy:
             self._emit_phase("deploy", "skipped", "Despliegue automático desactivado")
@@ -493,6 +582,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 return "done"
 
             if diag.deployed_ok:
+                self._save_checkpoint("deploy")
                 self._emit_phase("deploy", "done", f"Despliegue de {self._lab_id} completado correctamente")
                 break
 
@@ -533,6 +623,13 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 self._emit_phase("deploy", "failed", self.state.error)
                 return "done"
 
+        return self._run_validation_phase()
+
+    @listen("do_validation_only")
+    def run_validation_only_phase(self) -> str:
+        return self._run_validation_phase()
+
+    def _run_validation_phase(self) -> str:
         # Phase 4: Validación — ask human confirmation before running live exploitability probes
         if self._confirm_validation and self._approval_gate is not None:
             self._emit_phase(
@@ -589,9 +686,11 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 lab_dir.mkdir(parents=True, exist_ok=True)
                 (lab_dir / "validation-final.json").write_text(val.model_dump_json(indent=2) + "\n", encoding="utf-8")
                 self.state.status = "completed" if val.overall_status == "passed" else "completed_with_findings"
+                self._save_checkpoint("validation")
                 self._emit_phase("validation", "done", f"Validación finalizada: {val.overall_status}")
             else:
                 self.state.status = "completed"
+                self._save_checkpoint("validation")
                 self._emit_phase("validation", "done", "Validación finalizada")
         except Exception as exc:  # noqa: BLE001
             self.state.status = "failed"
@@ -599,7 +698,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
             self._emit_phase("validation", "failed", self.state.error)
         return "done"
 
-    @listen(or_("do_report", run_validation_crew))
+    @listen(or_("do_report", run_validation_crew, run_validation_only_phase))
     def write_final_report(self) -> BuildFlowState:
         if self.state.report is not None:
             return self.state
@@ -642,6 +741,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         out_dir = self._repo_root / "generated" / self._lab_id / "reports"
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f"{rtype}.md").write_text(rep.markdown, encoding="utf-8")
+        self._save_checkpoint("reporting")
         self._emit_phase("reporting", "done", rep.title)
 
         if self.state.status == "failed":

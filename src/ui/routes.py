@@ -296,6 +296,8 @@ async def lab_create_page(request: Request, session: SessionDep, principal: UIPr
         version=_version([]),
         lab_names={},
         has_report=False,
+        checkpoint=None,
+        resumable={},
         specs=specs,
         cloud_defaults=_cloud_defaults(settings.repo_root),
         brains=brains_list,
@@ -366,6 +368,58 @@ async def start_lab_creation(
     return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
 
 
+@router.post("/ui/labs/{lab_id}/create/resume")
+async def resume_lab_creation(
+    lab_id: uuid.UUID,
+    session: SessionDep,
+    principal: UIPrincipal,
+    settings: SettingsDep,
+    runner: RunnerDep,
+    start_from_phase: Annotated[str, Form()],
+) -> Response:
+    """Resume or restart a lab creation run from a chosen phase using saved checkpoints."""
+    from core.checkpoints import BUILD_PHASES, load_build_checkpoint, resumable_phases
+
+    phase = start_from_phase.strip().lower()
+    if phase not in BUILD_PHASES:
+        return flash_response(f"fase desconocida: {phase}")
+    lab = await repo.get_lab(session, principal.tenant, lab_id)
+    avail = resumable_phases(settings.repo_root, lab.name, lab_state=lab.state.value)
+    if not avail.get(phase):
+        return flash_response(f"no hay checkpoint guardado para reanudar desde la fase '{phase}'")
+
+    # On an already deployed/validated lab, dispatch validation/reporting to their dedicated agents
+    if lab.state in (LabState.DEPLOYED, LabState.VALIDATED):
+        if phase == "validation":
+            run = await runner.start(principal, "purple-validator", lab_id=lab.id)
+            return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
+        if phase == "reporting":
+            run = await runner.start(principal, "report-writer", lab_id=lab.id, instructions="current_state")
+            return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
+        return flash_response(
+            f"el lab está en estado '{lab.state.value}': solo puedes reanudar Validación o Reporting (o usar Modificación en caliente)"
+        )
+
+    ck = load_build_checkpoint(settings.repo_root, lab.name) or {}
+    prof = ck.get("profile") if isinstance(ck.get("profile"), dict) else {}
+    profile_hdr: dict[str, Any] = {
+        "provider": prof.get("provider") or lab.cloud or "aws",
+        "start_from_phase": phase,
+    }
+    for key in ("region", "auto_shutdown", "budget_alert_usd"):
+        if prof.get(key) not in (None, ""):
+            profile_hdr[key] = prof[key]
+    full_instructions = f"[PROFILE]{json.dumps(profile_hdr, ensure_ascii=False)}\n"
+
+    run = await runner.start(
+        principal,
+        "lab-creator",
+        lab_id=lab.id,
+        instructions=full_instructions,
+    )
+    return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
+
+
 @router.get("/labs/{lab_id}/create", response_class=HTMLResponse)
 async def lab_creation_status_page(
     lab_id: uuid.UUID,
@@ -375,6 +429,8 @@ async def lab_creation_status_page(
     settings: SettingsDep,
     run: uuid.UUID | None = None,
 ):
+    from core.checkpoints import load_build_checkpoint, resumable_phases
+
     lab = await repo.get_lab(session, principal.tenant, lab_id)
     runs = await repo.list_runs(session, principal.tenant, lab_id=lab_id)
     selected_run = None
@@ -389,6 +445,8 @@ async def lab_creation_status_page(
     active = bool(selected_run and not selected_run.status.is_terminal)
     lab_dir = settings.repo_root / "generated" / lab.name
     has_report = (lab_dir / "lab-report.md").is_file() or any((lab_dir / "reports").glob("*.md"))
+    checkpoint = load_build_checkpoint(settings.repo_root, lab.name)
+    resumable = resumable_phases(settings.repo_root, lab.name, lab_state=lab.state.value)
 
     effective_settings = await integrations.tenant_agent_settings(
         session, principal.tenant, request.app.state.cipher, settings
@@ -409,6 +467,8 @@ async def lab_creation_status_page(
         version=_version(pending),
         lab_names={lab.id: lab.name},
         has_report=has_report,
+        checkpoint=checkpoint,
+        resumable=resumable,
         specs=[],
         cloud_defaults=_cloud_defaults(settings.repo_root),
         brains=brains_list,
@@ -426,6 +486,8 @@ async def lab_creation_phases_partial(
     principal: UIPrincipal,
     settings: SettingsDep,
 ):
+    from core.checkpoints import load_build_checkpoint, resumable_phases
+
     lab = await repo.get_lab(session, principal.tenant, lab_id)
     run = await repo.get_run(session, principal.tenant, run_id)
     events = await repo.list_events(session, principal.tenant, run_id, limit=100_000)
@@ -440,6 +502,8 @@ async def lab_creation_phases_partial(
         phases=lab_flow.creation_phases(events, run_status=run.status.value),
         active=not run.status.is_terminal,
         has_report=has_report,
+        checkpoint=load_build_checkpoint(settings.repo_root, lab.name),
+        resumable=resumable_phases(settings.repo_root, lab.name, lab_state=lab.state.value),
     )
 
 

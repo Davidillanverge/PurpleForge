@@ -23,6 +23,7 @@ def run_build_flow(
     request: str,
     *,
     profile: DeploymentProfile | None = None,
+    start_from_phase: str = "design",
     auto_deploy: bool = False,
     confirm_deploy: bool = True,
     confirm_validation: bool = True,
@@ -38,6 +39,7 @@ def run_build_flow(
         lab_id,
         request,
         profile=profile,
+        start_from_phase=start_from_phase,  # type: ignore[arg-type]
         auto_deploy=auto_deploy,
         confirm_deploy=confirm_deploy,
         confirm_validation=confirm_validation,

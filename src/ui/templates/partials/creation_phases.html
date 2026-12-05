@@ -48,6 +48,30 @@
       </div>
     {% endif %}
 
+    {% if lab and not active %}
+    <div class="pf-plan-box mt-2">
+      <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
+        <span class="text-[11px] uppercase tracking-wider text-term-dim">Reanudar / reiniciar desde una fase (checkpoints guardados)</span>
+        {% if checkpoint and checkpoint.get("completed_phases") %}
+        <span class="text-[11px] text-green-300">✔ guardadas: {{ checkpoint.completed_phases|join(", ") }}</span>
+        {% endif %}
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        {% for p in phases %}
+        {% set can_resume = resumable.get(p.key, False) %}
+        <form hx-post="/ui/labs/{{ lab.id }}/create/resume" hx-swap="none">
+          <input type="hidden" name="start_from_phase" value="{{ p.key }}">
+          <button class="{{ 'pf-btn-secondary pf-btn-xs' if can_resume else 'pf-btn-secondary pf-btn-xs' }}" type="submit"
+                  {% if not can_resume %}disabled title="Completa la fase anterior para desbloquear este punto de reanudación"{% else %}title="Ejecutar desde {{ p.label }} usando el checkpoint guardado"{% endif %}
+                  hx-disabled-elt="this">
+            ↻ {{ p.label }}
+          </button>
+        </form>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+
     {% if lab and run and not active %}
     <div class="flex flex-wrap items-center gap-2 pt-2">
       <a href="/labs/{{ lab.id }}" class="pf-btn-primary">ver laboratorio</a>
