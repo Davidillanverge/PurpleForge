@@ -138,5 +138,6 @@ class ApprovalStatus(str, Enum):
 
 class ProviderKind(str, Enum):
     ANTHROPIC = "anthropic"
+    OPENAI = "openai"
     GEMINI = "gemini"
     OLLAMA = "ollama"

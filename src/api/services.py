@@ -311,6 +311,15 @@ def env_providers() -> tuple[list[EnvProvider], str | None]:
                     key_set=bool(st.anthropic_api_key),
                 )
             )
+        elif name == "openai":
+            rows.append(
+                EnvProvider(
+                    name=name,
+                    model=st.openai_model,
+                    endpoint=st.openai_base_url,
+                    key_set=bool(st.openai_api_key),
+                )
+            )
         elif name == "gemini":
             rows.append(
                 EnvProvider(
@@ -388,7 +397,11 @@ async def brains(session: AsyncSession, principal: Principal, settings: AppSetti
     if not await repo.list_provider_configs(session, principal.tenant, enabled_only=True):
         try:
             st = LLMSettings()
-            keyed = {"anthropic": st.anthropic_api_key, "gemini": st.gemini_api_key}
+            keyed = {
+                "anthropic": st.anthropic_api_key,
+                "openai": st.openai_api_key,
+                "gemini": st.gemini_api_key,
+            }
             if not [n for n in st.providers if n not in keyed or keyed[n]]:
                 crew_reason = "no LLM API provider configured (set a key in .env or add one under providers)"
         except ValueError as exc:

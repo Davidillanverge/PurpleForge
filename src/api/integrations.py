@@ -360,10 +360,70 @@ INTEGRATIONS: tuple[Integration, ...] = (
             Field("PF_VM_SIZE", "SKU / tipo de VM", placeholder="(auto-sizing: el más barato)"),
         ),
     ),
+    Integration(
+        "agent_defaults",
+        "Agentes — valores por defecto",
+        "agents",
+        "Cerebro predeterminado para las ejecuciones y tiempo máximo de espera de aprobaciones humanas.",
+        (
+            Field(
+                "PF_AGENT_BRAIN",
+                "cerebro por defecto",
+                placeholder="crewai",
+                help="valores válidos: crewai | claude-subscription | copilot-subscription",
+            ),
+            Field(
+                "PF_APPROVAL_TIMEOUT_SECONDS",
+                "timeout de aprobaciones (s)",
+                placeholder="3600",
+                help="tiempo hasta que una aprobación pendiente caduca (denegada por defecto)",
+            ),
+        ),
+    ),
+    Integration(
+        "claude_cli",
+        "Claude Code (suscripción)",
+        "agents",
+        "Token OAuth (`claude setup-token`) y modelo para ejecutar agentes con tu suscripción Pro/Max sin API key.",
+        (
+            Field(
+                "CLAUDE_CODE_OAUTH_TOKEN",
+                "OAuth token",
+                secret=True,
+                help="generado con `claude setup-token`; vacío = sesión local de `claude`",
+            ),
+            Field("PF_CLAUDE_MODEL", "modelo", placeholder="sonnet"),
+            Field("PF_CLAUDE_WALL_SECONDS", "límite de tiempo (s)", placeholder="7200"),
+        ),
+    ),
+    Integration(
+        "copilot_cli",
+        "GitHub Copilot (suscripción)",
+        "agents",
+        "Token de GitHub y modelo para ejecutar agentes con tu asiento de GitHub Copilot CLI.",
+        (
+            Field(
+                "COPILOT_GITHUB_TOKEN",
+                "GitHub token",
+                secret=True,
+                help="OAuth o fine-grained PAT; vacío = sesión local de `copilot login`",
+            ),
+            Field("PF_COPILOT_MODEL", "modelo", placeholder="claude-sonnet-4.6"),
+            Field("PF_COPILOT_WALL_SECONDS", "límite de tiempo (s)", placeholder="7200"),
+        ),
+    ),
 )
 
 BY_NAME: dict[str, Integration] = {i.name: i for i in INTEGRATIONS}
-GROUP_LABELS = {"infra": "infraestructura", "detect": "DETECT (telemetría)", "bas": "BAS", "general": "general"}
+GROUP_LABELS = {
+    "infra": "infraestructura",
+    "detect": "DETECT (telemetría)",
+    "bas": "BAS",
+    "agents": "agentes y suscripciones",
+    "general": "general",
+}
+DEPLOY_GROUPS = frozenset({"infra", "detect", "bas", "general"})
+AGENT_GROUPS = frozenset({"agents"})
 
 
 def get(name: str) -> Integration:
@@ -387,6 +447,15 @@ def check_value(f: Field, value: str) -> str:
         raise IntegrationInputError(f"{f.label}: no puede contener saltos de línea")
     if "\x00" in value:
         raise IntegrationInputError(f"{f.label}: contiene bytes nulos")
+    if value and f.env == "PF_AGENT_BRAIN" and value not in ("crewai", "claude-subscription", "copilot-subscription"):
+        raise IntegrationInputError(f"{f.label}: debe ser crewai, claude-subscription o copilot-subscription")
+    if value and f.env in ("PF_APPROVAL_TIMEOUT_SECONDS", "PF_CLAUDE_WALL_SECONDS", "PF_COPILOT_WALL_SECONDS"):
+        try:
+            num = float(value)
+        except ValueError:
+            raise IntegrationInputError(f"{f.label}: debe ser un número positivo") from None
+        if num <= 0:
+            raise IntegrationInputError(f"{f.label}: debe ser mayor que 0")
     return value
 
 
@@ -449,14 +518,65 @@ def config_env(
     return out
 
 
-async def tenant_env(session: AsyncSession, tenant: str, cipher: SecretCipher | None) -> dict[str, str | None]:
-    """The env overlay of every enabled integration of a tenant (see ``apply``)."""
+async def tenant_env(
+    session: AsyncSession,
+    tenant: str,
+    cipher: SecretCipher | None,
+    *,
+    groups: frozenset[str] = DEPLOY_GROUPS,
+) -> dict[str, str | None]:
+    """The env overlay of enabled integrations of a tenant in ``groups`` (deploy groups by default).
+
+    Restricting the default to ``DEPLOY_GROUPS`` guarantees CLI subscription tokens
+    (``CLAUDE_CODE_OAUTH_TOKEN``, ``COPILOT_GITHUB_TOKEN``) never leak into ``forge deploy``.
+    """
     out: dict[str, str | None] = {}
     for cfg in await repo.list_integration_configs(session, tenant, enabled_only=True):
         integ = BY_NAME.get(cfg.name)
-        if integ is not None:
+        if integ is not None and integ.group in groups:
             out.update(config_env(integ, cfg, cipher, tenant))
     return out
+
+
+async def tenant_agent_settings(
+    session: AsyncSession,
+    tenant: str,
+    cipher: SecretCipher | None,
+    base: Any,
+) -> Any:
+    """Overlay UI-configured agent/subscription settings (``AGENT_GROUPS``) onto ``AppSettings``."""
+    from pydantic import SecretStr
+
+    overlay = await tenant_env(session, tenant, cipher, groups=AGENT_GROUPS)
+    if not overlay:
+        return base
+    updates: dict[str, Any] = {}
+    if overlay.get("PF_AGENT_BRAIN") in ("crewai", "claude-subscription", "copilot-subscription"):
+        updates["agent_brain"] = overlay["PF_AGENT_BRAIN"]
+    if overlay.get("PF_APPROVAL_TIMEOUT_SECONDS"):
+        try:
+            updates["approval_timeout_seconds"] = float(str(overlay["PF_APPROVAL_TIMEOUT_SECONDS"]))
+        except ValueError:
+            pass
+    if overlay.get("CLAUDE_CODE_OAUTH_TOKEN"):
+        updates["claude_oauth_token"] = SecretStr(str(overlay["CLAUDE_CODE_OAUTH_TOKEN"]))
+    if overlay.get("PF_CLAUDE_MODEL"):
+        updates["claude_model"] = str(overlay["PF_CLAUDE_MODEL"])
+    if overlay.get("PF_CLAUDE_WALL_SECONDS"):
+        try:
+            updates["claude_wall_seconds"] = float(str(overlay["PF_CLAUDE_WALL_SECONDS"]))
+        except ValueError:
+            pass
+    if overlay.get("COPILOT_GITHUB_TOKEN"):
+        updates["copilot_github_token"] = SecretStr(str(overlay["COPILOT_GITHUB_TOKEN"]))
+    if overlay.get("PF_COPILOT_MODEL"):
+        updates["copilot_model"] = str(overlay["PF_COPILOT_MODEL"])
+    if overlay.get("PF_COPILOT_WALL_SECONDS"):
+        try:
+            updates["copilot_wall_seconds"] = float(str(overlay["PF_COPILOT_WALL_SECONDS"]))
+        except ValueError:
+            pass
+    return base.model_copy(update=updates) if updates else base
 
 
 async def load_tenant_env(

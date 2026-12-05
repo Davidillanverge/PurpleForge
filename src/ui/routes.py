@@ -121,14 +121,17 @@ async def _lab_ctx(request: Request, session: Any, principal: Principal, lab_id:
     busy_steps = (
         forge_steps(await repo.list_events(session, principal.tenant, busy_run.id, limit=100_000)) if busy_run else []
     )
+    effective_settings = await integrations.tenant_agent_settings(
+        session, principal.tenant, request.app.state.cipher, settings
+    )
     return {
         "lab": lab,
         "transitions": transitions,
         "runs": runs,
         "agents": list(request.app.state.runner.registry.values()),
         "manifest": services.load_manifest_summary(settings.repo_root, lab.name) if lab.spec_path else None,
-        "brains": await services.brains(session, principal, settings),
-        "default_brain": settings.agent_brain,
+        "brains": await services.brains(session, principal, effective_settings),
+        "default_brain": effective_settings.agent_brain,
         "lab_usage": await repo.usage_total(session, principal.tenant, lab_id=lab_id),
         "lab_usage_by_agent": await repo.usage_by_agent(session, principal.tenant, lab_id=lab_id),
         "forge_actions": {a.name: a for a in available_actions(lab.state)},
@@ -183,6 +186,10 @@ async def logout(principal: UIPrincipal) -> Response:
 async def dashboard(request: Request, session: SessionDep, principal: UIPrincipal, settings: SettingsDep):
     specs_dir = settings.repo_root / "specs"
     specs = sorted(f"specs/{p.name}" for p in specs_dir.glob("*.yml")) if specs_dir.is_dir() else []
+    effective_settings = await integrations.tenant_agent_settings(
+        session, principal.tenant, request.app.state.cipher, settings
+    )
+    brains_list = await services.brains(session, principal, effective_settings)
     return render(
         request,
         "dashboard.html",
@@ -193,8 +200,9 @@ async def dashboard(request: Request, session: SessionDep, principal: UIPrincipa
         active_runs=await repo.count_active_runs(session, principal.tenant),
         specs=specs,
         lab_free_agents=[a for a in request.app.state.runner.registry.values() if not a.requires_lab],
-        brains=await services.brains(session, principal, settings),
-        default_brain=settings.agent_brain,
+        brains=brains_list,
+        has_any_brain=any(b.available for b in brains_list),
+        default_brain=effective_settings.agent_brain,
         usage_total=await repo.usage_total(session, principal.tenant),
         usage_by_lab=await repo.usage_by_lab(session, principal.tenant),
     )
@@ -584,14 +592,17 @@ async def decide(
 
 
 @router.get("/settings/providers", response_class=HTMLResponse)
-async def providers_page(request: Request, session: SessionDep, principal: UIPrincipal):
+async def providers_page(request: Request, session: SessionDep, principal: UIPrincipal, edit: str | None = None):
     env_rows, env_error = services.env_providers()
+    providers_list = await repo.list_provider_configs(session, principal.tenant)
+    editing = next((p for p in providers_list if p.name == edit), None) if edit else None
     return render(
         request,
         "providers.html",
         principal,
         nav_active="providers",
-        providers=await repo.list_provider_configs(session, principal.tenant),
+        providers=providers_list,
+        editing=editing,
         kinds=[k.value for k in ProviderKind],
         cipher_ready=request.app.state.cipher is not None,
         env_rows=env_rows,
@@ -650,6 +661,27 @@ async def save_provider(
 async def test_env_provider(name: str, request: Request, principal: UIPrincipal):
     result = await services.test_env_provider(name)
     return render(request, "partials/provider_test.html", principal, result=result)
+
+
+@router.post("/ui/providers/{name}/toggle")
+async def toggle_provider(name: str, session: SessionDep, principal: UIPrincipal) -> Response:
+    try:
+        cfg = await repo.get_provider_config(session, principal.tenant, name)
+    except repo.NotFound:
+        return flash_response(f"proveedor {name!r} no encontrado")
+    await repo.upsert_provider_config(
+        session,
+        principal.tenant,
+        name=cfg.name,
+        kind=cfg.kind,
+        model=cfg.model,
+        enabled=not cfg.enabled,
+        priority=cfg.priority,
+        base_url=cfg.base_url,
+        timeout_seconds=cfg.timeout_seconds,
+        options=cfg.options,
+    )
+    return hx_redirect("/settings/providers")
 
 
 @router.post("/ui/providers/{name}/delete")

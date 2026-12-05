@@ -122,20 +122,23 @@ class AgentRunner:
         if spec.requires_lab and lab_id is None:
             raise AgentPreconditionError(f"agent {agent} needs a lab")
         tenant = principal.tenant
-        brain = brain or self.settings.agent_brain
-        if brain not in BRAINS:
+        if brain is not None and brain not in BRAINS:
             raise AgentPreconditionError(f"unknown brain {brain!r}; available: {', '.join(BRAINS)}")
-        cli = CLI_BRAINS.get(brain)
-        if cli is not None:
-            reason = cli.availability(self.settings)
-            if reason:
-                raise AgentPreconditionError(f"{cli.label} unavailable: {reason}")
 
-        # 1) check the lab and build the LLM; 2) prepare (preconditions) outside any transaction
+        # 1) check the lab, resolve tenant settings (UI over .env), and build the LLM
         crew_llm = None
         crew_provider: str | None = None
         crew_model: str | None = None
         async with transaction(self.sessionmaker) as s:
+            effective_settings = await integrations.tenant_agent_settings(s, tenant, self.cipher, self.settings)
+            chosen_brain = brain or effective_settings.agent_brain
+            if chosen_brain not in BRAINS:
+                raise AgentPreconditionError(f"unknown brain {chosen_brain!r}; available: {', '.join(BRAINS)}")
+            cli = CLI_BRAINS.get(chosen_brain)
+            if cli is not None:
+                reason = cli.availability(effective_settings)
+                if reason:
+                    raise AgentPreconditionError(f"{cli.label} unavailable: {reason}")
             lab = await repo.get_lab(s, tenant, lab_id) if lab_id else None
             if lab is not None:
                 self._check_state(spec, lab.state)
@@ -163,7 +166,7 @@ class AgentRunner:
             prepared = spec.prepare(
                 AgentContext(
                     llm=llm,
-                    repo_root=self.settings.repo_root,
+                    repo_root=effective_settings.repo_root,
                     on_event=self._event_sink(tenant),
                     approver=self._approver(tenant),
                     lab=lab,
@@ -172,7 +175,7 @@ class AgentRunner:
                     crew_llm=crew_llm,
                     crew_provider=crew_provider,
                     crew_model=crew_model,
-                    approval_timeout_seconds=self.settings.approval_timeout_seconds,
+                    approval_timeout_seconds=effective_settings.approval_timeout_seconds,
                 )
             )
         except Exception:
@@ -210,19 +213,27 @@ class AgentRunner:
             raise
 
         if cli is not None:
-            prepared = self._via_cli(cli, tenant, spec, prepared)
+            prepared = self._via_cli(cli, tenant, spec, prepared, effective_settings)
         self._tasks[run.id] = asyncio.create_task(
             self._execute(tenant, spec, prepared, run.id, lab_id, llm), name=f"agent-run-{run.id}"
         )
         return run
 
-    def _via_cli(self, cli: type[CliBrain], tenant: str, spec: AgentSpec, prepared: PreparedRun) -> PreparedRun:
+    def _via_cli(
+        self,
+        cli: type[CliBrain],
+        tenant: str,
+        spec: AgentSpec,
+        prepared: PreparedRun,
+        effective_settings: AppSettings | None = None,
+    ) -> PreparedRun:
         """Same agent, same toolset/lanes/gate/outcome — only the brain changes."""
+        settings = effective_settings or self.settings
         try:
-            definition = load_agent_definition(self.settings.repo_root, spec.name)
+            definition = load_agent_definition(settings.repo_root, spec.name)
         except (FileNotFoundError, ValueError) as exc:
             raise AgentPreconditionError(f"{spec.name} can't run on {cli.label}: {exc}") from exc
-        brain = cli(self.settings, self.sessionmaker, tenant, cipher=self.cipher)
+        brain = cli(settings, self.sessionmaker, tenant, cipher=self.cipher)
         brief = prepared.task
 
         def execute(run_id: str) -> Any:

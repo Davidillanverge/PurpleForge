@@ -1,16 +1,20 @@
 {% extends "base.html" %}
 {% block title %}integraciones{% endblock %}
 {% block content %}
-<h1 class="prompt mb-2 text-lg">integrations --list</h1>
-<p class="mb-6 max-w-3xl text-term-dim">Credenciales y endpoints que usan los despliegues (deploy/stop/start/teardown,
-  desde la UI, los agentes o MCP). Por campo: <span class="text-term-fg">lo guardado aquí</span> gana sobre
+<div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+  <h1 class="prompt text-lg">integrations --list</h1>
+  <a href="/settings/providers" class="text-xs text-cyan-300 hover:underline">→ ir a proveedores LLM (API keys)</a>
+</div>
+<p class="mb-6 max-w-3xl text-term-dim">Credenciales, tokens de suscripción y endpoints de despliegue (cloud, telemetría, BAS y agentes).
+  Por campo: <span class="text-term-fg">lo guardado aquí</span> gana sobre
   <span class="text-term-fg">.env</span>; lo que dejes vacío sigue saliendo de <span class="text-term-fg">.env</span>.
   Una integración deshabilitada no aporta nada. Los secretos se cifran en reposo y nunca se vuelven a mostrar.</p>
 
 {% if not cipher_ready %}
 <div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
-  ⚠ PF_SECRET_KEY no está configurada en el servidor: puedes guardar campos no secretos, pero no secretos
-  (se cifran en reposo con ella).
+  <p class="font-bold">⚠ PF_SECRET_KEY no está configurada en el servidor</p>
+  <p class="mt-1 text-xs">Puedes guardar campos no secretos, pero no secretos ni tokens cifrados hasta definir <code class="text-term-fg">PF_SECRET_KEY</code>:</p>
+  <pre class="mt-2 overflow-x-auto rounded bg-black/40 px-3 py-1.5 text-xs text-term-fg">python3 -c "import secrets; print('PF_SECRET_KEY=' + secrets.token_urlsafe(48))"</pre>
 </div>
 {% endif %}
 

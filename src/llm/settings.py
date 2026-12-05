@@ -12,14 +12,15 @@ from typing import Annotated
 from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
-from llm import anthropic_provider, gemini_provider, ollama_provider
+from llm import anthropic_provider, gemini_provider, ollama_provider, openai_provider
 from llm.anthropic_provider import AnthropicProvider
 from llm.gemini_provider import GeminiProvider
 from llm.ollama_provider import OllamaProvider
+from llm.openai_provider import OpenAIProvider
 from llm.pool import FailoverCallback, LLMPool
 from llm.provider import LLMProvider
 
-KNOWN_PROVIDERS = ("anthropic", "gemini", "ollama")
+KNOWN_PROVIDERS = ("anthropic", "openai", "gemini", "ollama")
 
 
 class LLMSettings(BaseSettings):
@@ -34,6 +35,13 @@ class LLMSettings(BaseSettings):
     anthropic_model: str = anthropic_provider.DEFAULT_MODEL
     anthropic_base_url: str | None = None
     anthropic_timeout: float = 120.0
+
+    openai_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("PF_LLM_OPENAI_API_KEY", "OPENAI_API_KEY")
+    )
+    openai_model: str = openai_provider.DEFAULT_MODEL
+    openai_base_url: str | None = None
+    openai_timeout: float = 120.0
 
     gemini_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("PF_LLM_GEMINI_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY")
@@ -75,6 +83,14 @@ def build_provider(name: str, settings: LLMSettings) -> LLMProvider:
             base_url=settings.anthropic_base_url,
             timeout=settings.anthropic_timeout,
         )
+    if name == "openai":
+        okey = settings.openai_api_key.get_secret_value() if settings.openai_api_key else None
+        return OpenAIProvider(
+            api_key=okey,
+            model=settings.openai_model,
+            base_url=settings.openai_base_url,
+            timeout=settings.openai_timeout,
+        )
     if name == "gemini":
         gkey = settings.gemini_api_key.get_secret_value() if settings.gemini_api_key else None
         return GeminiProvider(
@@ -98,11 +114,15 @@ def build_pool(settings: LLMSettings | None = None, *, on_failover: FailoverCall
     (anthropic, gemini) are skipped when their key is missing, so a key-less dev
     box falls back to Ollama only."""
     settings = settings or LLMSettings()
-    keyed = {"anthropic": settings.anthropic_api_key, "gemini": settings.gemini_api_key}
+    keyed = {
+        "anthropic": settings.anthropic_api_key,
+        "openai": settings.openai_api_key,
+        "gemini": settings.gemini_api_key,
+    }
     names = [n for n in settings.providers if n not in keyed or keyed[n]]
     if not names:
         raise ValueError(
-            "no usable LLM provider: set ANTHROPIC_API_KEY / GEMINI_API_KEY or add 'ollama' to PF_LLM_PROVIDERS"
+            "no usable LLM provider: configure one in UI (/settings/providers) or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY"
         )
     return LLMPool(
         [build_provider(n, settings) for n in names],

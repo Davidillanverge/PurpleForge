@@ -1,15 +1,123 @@
 {% extends "base.html" %}
 {% block title %}proveedores{% endblock %}
 {% block content %}
-<h1 class="prompt mb-2 text-lg">providers --list</h1>
-<p class="mb-6 max-w-3xl text-term-dim">Los agentes usan los proveedores en orden, con failover automático.
-  Si el tenant tiene proveedores propios (tabla de abajo) se usan esos; si no, los del entorno (<span class="text-term-fg">.env</span>).</p>
+<div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
+  <h1 class="prompt text-lg">providers --list</h1>
+  <a href="/settings/integrations" class="text-xs text-cyan-300 hover:underline">→ ir a integraciones (cloud, telemetría y suscripciones)</a>
+</div>
+<p class="mb-6 max-w-3xl text-term-dim">Configura aquí tus proveedores LLM y sus API keys (Anthropic, OpenAI / OpenAI-compatible, Gemini u Ollama).
+  Los agentes usan los proveedores habilitados por orden de prioridad, con failover automático.
+  Las API keys se cifran en reposo con <span class="text-term-fg">PF_SECRET_KEY</span> y nunca se vuelven a mostrar.</p>
 
-<section class="panel mb-6 overflow-x-auto">
+{% if not cipher_ready %}
+<div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
+  <p class="font-bold">⚠ PF_SECRET_KEY no está configurada en el servidor</p>
+  <p class="mt-1 text-xs">No se pueden guardar API keys cifradas hasta definir <code class="text-term-fg">PF_SECRET_KEY</code> en el entorno (≥ 32 caracteres aleatorios). Genera una clave con:</p>
+  <pre class="mt-2 overflow-x-auto rounded bg-black/40 px-3 py-1.5 text-xs text-term-fg">python3 -c "import secrets; print('PF_SECRET_KEY=' + secrets.token_urlsafe(48))"</pre>
+</div>
+{% endif %}
+
+<div class="mb-8 grid gap-6 lg:grid-cols-[1fr_25rem]">
+  <section class="panel overflow-x-auto">
+    <div class="panel-title flex items-center justify-between">
+      <span>configurados en la UI (base de datos)</span>
+      {% if providers %}<span class="normal-case tracking-normal text-green-300">● prioridad sobre .env</span>
+      {% else %}<span class="normal-case tracking-normal text-term-dim">○ sin configurar (usa .env si existe)</span>{% endif %}
+    </div>
+    <table class="table">
+      <thead><tr><th>prio</th><th>nombre</th><th>tipo</th><th>modelo</th><th>endpoint</th><th>key</th><th></th></tr></thead>
+      <tbody id="provider-rows">
+        {% for p in providers %}
+        <tr class="{{ '' if p.enabled else 'opacity-50' }}">
+          <td>{{ p.priority }}</td>
+          <td class="text-term-fg">{{ p.name }}{% if not p.enabled %} <span class="text-xs text-term-dim">(off)</span>{% endif %}</td>
+          <td>{{ p.kind.value }}</td>
+          <td>{{ p.model }}</td>
+          <td class="text-term-dim">{{ p.base_url or "default" }}</td>
+          <td>{% if p.has_api_key %}<span class="text-green-300">✓ cifrada</span>{% else %}<span class="text-term-dim">—</span>{% endif %}</td>
+          <td class="whitespace-nowrap text-right">
+            <a class="btn-ghost" href="/settings/providers?edit={{ p.name }}">editar</a>
+            <button class="btn-ghost" hx-post="/ui/providers/{{ p.name }}/toggle">{{ "off" if p.enabled else "on" }}</button>
+            <button class="btn-ghost" hx-post="/ui/providers/{{ p.name }}/test" hx-target="#test-{{ p.name }}" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button>
+            <button class="btn-danger" hx-post="/ui/providers/{{ p.name }}/delete" hx-confirm="¿Borrar el proveedor {{ p.name }}?">borrar</button>
+          </td>
+        </tr>
+        <tr><td colspan="7" id="test-{{ p.name }}" class="border-0 p-0"></td></tr>
+        {% else %}
+        <tr><td colspan="7" class="py-6 text-center text-term-dim">Añade un proveedor en el panel de la derecha para empezar sin tocar <code>.env</code>.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </section>
+
+  <section class="panel h-fit">
+    <div class="panel-title flex items-center justify-between">
+      <span>{{ "editar: " ~ editing.name if editing else "añadir / actualizar" }}</span>
+      {% if editing %}<a href="/settings/providers" class="normal-case tracking-normal text-xs text-term-dim hover:text-term-fg">cancelar</a>{% endif %}
+    </div>
+    <form class="space-y-3 p-4" hx-post="/ui/providers">
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="label" for="pname">nombre</label>
+          <input class="input" id="pname" name="name" required pattern="[a-z][a-z0-9_\-]{0,63}"
+            value="{{ editing.name if editing else '' }}" placeholder="openai-main · claude · local">
+        </div>
+        <div>
+          <label class="label" for="kind">tipo</label>
+          <select class="input" id="kind" name="kind">
+            {% for k in kinds %}
+            <option value="{{ k }}" {% if editing and editing.kind.value == k %}selected{% endif %}>{{ k }}</option>
+            {% endfor %}
+          </select>
+        </div>
+      </div>
+      <div>
+        <label class="label" for="model">modelo</label>
+        <input class="input" id="model" name="model" required
+          value="{{ editing.model if editing else '' }}"
+          placeholder="gpt-4o · sonnet · gemini-flash-latest · qwen3:8b">
+      </div>
+      <div class="grid grid-cols-2 gap-3">
+        <div>
+          <label class="label" for="priority">prioridad</label>
+          <input class="input" id="priority" name="priority" type="number" value="{{ editing.priority if editing else 100 }}">
+        </div>
+        <div>
+          <label class="label" for="timeout">timeout (s)</label>
+          <input class="input" id="timeout" name="timeout_seconds" type="number" step="any" min="1"
+            value="{{ editing.timeout_seconds if editing and editing.timeout_seconds is not none else '' }}" placeholder="default">
+        </div>
+      </div>
+      <div>
+        <label class="label" for="base_url">base url (opcional)</label>
+        <input class="input" id="base_url" name="base_url"
+          value="{{ editing.base_url or '' if editing else '' }}"
+          placeholder="OpenRouter / Groq / vLLM / LM Studio / http://localhost:11434">
+        <p class="mt-1 text-[11px] text-term-dim">Con tipo <code class="text-term-fg">openai</code>, cualquier endpoint compatible con OpenAI funciona indicando su <code class="text-term-fg">base_url</code>.</p>
+      </div>
+      <div>
+        <label class="label" for="api_key">api key</label>
+        <input class="input" id="api_key" name="api_key" type="password" autocomplete="off"
+          placeholder="{{ 'vacío = conservar la key guardada' if editing and editing.has_api_key else 'sk-... / AIza... (opcional para ollama/local)' }}"
+          {% if not cipher_ready %}disabled{% endif %}>
+        {% if editing and editing.has_api_key %}
+        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear_api_key" value="yes"> borrar la key guardada</label>
+        {% endif %}
+      </div>
+      <label class="flex items-center gap-2 text-xs">
+        <input type="checkbox" name="enabled" value="yes" {% if not editing or editing.enabled %}checked{% endif %}> habilitado
+      </label>
+      <button class="btn-primary" type="submit">{{ "actualizar proveedor" if editing else "guardar proveedor" }}</button>
+      <p class="text-[11px] text-term-dim">La key nunca se vuelve a mostrar: se guarda cifrada y solo la usa el servidor.</p>
+    </form>
+  </section>
+</div>
+
+<section class="panel overflow-x-auto">
   <div class="panel-title flex items-center justify-between">
-    <span>desde el entorno (.env / PF_LLM_*)</span>
-    {% if providers %}<span class="normal-case tracking-normal text-term-dim">○ inactivos: hay proveedores propios del tenant</span>
-    {% else %}<span class="normal-case tracking-normal text-green-300">● en uso</span>{% endif %}
+    <span>respaldo desde el entorno (.env / PF_LLM_*)</span>
+    {% if providers %}<span class="normal-case tracking-normal text-term-dim">○ inactivos: se usan los configurados en la UI</span>
+    {% else %}<span class="normal-case tracking-normal text-cyan-300">● en uso como fallback</span>{% endif %}
   </div>
   {% if env_error %}<div class="px-4 py-3 text-red-200">✗ configuración inválida: {{ env_error }}</div>{% endif %}
   <table class="table">
@@ -31,61 +139,4 @@
     </tbody>
   </table>
 </section>
-
-{% if not cipher_ready %}
-<div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
-  ⚠ PF_SECRET_KEY no está configurada en el servidor: no se pueden guardar API keys (se cifran en reposo con ella).
-</div>
-{% endif %}
-
-<div class="grid gap-6 lg:grid-cols-[1fr_24rem]">
-  <section class="panel overflow-x-auto">
-    <div class="panel-title">propios del tenant (base de datos)</div>
-    <table class="table">
-      <thead><tr><th>prio</th><th>nombre</th><th>tipo</th><th>modelo</th><th>endpoint</th><th>key</th><th></th></tr></thead>
-      <tbody id="provider-rows">
-        {% for p in providers %}
-        <tr class="{{ '' if p.enabled else 'opacity-50' }}">
-          <td>{{ p.priority }}</td>
-          <td class="text-term-fg">{{ p.name }}{% if not p.enabled %} <span class="text-xs text-term-dim">(off)</span>{% endif %}</td>
-          <td>{{ p.kind.value }}</td>
-          <td>{{ p.model }}</td>
-          <td class="text-term-dim">{{ p.base_url or "default" }}</td>
-          <td>{{ "✓ cifrada" if p.has_api_key else "—" }}</td>
-          <td class="whitespace-nowrap text-right">
-            <button class="btn-ghost" hx-post="/ui/providers/{{ p.name }}/test" hx-target="#test-{{ p.name }}">test <span class="htmx-indicator">…</span></button>
-            <button class="btn-danger" hx-post="/ui/providers/{{ p.name }}/delete" hx-confirm="¿Borrar el proveedor {{ p.name }}?">borrar</button>
-          </td>
-        </tr>
-        <tr><td colspan="7" id="test-{{ p.name }}" class="border-0 p-0"></td></tr>
-        {% else %}
-        <tr><td colspan="7" class="py-6 text-center text-term-dim">ninguno — se usan los del entorno (arriba)</td></tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </section>
-
-  <section class="panel h-fit">
-    <div class="panel-title">añadir / actualizar</div>
-    <form class="space-y-3 p-4" hx-post="/ui/providers">
-      <div class="grid grid-cols-2 gap-3">
-        <div><label class="label" for="pname">nombre</label><input class="input" id="pname" name="name" required pattern="[a-z][a-z0-9_\-]{0,63}" placeholder="claude"></div>
-        <div><label class="label" for="kind">tipo</label>
-          <select class="input" id="kind" name="kind">{% for k in kinds %}<option value="{{ k }}">{{ k }}</option>{% endfor %}</select></div>
-      </div>
-      <div><label class="label" for="model">modelo</label><input class="input" id="model" name="model" required placeholder="sonnet · gemini-flash-latest · qwen3:8b"></div>
-      <div class="grid grid-cols-2 gap-3">
-        <div><label class="label" for="priority">prioridad</label><input class="input" id="priority" name="priority" type="number" value="100"></div>
-        <div><label class="label" for="timeout">timeout (s)</label><input class="input" id="timeout" name="timeout_seconds" type="number" step="any" min="1" placeholder="default"></div>
-      </div>
-      <div><label class="label" for="base_url">base url</label><input class="input" id="base_url" name="base_url" placeholder="http://localhost:11434 (ollama)"></div>
-      <div><label class="label" for="api_key">api key</label>
-        <input class="input" id="api_key" name="api_key" type="password" autocomplete="off" placeholder="vacío = conservar la guardada" {% if not cipher_ready %}disabled{% endif %}>
-        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear_api_key" value="yes"> borrar la key guardada</label></div>
-      <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="yes" checked> habilitado</label>
-      <button class="btn-primary" type="submit">guardar</button>
-      <p class="text-[11px] text-term-dim">La key nunca se vuelve a mostrar: se guarda cifrada y solo la usa el servidor.</p>
-    </form>
-  </section>
-</div>
 {% endblock %}

@@ -41,6 +41,8 @@ def _crewai_model_id(kind: ProviderKind | str, model: str) -> str:
         return model
     if k == "anthropic":
         return f"anthropic/{model}"
+    if k == "openai":
+        return f"openai/{model}"
     if k == "gemini":
         return f"gemini/{model}"
     if k == "ollama":
@@ -78,8 +80,10 @@ def resolve_tenant_crew_llms(
     enabled = sorted((c for c in configs if c.enabled), key=lambda c: (c.priority, c.name))
     out: list[ResolvedCrewLLM] = []
     for cfg in enabled:
-        # Skip cloud providers that require a key if none is stored
+        # Skip cloud providers that require a key if none is stored (custom OpenAI-compatible base_url may be keyless)
         if cfg.kind in (ProviderKind.ANTHROPIC, ProviderKind.GEMINI) and not cfg.api_key_encrypted:
+            continue
+        if cfg.kind is ProviderKind.OPENAI and not cfg.api_key_encrypted and not cfg.base_url:
             continue
         out.append(build_crew_llm_from_config(cfg, cipher=cipher))
 
@@ -98,6 +102,15 @@ def resolve_tenant_crew_llms(
             if st.anthropic_base_url:
                 kwargs["base_url"] = st.anthropic_base_url
             out.append(ResolvedCrewLLM(provider="anthropic", model=st.anthropic_model, llm=LLM(**kwargs)))
+        elif name == "openai" and st.openai_api_key:
+            kwargs = {
+                "model": _crewai_model_id("openai", st.openai_model),
+                "api_key": st.openai_api_key.get_secret_value(),
+                "timeout": st.openai_timeout,
+            }
+            if st.openai_base_url:
+                kwargs["base_url"] = st.openai_base_url
+            out.append(ResolvedCrewLLM(provider="openai", model=st.openai_model, llm=LLM(**kwargs)))
         elif name == "gemini" and st.gemini_api_key:
             kwargs = {
                 "model": _crewai_model_id("gemini", st.gemini_model),

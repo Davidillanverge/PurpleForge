@@ -6,6 +6,19 @@
   <span class="text-xs text-term-dim">{{ labs|length }} labs</span>
 </div>
 
+{% if not has_any_brain %}
+<div class="mb-6 flex flex-wrap items-center justify-between gap-3 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
+  <div>
+    <p class="font-bold">Configura un proveedor LLM para lanzar agentes</p>
+    <p class="text-xs text-amber-200/80">Todavía no hay ninguna API key ni proveedor configurado. Puedes añadir Anthropic, OpenAI/compatible, Gemini u Ollama directamente desde la UI.</p>
+  </div>
+  <div class="flex gap-2">
+    <a href="/settings/providers" class="btn-primary">configurar proveedores LLM</a>
+    <a href="/settings/integrations" class="btn-ghost">integraciones</a>
+  </div>
+</div>
+{% endif %}
+
 <div class="mb-6 grid grid-cols-2 gap-3 md:grid-cols-5">
   {% set infra = labs|selectattr("state", "in", INFRA_STATES)|list %}
   {% for label, value, cls, href in [
