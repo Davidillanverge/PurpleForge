@@ -67,6 +67,7 @@ async def create_lab(
     name: str,
     description: str = "",
     spec_path: str | None = None,
+    cloud: str | None = None,
 ) -> Lab:
     if await repo.get_lab_by_name(session, principal.tenant, name):
         raise LabExists(f"lab {name!r} already exists")
@@ -83,7 +84,7 @@ async def create_lab(
         name=name,
         description=description,
         spec_path=spec_path or None,
-        cloud=None,
+        cloud=cloud or None,
         actor=principal.actor,
     )
     if data is not None:

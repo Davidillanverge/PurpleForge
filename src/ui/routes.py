@@ -8,6 +8,7 @@ are htmx POSTs carrying the CSRF header (see api.auth).
 from __future__ import annotations
 
 import hashlib
+import json
 import uuid
 from collections.abc import AsyncIterator
 from typing import Annotated, Any
@@ -227,6 +228,7 @@ async def create_lab(
     name: Annotated[str, Form()],
     spec_path: Annotated[str, Form()] = "",
     description: Annotated[str, Form()] = "",
+    cloud: Annotated[str, Form()] = "",
 ) -> Response:
     from api.schemas import LabCreate  # same name validation as the API
 
@@ -234,10 +236,282 @@ async def create_lab(
         body = LabCreate(name=name.strip(), description=description.strip(), spec_path=spec_path.strip() or None)
     except ValidationError as exc:
         return flash_response("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()))
+    chosen_cloud = cloud.strip().lower() if cloud.strip().lower() in ("aws", "azure", "proxmox") else None
     lab = await services.create_lab(
-        session, principal, settings, name=body.name, description=body.description, spec_path=body.spec_path
+        session,
+        principal,
+        settings,
+        name=body.name,
+        description=body.description,
+        spec_path=body.spec_path,
+        cloud=chosen_cloud,
     )
     return hx_redirect(f"/labs/{lab.id}")
+
+
+# --------------------------------------------------------------------------- lab creation (5 phases)
+
+
+def _cloud_defaults(repo_root: Any) -> dict[str, dict[str, Any]]:
+    """Default region / auto_shutdown / budget per cloud provider from profiles/."""
+    import yaml
+
+    defaults: dict[str, dict[str, Any]] = {
+        "aws": {"region": "eu-west-1", "auto_shutdown": "20:00 Europe/Madrid", "budget_alert_usd": 50.0},
+        "azure": {"region": "westeurope", "auto_shutdown": "20:00 Europe/Madrid", "budget_alert_usd": 50.0},
+        "proxmox": {"region": "local", "auto_shutdown": "20:00 Europe/Madrid", "budget_alert_usd": 1.0},
+    }
+    for cloud in ("aws", "azure", "proxmox"):
+        p = repo_root / "profiles" / f"{cloud}-default.yml"
+        if p.is_file():
+            try:
+                loaded = yaml.safe_load(p.read_text(encoding="utf-8")) or {}
+                if isinstance(loaded, dict):
+                    defaults[cloud].update({k: v for k, v in loaded.items() if k in defaults[cloud]})
+            except (OSError, yaml.YAMLError):
+                pass
+    return defaults
+
+
+@router.get("/labs/new", response_class=HTMLResponse)
+async def lab_create_page(request: Request, session: SessionDep, principal: UIPrincipal, settings: SettingsDep):
+    specs_dir = settings.repo_root / "specs"
+    specs = sorted(f"specs/{p.name}" for p in specs_dir.glob("*.yml")) if specs_dir.is_dir() else []
+    effective_settings = await integrations.tenant_agent_settings(
+        session, principal.tenant, request.app.state.cipher, settings
+    )
+    brains_list = await services.brains(session, principal, effective_settings)
+    return render(
+        request,
+        "lab_create.html",
+        principal,
+        nav_active="labs",
+        lab=None,
+        run=None,
+        events=[],
+        last_seq=0,
+        active=False,
+        phases=lab_flow.creation_phases([]),
+        approvals=[],
+        version=_version([]),
+        lab_names={},
+        has_report=False,
+        specs=specs,
+        cloud_defaults=_cloud_defaults(settings.repo_root),
+        brains=brains_list,
+        has_any_brain=any(b.available for b in brains_list),
+        default_brain=effective_settings.agent_brain,
+    )
+
+
+@router.post("/ui/labs/create")
+async def start_lab_creation(
+    session: SessionDep,
+    principal: UIPrincipal,
+    settings: SettingsDep,
+    runner: RunnerDep,
+    name: Annotated[str, Form()],
+    description: Annotated[str, Form()] = "",
+    cloud: Annotated[str, Form()] = "aws",
+    region: Annotated[str, Form()] = "",
+    auto_shutdown: Annotated[str, Form()] = "",
+    budget_alert_usd: Annotated[str, Form()] = "",
+    spec_path: Annotated[str, Form()] = "",
+    instructions: Annotated[str, Form()] = "",
+    brain: Annotated[str, Form()] = "",
+) -> Response:
+    from api.schemas import LabCreate
+
+    try:
+        body = LabCreate(name=name.strip(), description=description.strip(), spec_path=spec_path.strip() or None)
+    except ValidationError as exc:
+        return flash_response("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()))
+    provider = cloud.strip().lower()
+    if provider not in ("aws", "azure", "proxmox"):
+        return flash_response("infraestructura cloud inválida (elige aws, azure o proxmox)")
+    budget_val: float | None = None
+    if budget_alert_usd.strip():
+        try:
+            budget_val = float(budget_alert_usd.strip())
+            if budget_val <= 0:
+                return flash_response("el presupuesto de alerta debe ser mayor que 0")
+        except ValueError:
+            return flash_response("presupuesto inválido")
+
+    lab = await services.create_lab(
+        session,
+        principal,
+        settings,
+        name=body.name,
+        description=body.description,
+        spec_path=body.spec_path,
+        cloud=provider,
+    )
+    await session.commit()
+
+    profile_hdr: dict[str, Any] = {"provider": provider}
+    if region.strip():
+        profile_hdr["region"] = region.strip()
+    if auto_shutdown.strip():
+        profile_hdr["auto_shutdown"] = auto_shutdown.strip()
+    if budget_val is not None:
+        profile_hdr["budget_alert_usd"] = budget_val
+    full_instructions = f"[PROFILE]{json.dumps(profile_hdr, ensure_ascii=False)}\n{instructions.strip()}"
+
+    run = await runner.start(
+        principal,
+        "lab-creator",
+        lab_id=lab.id,
+        instructions=full_instructions[:10_000],
+        brain=brain or None,
+    )
+    return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
+
+
+@router.get("/labs/{lab_id}/create", response_class=HTMLResponse)
+async def lab_creation_status_page(
+    lab_id: uuid.UUID,
+    request: Request,
+    session: SessionDep,
+    principal: UIPrincipal,
+    settings: SettingsDep,
+    run: uuid.UUID | None = None,
+):
+    lab = await repo.get_lab(session, principal.tenant, lab_id)
+    runs = await repo.list_runs(session, principal.tenant, lab_id=lab_id)
+    selected_run = None
+    if run is not None:
+        selected_run = next((r for r in runs if r.id == run), None)
+    if selected_run is None:
+        selected_run = next((r for r in runs if r.agent in ("lab-creator", "lab-designer")), runs[0] if runs else None)
+
+    events = await repo.list_events(session, principal.tenant, selected_run.id, limit=100_000) if selected_run else []
+    approvals = await repo.list_run_approvals(session, principal.tenant, selected_run.id) if selected_run else []
+    pending = [a.id for a in approvals if a.status.value == "pending"]
+    active = bool(selected_run and not selected_run.status.is_terminal)
+    lab_dir = settings.repo_root / "generated" / lab.name
+    has_report = (lab_dir / "lab-report.md").is_file() or any((lab_dir / "reports").glob("*.md"))
+
+    effective_settings = await integrations.tenant_agent_settings(
+        session, principal.tenant, request.app.state.cipher, settings
+    )
+    brains_list = await services.brains(session, principal, effective_settings)
+    return render(
+        request,
+        "lab_create.html",
+        principal,
+        nav_active="labs",
+        lab=lab,
+        run=selected_run,
+        events=events,
+        last_seq=events[-1].seq if events else 0,
+        active=active,
+        phases=lab_flow.creation_phases(events, run_status=selected_run.status.value if selected_run else None),
+        approvals=approvals,
+        version=_version(pending),
+        lab_names={lab.id: lab.name},
+        has_report=has_report,
+        specs=[],
+        cloud_defaults=_cloud_defaults(settings.repo_root),
+        brains=brains_list,
+        has_any_brain=any(b.available for b in brains_list),
+        default_brain=effective_settings.agent_brain,
+    )
+
+
+@router.get("/ui/partials/labs/{lab_id}/creation-phases", response_class=HTMLResponse)
+async def lab_creation_phases_partial(
+    lab_id: uuid.UUID,
+    run_id: uuid.UUID,
+    request: Request,
+    session: SessionDep,
+    principal: UIPrincipal,
+    settings: SettingsDep,
+):
+    lab = await repo.get_lab(session, principal.tenant, lab_id)
+    run = await repo.get_run(session, principal.tenant, run_id)
+    events = await repo.list_events(session, principal.tenant, run_id, limit=100_000)
+    lab_dir = settings.repo_root / "generated" / lab.name
+    has_report = (lab_dir / "lab-report.md").is_file() or any((lab_dir / "reports").glob("*.md"))
+    return render(
+        request,
+        "partials/creation_phases.html",
+        principal,
+        lab=lab,
+        run=run,
+        phases=lab_flow.creation_phases(events, run_status=run.status.value),
+        active=not run.status.is_terminal,
+        has_report=has_report,
+    )
+
+
+# --------------------------------------------------------------------------- hot modification
+
+
+@router.get("/labs/{lab_id}/modify", response_class=HTMLResponse)
+async def lab_modify_page(
+    lab_id: uuid.UUID,
+    request: Request,
+    session: SessionDep,
+    principal: UIPrincipal,
+    settings: SettingsDep,
+    run: uuid.UUID | None = None,
+):
+    lab = await repo.get_lab(session, principal.tenant, lab_id)
+    runs = await repo.list_runs(session, principal.tenant, lab_id=lab_id)
+    mod_runs = [r for r in runs if r.agent == "lab-manager"]
+    selected_run = None
+    if run is not None:
+        selected_run = next((r for r in mod_runs if r.id == run), None)
+    if selected_run is None and mod_runs:
+        selected_run = mod_runs[0]
+
+    events = await repo.list_events(session, principal.tenant, selected_run.id, limit=100_000) if selected_run else []
+    approvals = await repo.list_run_approvals(session, principal.tenant, selected_run.id) if selected_run else []
+    pending = [a.id for a in approvals if a.status.value == "pending"]
+    active = bool(selected_run and not selected_run.status.is_terminal)
+    effective_settings = await integrations.tenant_agent_settings(
+        session, principal.tenant, request.app.state.cipher, settings
+    )
+    brains_list = await services.brains(session, principal, effective_settings)
+    return render(
+        request,
+        "lab_modify.html",
+        principal,
+        nav_active="labs",
+        lab=lab,
+        run=selected_run,
+        mod_runs=mod_runs,
+        events=events,
+        last_seq=events[-1].seq if events else 0,
+        active=active,
+        approvals=approvals,
+        version=_version(pending),
+        lab_names={lab.id: lab.name},
+        can_modify=lab.state in (LabState.DEPLOYED, LabState.VALIDATED),
+        brains=brains_list,
+        default_brain=effective_settings.agent_brain,
+    )
+
+
+@router.post("/ui/labs/{lab_id}/modify")
+async def start_lab_modify(
+    lab_id: uuid.UUID,
+    runner: RunnerDep,
+    principal: UIPrincipal,
+    instructions: Annotated[str, Form()] = "",
+    brain: Annotated[str, Form()] = "",
+) -> Response:
+    if not instructions.strip():
+        return flash_response("describe los cambios que quieres aplicar al laboratorio")
+    run = await runner.start(
+        principal,
+        "lab-manager",
+        lab_id=lab_id,
+        instructions=instructions.strip()[:10_000],
+        brain=brain or None,
+    )
+    return hx_redirect(f"/labs/{lab_id}/modify?run={run.id}")
 
 
 @router.get("/labs/{lab_id}", response_class=HTMLResponse)

@@ -1,18 +1,77 @@
 {% for lab in labs %}
+{% set act = lab.state|row_actions %}
 <tr class="hover:bg-term-line/30">
   <td>
-    <a href="/labs/{{ lab.id }}" class="text-term-fg hover:text-term-purple">{{ lab.name }}</a>
+    <a href="/labs/{{ lab.id }}" class="font-bold text-term-fg hover:text-term-purple">{{ lab.name }}</a>
     {% if lab.description %}<div class="text-xs text-term-dim">{{ lab.description|truncate(70) }}</div>{% endif %}
     {% if lab.last_error %}<div class="text-xs text-red-300">✗ {{ lab.last_error|truncate(70) }}</div>{% endif %}
   </td>
-  <td>{% include "partials/lab_badge.html" %}</td>
-  <td><a href="/labs/{{ lab.id }}" class="pf-next-chip {{ 'pf-next-chip-danger' if lab.state.value == 'failed' else ('pf-next-chip-busy' if lab.state.value.endswith('ing') else '') }}">→ {{ lab.state|short_next }}</a></td>
+  <td class="whitespace-nowrap">
+    <div>{% include "partials/lab_badge.html" %}</div>
+    <div class="mt-1">
+      <a href="{{ '/labs/' ~ lab.id ~ '/create' if lab.state.value in ('draft', 'designing') else '/labs/' ~ lab.id }}"
+         class="pf-next-chip {{ 'pf-next-chip-danger' if lab.state.value == 'failed' else ('pf-next-chip-busy' if lab.state.value.endswith('ing') else '') }}">→ {{ lab.state|short_next }}</a>
+    </div>
+  </td>
   <td class="text-term-dim">{{ lab.cloud or "—" }}</td>
-  <td class="text-term-dim">{{ lab.spec_path or "—" }}</td>
+  <td>
+    <div class="pf-row-actions">
+      {% if act.deploy %}
+      <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/deploy" hx-disabled-elt="this"
+              hx-confirm="Desplegar {{ lab.name }}: ejecutará deploy.sh y creará infraestructura cloud real con coste. ¿Continuar?"
+              title="Desplegar laboratorio (forge deploy)">▶ Desplegar</button>
+      {% elif act.start %}
+      <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/start" hx-disabled-elt="this"
+              hx-confirm="¿Encender {{ lab.name }}? Ejecutará start.sh y volverá a facturar cómputo."
+              title="Encender laboratorio parado (forge start)">▶ Encender</button>
+      {% else %}
+      <button class="pf-btn-secondary pf-btn-xs" type="button" disabled
+              title="Disponible cuando el lab esté aprobado (desplegar) o parado (encender)">▶ Desplegar</button>
+      {% endif %}
+
+      {% if act.stop %}
+      <button class="pf-btn-secondary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/stop" hx-disabled-elt="this"
+              hx-confirm="¿Parar {{ lab.name }}? Ejecutará stop.sh (apagado ordenado conservando discos y estado)."
+              title="Parar laboratorio (forge stop)">■ Parar</button>
+      {% else %}
+      <button class="pf-btn-secondary pf-btn-xs" type="button" disabled
+              title="Disponible cuando el lab esté desplegado o validado">■ Parar</button>
+      {% endif %}
+
+      {% if act.teardown %}
+      <details class="pf-teardown-pop">
+        <summary class="pf-btn-danger pf-btn-xs" title="Destruir infraestructura a coste cero (forge teardown)">✗ Destruir</summary>
+        <form class="pf-teardown-form" hx-post="/ui/labs/{{ lab.id }}/forge/teardown"
+              hx-confirm="Destruir {{ lab.name }}: borrará TODOS sus recursos cloud y verificará coste cero. No se puede deshacer.">
+          <label class="text-[11px] text-red-200">Escribe <b>{{ lab.name }}</b> para confirmar:</label>
+          <div class="flex items-center gap-1.5">
+            <input class="input pf-teardown-input" name="confirm_name" placeholder="{{ lab.name }}" autocomplete="off" required>
+            <button class="pf-btn-danger pf-btn-xs" type="submit">confirmar</button>
+          </div>
+        </form>
+      </details>
+      {% else %}
+      <button class="pf-btn-danger pf-btn-xs" type="button" disabled
+              title="Disponible cuando exista infraestructura desplegada o fallida">✗ Destruir</button>
+      {% endif %}
+
+      {% if act.modify %}
+      <a href="/labs/{{ lab.id }}/modify" class="pf-btn-modify pf-btn-xs"
+         title="Modificación en caliente del laboratorio desplegado">⚡ Modificar</a>
+      {% else %}
+      <button class="pf-btn-secondary pf-btn-xs" type="button" disabled
+              title="Disponible cuando el lab esté desplegado o validado">⚡ Modificar</button>
+      {% endif %}
+    </div>
+  </td>
   {% set u = usage_by_lab.get(lab.id) %}
   <td class="whitespace-nowrap">{% if u %}<span class="text-cyan-300" title="{{ "{:,}".format(u.total_tokens) }} tokens · in {{ "{:,}".format(u.input_tokens) }} · out {{ "{:,}".format(u.output_tokens) }} · {{ u.runs }} runs">{{ u.total_tokens|tok }}</span>{% else %}<span class="text-term-dim">—</span>{% endif %}</td>
-  <td class="text-term-dim" title="{{ lab.updated_at|dt }}">{{ lab.updated_at|ago }}</td>
+  <td class="text-term-dim whitespace-nowrap" title="{{ lab.updated_at|dt }}">{{ lab.updated_at|ago }}</td>
 </tr>
 {% else %}
-<tr><td colspan="7" class="py-8 text-center text-term-dim">sin labs todavía — crea uno a la derecha</td></tr>
+<tr>
+  <td colspan="6" class="py-10 text-center text-term-dim">
+    Sin laboratorios todavía — <a href="/labs/new" class="text-term-purple hover:underline">crea tu primer laboratorio</a>
+  </td>
+</tr>
 {% endfor %}

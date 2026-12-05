@@ -286,7 +286,29 @@ class OperateLabFlow(Flow[OperateFlowState]):
             decision = self._approval_gate.request_sync(
                 call_id=f"plan-{plan.plan_id}",
                 tool_name="change_plan",
-                arguments={"plan_id": plan.plan_id, "change_kind": plan.change_kind, "steps": len(plan.steps)},
+                arguments={
+                    "plan_id": plan.plan_id,
+                    "lab_id": plan.lab_id,
+                    "request_summary": plan.request_summary,
+                    "change_kind": plan.change_kind,
+                    "affected_components": list(plan.affected_components),
+                    "conflicts_and_risks": list(plan.conflicts_and_risks),
+                    "expected_post_state": plan.expected_post_state,
+                    "required_post_validations": list(plan.required_post_validations),
+                    "steps_count": len(plan.steps),
+                    "steps": [
+                        {
+                            "id": s.id,
+                            "scope": s.scope,
+                            "target": s.target,
+                            "action": s.action,
+                            "description": s.description,
+                            "primitive": s.primitive,
+                            "rollback_hint": s.rollback_hint,
+                        }
+                        for s in plan.steps
+                    ],
+                },
                 reason=f"Approve ChangePlan {plan.plan_id}: {plan.request_summary}",
             )
             if not decision.approved:

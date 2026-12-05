@@ -24,4 +24,12 @@
     var tail = document.getElementById("console-tail");
     if (tail) tail.classList.remove("cursor");
   });
+
+  // Pause LABS table polling while the user is typing a teardown confirmation name.
+  document.addEventListener("htmx:beforeRequest", function (evt) {
+    var elt = evt.detail && evt.detail.elt;
+    if (elt && elt.id === "lab-rows" && elt.querySelector("details[open], input:focus")) {
+      evt.preventDefault();
+    }
+  });
 })();

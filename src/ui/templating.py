@@ -144,6 +144,7 @@ def build_templates() -> Jinja2Templates:
         duration=duration,
         state_label=lambda st: lab_flow.STATE_LABELS.get(st, getattr(st, "value", str(st))),
         short_next=lab_flow.short_next,
+        row_actions=lab_flow.row_actions,
         epoch_dt=lambda ts: fmt_dt(datetime.fromtimestamp(ts, tz=timezone.utc)) if ts else "—",
     )
     env.globals.update(INFRA_STATES=INFRA_STATES, LabState=LabState, RunState=RunState)

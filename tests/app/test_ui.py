@@ -102,7 +102,9 @@ async def test_dashboard_escapes_untrusted_text(ui):
     page = (await ui.get("/")).text
     assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page and "<script>alert(1)" not in page
     assert "xss-lab" in (await ui.get("/ui/partials/labs")).text
-    assert "specs/citadel-hybrid.spec.yml" in page  # spec picker lists specs/
+    assert "/labs/new" in page and "+ Nuevo laboratorio" in page
+    create_page = (await ui.get("/labs/new")).text
+    assert "specs/citadel-hybrid.spec.yml" in create_page  # spec picker lists specs/ on /labs/new
 
 
 async def test_invalid_lab_name_is_a_toast(ui):
@@ -299,3 +301,116 @@ async def test_env_providers_are_listed_and_testable(ui, monkeypatch):
     assert "✗ ollama (.env)" in r.text  # unreachable endpoint → a clear error, not a crash
     r = await ui.post("/ui/providers/env/anthropic/test", headers=hx(ui))
     assert "not in PF_LLM_PROVIDERS" in r.text
+
+
+# --------------------------------------------------------------------------- redesigned 3 windows
+
+
+async def test_labs_window_shows_deterministic_and_modify_buttons(ui):
+    from db import repository as repo
+    from db.session import transaction
+
+    approved = await seed_lab(ui.app, "app-lab", LabState.APPROVED)
+    deployed = await seed_lab(ui.app, "dep-lab", LabState.DEPLOYED)
+    stopped = await seed_lab(ui.app, "stp-lab", LabState.DEPLOYED)
+    async with transaction(ui.app.state.sessionmaker) as s:
+        lab = await repo.get_lab(s, "default", stopped.id)
+        await repo.transition_lab(s, "default", lab, LabState.STOPPED, actor="system", reason="test")
+
+    page = (await ui.get("/")).text
+    assert "/labs/new" in page
+    assert f"/ui/labs/{approved.id}/forge/deploy" in page
+    assert f"/ui/labs/{deployed.id}/forge/stop" in page
+    assert f"/ui/labs/{deployed.id}/forge/teardown" in page
+    assert 'name="confirm_name"' in page
+    assert f"/labs/{deployed.id}/modify" in page
+    assert f"/ui/labs/{stopped.id}/forge/start" in page
+    assert 'style="' not in page
+    assert not re.search(r"<script(?![^>]*\bsrc=)", page)
+
+
+async def test_lab_creation_window_and_five_phases(ui):
+    page = (await ui.get("/labs/new")).text
+    for label in ("Diseño", "Arquitectura", "Despliegue", "Validación", "Reporting"):
+        assert label in page
+    assert 'name="name"' in page and 'name="cloud"' in page and 'name="description"' in page
+    assert 'style="' not in page
+    assert not re.search(r"<script(?![^>]*\bsrc=)", page)
+
+    # Phase helper tracks waiting_approval, skipped, done
+    from types import SimpleNamespace
+    from ui.lab_flow import creation_phases
+
+    evs = [
+        SimpleNamespace(type="assistant_message", data={"phase": "design", "phase_status": "done", "content": "[DESIGN] ok"}),
+        SimpleNamespace(type="assistant_message", data={"phase": "architecture", "phase_status": "done", "content": "[ARCHITECTURE] ok"}),
+        SimpleNamespace(type="approval_requested", data={"tool_name": "phase_deploy", "reason": "Confirm deploy"}),
+    ]
+    phases = {p.key: p for p in creation_phases(evs, run_status="waiting_approval")}
+    assert phases["design"].status == "done"
+    assert phases["architecture"].status == "done"
+    assert phases["deploy"].status == "waiting_approval"
+    assert phases["validation"].status == "pending"
+    assert phases["reporting"].status == "pending"
+
+
+async def test_hot_modify_window_and_structured_change_plan_card(ui):
+    draft = await seed_lab(ui.app, "draft-mod", LabState.DESIGNED)
+    deployed = await seed_lab(ui.app, "live-mod", LabState.DEPLOYED)
+
+    draft_page = (await ui.get(f"/labs/{draft.id}/modify")).text
+    assert "solo está disponible cuando el laboratorio está" in draft_page
+    assert f"/ui/labs/{draft.id}/modify" not in draft_page
+
+    live_page = (await ui.get(f"/labs/{deployed.id}/modify")).text
+    assert f"/ui/labs/{deployed.id}/modify" in live_page
+    assert "Generar plan de acción" in live_page
+    assert 'style="' not in live_page
+    assert not re.search(r"<script(?![^>]*\bsrc=)", live_page)
+
+    # Empty instructions returns a flash toast
+    r = await ui.post(f"/ui/labs/{deployed.id}/modify", data={"instructions": "   "}, headers=hx(ui))
+    assert r.headers["HX-Retarget"] == "#flash"
+
+    # Structured ChangePlan approval card rendering
+    from datetime import datetime, timezone
+    from types import SimpleNamespace
+    from db.states import ApprovalStatus
+    from ui.routes import fragment
+
+    fake_approval = SimpleNamespace(
+        id=uuid.uuid4(),
+        run_id=uuid.uuid4(),
+        lab_id=deployed.id,
+        tool_name="change_plan",
+        status=ApprovalStatus.PENDING,
+        reason="Approve ChangePlan plan-1: Add Kerberoasting SPN",
+        requested_at=datetime.now(timezone.utc),
+        decided_by=None,
+        decided_at=None,
+        comment=None,
+        arguments={
+            "plan_id": "plan-1",
+            "change_kind": "hot_only",
+            "request_summary": "Add Kerberoasting SPN on DC01",
+            "affected_components": ["dc01"],
+            "conflicts_and_risks": ["Requires AD service account password"],
+            "expected_post_state": "SPN registered on svc_sql",
+            "steps": [
+                {
+                    "id": "s1",
+                    "scope": "hot_change",
+                    "target": "dc01",
+                    "action": "primitive_action",
+                    "description": "Register MSSQLSvc SPN on svc_sql",
+                    "rollback_hint": "Remove SPN from svc_sql",
+                }
+            ],
+        },
+    )
+    html = fragment("partials/approval_card.html", a=fake_approval, lab_names={deployed.id: "live-mod"})
+    assert "Plan de acción · Modificación en caliente" in html
+    assert "Add Kerberoasting SPN on DC01" in html
+    assert "Register MSSQLSvc SPN on svc_sql" in html
+    assert "aprobar y aplicar cambios" in html
+

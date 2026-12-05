@@ -10,7 +10,10 @@
     <span class="badge {{ lab.state|state_class }}" title="estado: {{ st }}">{% if lab.state in INFRA_STATES %}●{% endif %} {{ lab.state|state_label }}</span>
     {% if lab.cloud %}<span class="badge border-term-line text-term-dim">{{ lab.cloud }}</span>{% endif %}
     {% if lab.state in INFRA_STATES %}<span class="text-xs text-orange-300">● puede haber infraestructura viva (coste)</span>{% endif %}
-    {% if has_report %}<a class="pf-btn-secondary ml-auto" href="/labs/{{ lab.id }}/report">📋 reporte</a>{% endif %}
+    <div class="ml-auto flex items-center gap-2">
+      {% if st in ("deployed", "validated") %}<a class="pf-btn-modify pf-btn-xs" href="/labs/{{ lab.id }}/modify">⚡ modificar en caliente</a>{% endif %}
+      {% if has_report %}<a class="pf-btn-secondary" href="/labs/{{ lab.id }}/report">📋 reporte</a>{% endif %}
+    </div>
   </div>
 
   {# ---------------------------------------------------------------- stepper #}

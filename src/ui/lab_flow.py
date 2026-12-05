@@ -262,3 +262,70 @@ def can_generate(state: LabState) -> bool:
     """`forge generate` only without live infrastructure: regenerating a deployed lab
     overwrites the deploy-resolved backend.hcl and can orphan its Terraform state."""
     return state not in INFRA_STATES and state not in BUSY_STATES
+
+
+# --------------------------------------------------------------------------- 5-phase lab creation
+
+CREATION_PHASES: list[tuple[str, str]] = [
+    ("design", "Diseño"),
+    ("architecture", "Arquitectura"),
+    ("deploy", "Despliegue"),
+    ("validation", "Validación"),
+    ("reporting", "Reporting"),
+]
+
+
+@dataclass
+class CreationPhase:
+    key: str
+    label: str
+    status: str = "pending"  # pending | running | waiting_approval | done | skipped | failed
+    detail: str = ""
+
+
+def creation_phases(events: Sequence[Any], *, run_status: str | None = None) -> list[CreationPhase]:
+    """Build the 5-phase creation progress (Diseño → Arquitectura → Despliegue → Validación → Reporting)
+    from a ``lab-creator`` run's persisted events."""
+    by_key: dict[str, CreationPhase] = {
+        key: CreationPhase(key=key, label=label, status="pending") for key, label in CREATION_PHASES
+    }
+    any_seen = False
+    for ev in events:
+        etype = getattr(ev, "type", None)
+        d = getattr(ev, "data", None) or {}
+        if etype == "assistant_message":
+            ph = d.get("phase")
+            st = d.get("phase_status")
+            if ph in by_key and st:
+                any_seen = True
+                by_key[ph].status = str(st)
+                content = str(d.get("content") or "")
+                # Strip leading "[PHASE] " prefix for cleaner UI detail
+                prefix = f"[{ph.upper()}] "
+                by_key[ph].detail = content.removeprefix(prefix) if content.startswith(prefix) else content
+        elif etype == "approval_requested":
+            tool = str(d.get("tool_name") or "")
+            if tool == "phase_deploy":
+                any_seen = True
+                by_key["deploy"].status = "waiting_approval"
+                by_key["deploy"].detail = str(d.get("reason") or "Esperando confirmación para desplegar")
+            elif tool == "phase_validation":
+                any_seen = True
+                by_key["validation"].status = "waiting_approval"
+                by_key["validation"].detail = str(d.get("reason") or "Esperando confirmación para validar")
+    if not any_seen and run_status in ("queued", "running"):
+        by_key["design"].status = "running"
+        by_key["design"].detail = "Iniciando proceso de creación…"
+    return [by_key[key] for key, _ in CREATION_PHASES]
+
+
+def row_actions(state: LabState) -> dict[str, bool]:
+    """Deterministic & hot-modify button visibility for a lab row in the LABS window."""
+    return {
+        "deploy": state is S.APPROVED,
+        "start": state is S.STOPPED,
+        "stop": state in (S.DEPLOYED, S.VALIDATED),
+        "teardown": state in (S.DEPLOYED, S.VALIDATED, S.STOPPED, S.FAILED),
+        "modify": state in (S.DEPLOYED, S.VALIDATED),
+        "busy": state in BUSY_STATES,
+    }

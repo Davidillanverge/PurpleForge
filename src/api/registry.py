@@ -606,5 +606,179 @@ REPORT_WRITER = AgentSpec(
 )
 
 
+# --------------------------------------------------------------------------- lab-creator (5-phase BuildLabFlow)
+
+
+def _profile_for_lab(repo_root: Path, cloud: str | None, instructions: str) -> tuple[Any, str]:
+    """Load DeploymentProfile from profiles/<cloud>-default.yml + optional [PROFILE]{...} header in instructions."""
+    from forge.spec import DeploymentProfile
+
+    overrides: dict[str, Any] = {}
+    body = instructions
+    if body.startswith("[PROFILE]"):
+        first, _, rest = body.partition("\n")
+        try:
+            parsed_hdr = json.loads(first.removeprefix("[PROFILE]").strip())
+            if isinstance(parsed_hdr, dict):
+                overrides = parsed_hdr
+                body = rest.lstrip("\n")
+        except ValueError:
+            pass
+
+    provider = str(overrides.get("provider") or cloud or "aws").lower()
+    if provider not in ("aws", "azure", "proxmox"):
+        provider = "aws"
+    data: dict[str, Any] = {"provider": provider}
+    prof_path = repo_root / "profiles" / f"{provider}-default.yml"
+    if prof_path.is_file():
+        try:
+            loaded = yaml.safe_load(prof_path.read_text(encoding="utf-8")) or {}
+            if isinstance(loaded, dict):
+                data.update(loaded)
+        except (OSError, yaml.YAMLError):
+            pass
+    for key in ("region", "auto_shutdown", "budget_alert_usd"):
+        if overrides.get(key) not in (None, ""):
+            data[key] = overrides[key]
+    data["provider"] = provider
+    return DeploymentProfile.model_validate(data), body
+
+
+def _prepare_creator(ctx: AgentContext) -> PreparedRun:
+    assert ctx.lab is not None
+    lab = ctx.lab
+    repo_root = ctx.repo_root
+    crew_llm = ctx.crew_llm
+    deploy_env = integrations.apply(os.environ, ctx.deploy_env) if ctx.deploy_env else None
+    profile, clean_instructions = _profile_for_lab(repo_root, lab.cloud, ctx.instructions or "")
+    request = "\n\n".join(x for x in (lab.description, clean_instructions) if x and x.strip())
+    name = lab.name
+    target_spec = lab.spec_path or f"specs/{name}.spec.yml"
+
+    def flow_fn(emitter: EventEmitter, gate: ApprovalGate) -> tuple[RunStatus, str, str | None]:
+        from crew.adapter import run_build_flow
+
+        st = run_build_flow(
+            repo_root,
+            name,
+            request or "(design a sensible small purple-team lab)",
+            profile=profile,
+            auto_deploy=True,
+            confirm_deploy=True,
+            confirm_validation=True,
+            environ=deploy_env,
+            llm=crew_llm,
+            approval_gate=gate,
+            emitter=emitter,
+            event_loop=gate._loop,
+        )
+        out = (st.report or {}).get("markdown") or st.spec_path or ""
+        return _status_from_flow(st.status), out, st.error or None
+
+    async def execute(run_id: str) -> AgentResult:
+        return await _run_flow_async(flow_fn, ctx, "lab-creator", run_id)
+
+    return PreparedRun(
+        task=f"create lab {name} ({profile.provider}/{profile.region})",
+        execute=execute,
+        lab_name=name,
+        spec_path=target_spec,
+    )
+
+
+async def _creator_outcome(ctx: OutcomeContext) -> Outcome:
+    from db import repository as repo
+
+    lab = ctx.lab
+    spec_valid = False
+    for rel in (f"specs/{lab.name}.spec.yml", f"specs/{lab.name}.spec.json", f"specs/{lab.name}.yml"):
+        full = ctx.repo_root / rel
+        if full.is_file():
+            from forge.spec import SpecValidationError, parse_spec
+
+            try:
+                parse_spec(full)
+                lab.spec_path = rel
+                spec_valid = True
+                break
+            except SpecValidationError as exc:
+                back = LabState.DESIGNED if lab.spec_path else LabState.DRAFT
+                return Outcome(back, f"lab-creator produced invalid LabSpec v2: {exc}", error=str(exc))
+
+    # Inspect phase events & deploy approval from this run
+    deploy_approver: str | None = None
+    deploy_status: str | None = None
+    validation_status: str | None = None
+    for ev in ctx.events:
+        d = ev.data or {}
+        if ev.type == "approval_resolved" and d.get("approved") is True:
+            cid = str(d.get("id") or "")
+            if cid.startswith("build-deploy-"):
+                deploy_approver = str(d.get("by") or "user:approved")
+        elif ev.type == "assistant_message":
+            ph = d.get("phase")
+            st = d.get("phase_status")
+            if ph == "deploy" and st:
+                deploy_status = str(st)
+            elif ph == "validation" and st:
+                validation_status = str(st)
+
+    if not spec_valid:
+        back = LabState.DESIGNED if lab.spec_path else LabState.DRAFT
+        err = ctx.result.error if ctx.result and ctx.result.error else "spec not found"
+        return Outcome(back, f"lab-creator did not produce a valid spec: {err}", error=err)
+
+    # Deploy was skipped or never approved → leave lab in DESIGNED (no infra touched)
+    if deploy_approver is None or deploy_status == "skipped":
+        return Outcome(
+            LabState.DESIGNED,
+            f"BuildLabFlow completed design & architecture for {lab.name} (deploy skipped)",
+        )
+
+    # Walk FSM audit trail cleanly: DESIGNING -> DESIGNED -> COMPILED -> READY -> APPROVED -> DEPLOYING
+    for target, actor, reason in (
+        (LabState.DESIGNED, "system", "BuildLabFlow design & architecture completed"),
+        (LabState.COMPILED, "system", "BuildLabFlow translated LabSpec v2"),
+        (LabState.READY, "system", "BuildLabFlow ready for deploy confirmation"),
+        (LabState.APPROVED, deploy_approver, "BuildLabFlow deploy phase approved"),
+        (LabState.DEPLOYING, "system", "BuildLabFlow started deploy phase"),
+    ):
+        await repo.transition_lab(ctx.session, lab.tenant_id, lab, target, actor=actor, reason=reason)
+
+    if deploy_status != "done" or (ctx.result and ctx.result.status is not RunStatus.COMPLETED):
+        err = ctx.result.error if ctx.result and ctx.result.error else "deploy phase failed"
+        return Outcome(LabState.FAILED, f"BuildLabFlow deploy failed: {err}", error=err)
+
+    # Deploy succeeded — check validation
+    val_file = ctx.repo_root / "generated" / lab.name / "validation-final.json"
+    if validation_status == "done" and val_file.is_file():
+        try:
+            vdata = json.loads(val_file.read_text(encoding="utf-8"))
+            if vdata.get("overall_status") == "passed":
+                await repo.transition_lab(
+                    ctx.session, lab.tenant_id, lab, LabState.DEPLOYED, actor="system", reason="BuildLabFlow deployed"
+                )
+                await repo.transition_lab(
+                    ctx.session, lab.tenant_id, lab, LabState.VALIDATING, actor="system", reason="BuildLabFlow validation"
+                )
+                return Outcome(LabState.VALIDATED, "BuildLabFlow deployed and validated (3 levels passed)")
+        except (OSError, ValueError):
+            pass
+
+    return Outcome(LabState.DEPLOYED, "BuildLabFlow deployed (validation skipped or has findings)")
+
+
+CREATOR = AgentSpec(
+    name="lab-creator",
+    description="End-to-end 5-phase lab creation: Diseño → Arquitectura → Despliegue (confirmación) → Validación (confirmación) → Reporting",
+    prepare=_prepare_creator,
+    allowed_states=frozenset({LabState.DRAFT, LabState.DESIGNED, LabState.DESTROYED}),
+    running_state=LabState.DESIGNING,
+    failure_state=lambda lab: LabState.DESIGNED if lab.spec_path else LabState.DRAFT,
+    outcome=_creator_outcome,
+    deploy_env=True,
+)
+
+
 def default_registry() -> dict[str, AgentSpec]:
-    return {s.name: s for s in (DESIGNER, DEPLOYER, MANAGER, VALIDATOR, TEARDOWN, REPORT_WRITER)}
+    return {s.name: s for s in (CREATOR, DESIGNER, DEPLOYER, MANAGER, VALIDATOR, TEARDOWN, REPORT_WRITER)}

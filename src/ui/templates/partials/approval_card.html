@@ -1,23 +1,103 @@
-{# One approval. Pending ones get the decision form. `a` is an Approval row. #}
+{# One approval. Pending ones get the decision form. `a` is an Approval row.
+   Specialized views for phase_deploy, phase_validation and change_plan. #}
+{% set args = a.arguments or {} %}
 <div id="approval-{{ a.id }}" class="panel {{ 'border-amber-500/70' if a.status.value == 'pending' else '' }}">
   <div class="flex flex-wrap items-center gap-3 border-b border-term-line px-4 py-2">
     <span class="badge {{ a.status|approval_class }}">{{ a.status.value }}</span>
-    <span class="text-term-fg">{{ a.tool_name }}</span>
+    <span class="font-bold text-term-fg">
+      {% if a.tool_name == "phase_deploy" %}Confirmación de fase · Despliegue
+      {% elif a.tool_name == "phase_validation" %}Confirmación de fase · Validación
+      {% elif a.tool_name == "change_plan" %}Plan de acción · Modificación en caliente
+      {% else %}{{ a.tool_name }}{% endif %}
+    </span>
     <span class="text-xs text-term-dim">run <a href="/runs/{{ a.run_id }}">{{ a.run_id|string|truncate(8, true, "") }}</a>
       {% if lab_names and a.lab_id and lab_names.get(a.lab_id) %} · lab <a href="/labs/{{ a.lab_id }}">{{ lab_names[a.lab_id] }}</a>{% endif %}
       · {{ a.requested_at|ago }}</span>
   </div>
   <div class="space-y-3 p-4">
     <div class="text-amber-100">⚠ {{ a.reason }}</div>
+
+    {% if a.tool_name == "phase_deploy" %}
+    <div class="pf-plan-box">
+      <dl class="kv">
+        <dt>laboratorio</dt><dd>{{ args.get("lab_id", "—") }}</dd>
+        <dt>cloud / región</dt><dd>{{ args.get("provider", "—") }} / {{ args.get("region", "—") }}</dd>
+        {% if args.get("isolation") %}<dt>aislamiento</dt><dd class="{{ 'text-green-300' if args.get('isolation') == 'vpn-only' else 'text-red-300' }}">{{ args.get("isolation") }}</dd>{% endif %}
+        {% if args.get("cost") %}<dt>coste estimado</dt><dd>${{ args.cost.get("hourly_usd", "?") }}/h · ${{ args.cost.get("estimated_daily_usd", "?") }}/día (alerta ${{ args.get("budget_alert_usd", args.cost.get("budget_alert_usd", "?")) }})</dd>
+        {% elif args.get("budget_alert_usd") %}<dt>presupuesto alerta</dt><dd>${{ args.get("budget_alert_usd") }}</dd>{% endif %}
+        {% if args.get("auto_shutdown") %}<dt>auto-shutdown</dt><dd>{{ args.get("auto_shutdown") }}</dd>{% endif %}
+        {% if args.get("machines") %}<dt>máquinas ({{ args.machines|length }})</dt><dd>{% for m in args.machines %}{{ m.get("id") }} <span class="text-term-dim">({{ m.get("role") }}, {{ m.get("distro") }})</span>{% if not loop.last %}, {% endif %}{% endfor %}</dd>{% endif %}
+        {% if args.get("vulns") %}<dt>vulnerabilidades</dt><dd class="text-amber-200">{{ args.vulns|join(", ") }}</dd>{% endif %}
+      </dl>
+      <p class="mt-2 text-xs text-term-dim">Si deniegas, se omitirán Despliegue y Validación y el flujo pasará directamente a Reporting (sin crear infraestructura cloud).</p>
+    </div>
+
+    {% elif a.tool_name == "phase_validation" %}
+    <div class="pf-plan-box">
+      <dl class="kv">
+        <dt>laboratorio</dt><dd>{{ args.get("lab_id", "—") }}</dd>
+        <dt>spec</dt><dd>{{ args.get("spec_path", "—") }}</dd>
+        <dt>alcance</dt><dd>Validación de 3 niveles (infraestructura, configuración y explotabilidad real sobre el túnel WireGuard)</dd>
+      </dl>
+      <p class="mt-2 text-xs text-term-dim">Si deniegas, se omitirá la fase de Validación y el flujo pasará directamente a Reporting.</p>
+    </div>
+
+    {% elif a.tool_name == "change_plan" and args.get("steps") is iterable and args.get("steps") is not string %}
+    <div class="pf-plan-box space-y-3">
+      <dl class="kv">
+        <dt>plan</dt><dd><span class="text-term-fg">{{ args.get("plan_id", "—") }}</span> · tipo <span class="badge border-amber-500/60 text-amber-200">{{ args.get("change_kind", "—") }}</span></dd>
+        <dt>resumen</dt><dd>{{ args.get("request_summary", "—") }}</dd>
+        {% if args.get("affected_components") %}<dt>componentes</dt><dd>{{ args.affected_components|join(", ") }}</dd>{% endif %}
+        {% if args.get("expected_post_state") %}<dt>estado esperado</dt><dd>{{ args.get("expected_post_state") }}</dd>{% endif %}
+      </dl>
+      {% if args.get("conflicts_and_risks") %}
+      <div class="rounded border border-amber-500/40 bg-amber-500/5 p-2.5 text-xs text-amber-200">
+        <div class="font-bold uppercase tracking-wider">Riesgos / conflictos detectados</div>
+        <ul class="mt-1 list-disc pl-4">
+          {% for r in args.conflicts_and_risks %}<li>{{ r }}</li>{% endfor %}
+        </ul>
+      </div>
+      {% endif %}
+      <div>
+        <div class="mb-1.5 text-xs uppercase tracking-wider text-term-dim">Pasos del plan ({{ args.steps|length }})</div>
+        <ol class="pf-plan-steps">
+          {% for st in args.steps %}
+          <li class="pf-plan-step">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-bold text-term-fg">{{ loop.index }}. {{ st.get("id", "step") }}</span>
+              <span class="badge border-term-line text-term-dim">{{ st.get("scope", "hot_change") }}</span>
+              <span class="badge border-cyan-500/50 text-cyan-200">{{ st.get("action", "—") }}</span>
+              <span class="text-xs text-term-dim">target: <b class="text-term-fg">{{ st.get("target", "—") }}</b></span>
+            </div>
+            <div class="mt-1 text-xs text-term-fg/90">{{ st.get("description", "") }}</div>
+            {% if st.get("rollback_hint") %}<div class="mt-0.5 text-[11px] text-term-dim">rollback: {{ st.get("rollback_hint") }}</div>{% endif %}
+          </li>
+          {% endfor %}
+        </ol>
+      </div>
+    </div>
+
+    {% else %}
     <pre class="rounded bg-term-bg p-3 text-xs">{{ a.arguments|pretty_json }}</pre>
+    {% endif %}
+
     {% if a.status.value == "pending" %}
     <div class="flex flex-wrap items-center gap-2">
       <input class="input max-w-md flex-1" id="comment-{{ a.id }}" name="comment" placeholder="comentario (opcional)">
       <button class="btn-ok" hx-post="/ui/approvals/{{ a.id }}/decision" hx-vals='{"approved": "true"}'
               hx-include="#comment-{{ a.id }}" hx-target="#approval-{{ a.id }}" hx-swap="outerHTML"
-              hx-confirm="¿Aprobar {{ a.tool_name }}? Puede actuar sobre infraestructura real.">aprobar</button>
+              hx-confirm="¿Aprobar {{ a.tool_name }}? Puede actuar sobre infraestructura real.">
+        {% if a.tool_name == "phase_deploy" %}✔ confirmar despliegue
+        {% elif a.tool_name == "phase_validation" %}✔ confirmar validación
+        {% elif a.tool_name == "change_plan" %}✔ aprobar y aplicar cambios
+        {% else %}aprobar{% endif %}
+      </button>
       <button class="btn-danger" hx-post="/ui/approvals/{{ a.id }}/decision" hx-vals='{"approved": "false"}'
-              hx-include="#comment-{{ a.id }}" hx-target="#approval-{{ a.id }}" hx-swap="outerHTML">denegar</button>
+              hx-include="#comment-{{ a.id }}" hx-target="#approval-{{ a.id }}" hx-swap="outerHTML">
+        {% if a.tool_name == "phase_deploy" %}↷ omitir despliegue
+        {% elif a.tool_name == "phase_validation" %}↷ omitir validación
+        {% else %}denegar{% endif %}
+      </button>
     </div>
     {% else %}
     <div class="text-xs text-term-dim">decidido por {{ a.decided_by or "—" }} · {{ a.decided_at|dt }}{% if a.comment %} — {{ a.comment }}{% endif %}</div>

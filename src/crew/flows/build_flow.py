@@ -50,6 +50,8 @@ class BuildFlowState(BaseModel):
     lab_id: str = ""
     request: str = ""
     auto_deploy: bool = False
+    deploy_skipped: bool = False
+    validation_skipped: bool = False
     spec_path: str = ""
     spec_hash: str = ""
     design_attempt: int = 0
@@ -85,6 +87,8 @@ class BuildLabFlow(Flow[BuildFlowState]):
         *,
         profile: DeploymentProfile | None = None,
         auto_deploy: bool = False,
+        confirm_deploy: bool = True,
+        confirm_validation: bool = True,
         environ: Mapping[str, str] | None = None,
         llm: Any = None,
         approval_gate: ApprovalGate | None = None,
@@ -105,6 +109,8 @@ class BuildLabFlow(Flow[BuildFlowState]):
         self._request = request
         self._profile = profile or DeploymentProfile(provider="aws", region="eu-west-1")
         self._auto_deploy = auto_deploy
+        self._confirm_deploy = confirm_deploy
+        self._confirm_validation = confirm_validation
         self._environ = environ
         self._llm = llm
         self._approval_gate = approval_gate
@@ -123,6 +129,28 @@ class BuildLabFlow(Flow[BuildFlowState]):
         if self._emitter is not None:
             self._emitter.emit_sync(event_type, loop=self._event_loop, **data)
 
+    def _emit_phase(self, phase: str, status: str, detail: str = "") -> None:
+        msg = f"[{phase.upper()}] {detail or status}"
+        self._emit(EventType.ASSISTANT_MESSAGE, content=msg, phase=phase, phase_status=status)
+
+    def _load_manifest_for_approval(self) -> dict[str, Any]:
+        manifest_path = self._repo_root / "generated" / self._lab_id / "lab-manifest-v2.json"
+        if not manifest_path.is_file():
+            return {}
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            return {
+                "isolation": data.get("isolation"),
+                "cost": data.get("cost"),
+                "machines": [
+                    {"id": m.get("id"), "role": m.get("role"), "distro": m.get("distro")}
+                    for m in (data.get("machines") or [])
+                ],
+                "vulns": data.get("vulns") or [],
+            }
+        except (OSError, ValueError):
+            return {}
+
     @start()
     def init_build(self) -> str:
         self.state.lab_id = self._lab_id
@@ -138,9 +166,10 @@ class BuildLabFlow(Flow[BuildFlowState]):
         """Run design_crew -> architect_crew.design_validator with bounded conflict-resolution loop."""
         while True:
             self.state.design_attempt += 1
-            self._emit(
-                EventType.ASSISTANT_MESSAGE,
-                content=f"Running design_crew (attempt {self.state.design_attempt}) for {self._lab_id}...",
+            self._emit_phase(
+                "design",
+                "running",
+                f"Ejecutando design_crew (intento {self.state.design_attempt}) para {self._lab_id}...",
             )
             try:
                 if self._design_runner is not None:
@@ -167,7 +196,11 @@ class BuildLabFlow(Flow[BuildFlowState]):
             except Exception as exc:  # noqa: BLE001
                 self.state.status = "failed"
                 self.state.error = f"design_crew failed: {exc}"
+                self._emit_phase("design", "failed", self.state.error)
                 return "failed"
+
+            self._emit_phase("design", "done", f"Diseño completado para {self._lab_id}")
+            self._emit_phase("architecture", "running", "Validando compatibilidad diseño ⟷ defensas (design_validator)...")
 
             # Semantic compatibility validation via architect_crew.design_validator
             try:
@@ -190,6 +223,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
             except Exception as exc:  # noqa: BLE001
                 self.state.status = "failed"
                 self.state.error = f"design_validator failed: {exc}"
+                self._emit_phase("architecture", "failed", self.state.error)
                 return "failed"
 
             if val_rep.compatible:
@@ -204,6 +238,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
             if self.state.design_attempt > self.state.max_design_retries:
                 self.state.status = "failed"
                 self.state.error = f"design_validator found unresolved conflicts after {self.state.design_attempt} attempt(s): {val_rep.summary}"
+                self._emit_phase("architecture", "failed", self.state.error)
                 return "failed"
 
             self.state.design_feedback = json.dumps(val_rep.model_dump(mode="json"))
@@ -295,16 +330,22 @@ class BuildLabFlow(Flow[BuildFlowState]):
 
     @listen("do_architect_and_translate")
     def architect_and_translate(self) -> str:
+        self._emit_phase("architecture", "running", "Generando LabSpec v2, vulnerabilidades y artefactos Terraform/Ansible...")
         try:
             self._run_spec_creator()
             self._run_vuln_creator()
         except Exception as exc:  # noqa: BLE001
             self.state.status = "failed"
             self.state.error = f"architect_crew failed: {exc}"
+            self._emit_phase("architecture", "failed", self.state.error)
             return "done"
         if not self._run_pure_translator():
+            self._emit_phase("architecture", "failed", self.state.error)
             return "done"
+        self._emit_phase("architecture", "done", f"Arquitectura compilada en {self.state.generated_dir}")
         if not self.state.auto_deploy:
+            self._emit_phase("deploy", "skipped", "Despliegue automático desactivado")
+            self._emit_phase("validation", "skipped", "Validación omitida sin despliegue")
             self.state.status = "completed"
             return "done"
         return "monitor"
@@ -316,6 +357,47 @@ class BuildLabFlow(Flow[BuildFlowState]):
     @listen("do_validation_crew")
     def run_validation_crew(self) -> str:
         """lab_monitor (deploy + root-cause diagnosis with bounded remediation loop) -> lab_validator."""
+        # Phase 3: Despliegue — ask human confirmation before touching cloud infrastructure
+        if self._confirm_deploy and self._approval_gate is not None:
+            self._emit_phase(
+                "deploy",
+                "waiting_approval",
+                f"Esperando confirmación para desplegar {self._lab_id} en {self._profile.provider}/{self._profile.region}",
+            )
+            deploy_args: dict[str, Any] = {
+                "phase": "deploy",
+                "lab_id": self._lab_id,
+                "provider": self._profile.provider,
+                "region": self._profile.region,
+                "auto_shutdown": self._profile.auto_shutdown,
+                "budget_alert_usd": self._profile.budget_alert_usd,
+                "spec_path": self.state.spec_path,
+                "generated_dir": self.state.generated_dir,
+                **self._load_manifest_for_approval(),
+            }
+            decision = self._approval_gate.request_sync(
+                call_id=f"build-deploy-{self._lab_id}",
+                tool_name="phase_deploy",
+                arguments=deploy_args,
+                reason=f"Confirmar fase de Despliegue para {self._lab_id} ({self._profile.provider}/{self._profile.region})",
+            )
+            if not decision.approved:
+                self.state.deploy_skipped = True
+                self.state.validation_skipped = True
+                self.state.status = "completed"
+                self._emit_phase(
+                    "deploy",
+                    "skipped",
+                    f"Despliegue omitido por {decision.by}: {decision.comment or 'denegado por el usuario'}",
+                )
+                self._emit_phase("validation", "skipped", "Validación omitida al no desplegar el laboratorio")
+                return "done"
+
+        self._emit_phase(
+            "deploy",
+            "running",
+            f"Desplegando {self._lab_id} en {self._profile.provider}/{self._profile.region}...",
+        )
         while True:
             self.state.monitor_attempt += 1
             try:
@@ -343,15 +425,18 @@ class BuildLabFlow(Flow[BuildFlowState]):
             except Exception as exc:  # noqa: BLE001
                 self.state.status = "failed"
                 self.state.error = f"lab_monitor crashed: {exc}"
+                self._emit_phase("deploy", "failed", self.state.error)
                 return "done"
 
             if diag.deployed_ok:
+                self._emit_phase("deploy", "done", f"Despliegue de {self._lab_id} completado correctamente")
                 break
 
             # Failure classification routing!
             if diag.failure_category == "translator_error":
                 self.state.status = "failed"
                 self.state.error = f"translator_error ({diag.failed_phase}): {diag.root_cause}"
+                self._emit_phase("deploy", "failed", self.state.error)
                 return "done"
 
             if self.state.monitor_attempt > self.state.max_monitor_retries:
@@ -359,10 +444,16 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 self.state.error = (
                     f"{diag.failure_category} persisted after {self.state.monitor_attempt} attempt(s): {diag.root_cause}"
                 )
+                self._emit_phase("deploy", "failed", self.state.error)
                 return "done"
 
             # Bounded automated remediation loop -> fix spec or vuln primitives, then re-translate
             self.state.fix_context = json.dumps(diag.model_dump(mode="json"))
+            self._emit_phase(
+                "deploy",
+                "running",
+                f"Reintento {self.state.monitor_attempt}: remediando {diag.failure_category}...",
+            )
             try:
                 if diag.failure_category == "spec_error":
                     self._run_spec_creator()
@@ -371,12 +462,44 @@ class BuildLabFlow(Flow[BuildFlowState]):
             except Exception as exc:  # noqa: BLE001
                 self.state.status = "failed"
                 self.state.error = f"remediation ({diag.failure_category}) failed: {exc}"
+                self._emit_phase("deploy", "failed", self.state.error)
                 return "done"
 
             if not self._run_pure_translator():
+                self._emit_phase("deploy", "failed", self.state.error)
+                return "done"
+
+        # Phase 4: Validación — ask human confirmation before running live exploitability probes
+        if self._confirm_validation and self._approval_gate is not None:
+            self._emit_phase(
+                "validation",
+                "waiting_approval",
+                f"Esperando confirmación para ejecutar validación de 3 niveles en {self._lab_id}",
+            )
+            decision = self._approval_gate.request_sync(
+                call_id=f"build-validate-{self._lab_id}",
+                tool_name="phase_validation",
+                arguments={
+                    "phase": "validation",
+                    "lab_id": self._lab_id,
+                    "spec_path": self.state.spec_path,
+                    "provider": self._profile.provider,
+                    "region": self._profile.region,
+                },
+                reason=f"Confirmar fase de Validación (infraestructura, configuración y escenario) para {self._lab_id}",
+            )
+            if not decision.approved:
+                self.state.validation_skipped = True
+                self.state.status = "completed"
+                self._emit_phase(
+                    "validation",
+                    "skipped",
+                    f"Validación omitida por {decision.by}: {decision.comment or 'denegada por el usuario'}",
+                )
                 return "done"
 
         # Initial deploy succeeded -> run lab_validator to prove config & exploitability
+        self._emit_phase("validation", "running", f"Validando configuración y explotabilidad en {self._lab_id}...")
         try:
             if self._validator_runner is not None:
                 val = self._validator_runner(self.state.spec_path)
@@ -401,11 +524,14 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 lab_dir.mkdir(parents=True, exist_ok=True)
                 (lab_dir / "validation-final.json").write_text(val.model_dump_json(indent=2) + "\n", encoding="utf-8")
                 self.state.status = "completed" if val.overall_status == "passed" else "completed_with_findings"
+                self._emit_phase("validation", "done", f"Validación finalizada: {val.overall_status}")
             else:
                 self.state.status = "completed"
+                self._emit_phase("validation", "done", "Validación finalizada")
         except Exception as exc:  # noqa: BLE001
             self.state.status = "failed"
             self.state.error = f"lab_validator failed: {exc}"
+            self._emit_phase("validation", "failed", self.state.error)
         return "done"
 
     @listen(or_("do_report", run_validation_crew))
@@ -413,6 +539,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         if self.state.report is not None:
             return self.state
 
+        self._emit_phase("reporting", "running", f"Generando reporte final para {self._lab_id}...")
         if self.state.status == "failed" and self.state.monitor_diagnosis:
             rtype = "deployment_diagnosis"
         elif self.state.validation_report:
@@ -428,6 +555,8 @@ class BuildLabFlow(Flow[BuildFlowState]):
             "spec_hash": self.state.spec_hash,
             "status": self.state.status,
             "error": self.state.error,
+            "deploy_skipped": self.state.deploy_skipped,
+            "validation_skipped": self.state.validation_skipped,
             "design_validation": self.state.design_validation,
             "vuln_result": self.state.vuln_result,
             "monitor_diagnosis": self.state.monitor_diagnosis,
@@ -447,6 +576,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         out_dir = self._repo_root / "generated" / self._lab_id / "reports"
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f"{rtype}.md").write_text(rep.markdown, encoding="utf-8")
+        self._emit_phase("reporting", "done", rep.title)
 
         if self.state.status == "failed":
             self._emit(EventType.RUN_FAILED, error=self.state.error, output=rep.title)

@@ -443,6 +443,86 @@ def test_build_flow_stops_on_translator_error_and_writes_diagnosis(tmp_path):
     assert (tmp_path / "generated" / "citadel-hybrid" / "reports" / "deployment_diagnosis.md").is_file()
 
 
+def test_build_flow_deploy_and_validation_confirmation_gates_skip_to_reporting(tmp_path):
+    from core.approvals import ApprovalDecision
+
+    class _FakeGate:
+        def __init__(self, decisions: dict[str, bool]) -> None:
+            self.decisions = decisions
+            self.calls: list[str] = []
+
+        def request_sync(self, *, call_id, tool_name, arguments, reason):
+            self.calls.append(tool_name)
+            return ApprovalDecision(approved=self.decisions.get(tool_name, False), by="user:alice", comment="test")
+
+    # 1) Deny deploy → skips deploy & validation, completes with lab_design report
+    gate_deny_deploy = _FakeGate({"phase_deploy": False})
+    monitor_called = False
+
+    def should_not_monitor(_spec):
+        nonlocal monitor_called
+        monitor_called = True
+        return MonitorDiagnosis(lab_id="citadel-hybrid", deployed_ok=True)
+
+    flow1 = BuildLabFlow(
+        tmp_path,
+        "citadel-hybrid",
+        "Build lab",
+        auto_deploy=True,
+        approval_gate=gate_deny_deploy,
+        design_runner=lambda lid, _r, _f: (_mini_infra(lid), _mini_ctf()),
+        design_validator_runner=lambda _i, _c: DesignValidationReport(lab_id="citadel-hybrid", compatible=True),
+        spec_creator_runner=lambda _i, _c, _f: SpecCreationResult(
+            lab_id="citadel-hybrid", spec_path=_write_primitive_spec(tmp_path, "citadel-hybrid")
+        ),
+        vuln_creator_runner=lambda _c, _f: VulnCreationResult(
+            lab_id="citadel-hybrid", spec_path="specs/citadel-hybrid.spec.yml"
+        ),
+        monitor_runner=should_not_monitor,
+    )
+    flow1.kickoff()
+    assert flow1.state.status == "completed"
+    assert flow1.state.deploy_skipped is True
+    assert flow1.state.validation_skipped is True
+    assert not monitor_called
+    assert gate_deny_deploy.calls == ["phase_deploy"]
+    assert flow1.state.report is not None
+
+    # 2) Approve deploy, deny validation → runs deploy, skips validation, completes with report
+    gate_deny_val = _FakeGate({"phase_deploy": True, "phase_validation": False})
+    val_called = False
+
+    def should_not_validate(_spec):
+        nonlocal val_called
+        val_called = True
+        raise AssertionError("validator should not run when denied")
+
+    flow2 = BuildLabFlow(
+        tmp_path,
+        "citadel-hybrid",
+        "Build lab",
+        auto_deploy=True,
+        approval_gate=gate_deny_val,
+        design_runner=lambda lid, _r, _f: (_mini_infra(lid), _mini_ctf()),
+        design_validator_runner=lambda _i, _c: DesignValidationReport(lab_id="citadel-hybrid", compatible=True),
+        spec_creator_runner=lambda _i, _c, _f: SpecCreationResult(
+            lab_id="citadel-hybrid", spec_path=_write_primitive_spec(tmp_path, "citadel-hybrid")
+        ),
+        vuln_creator_runner=lambda _c, _f: VulnCreationResult(
+            lab_id="citadel-hybrid", spec_path="specs/citadel-hybrid.spec.yml"
+        ),
+        monitor_runner=lambda _s: MonitorDiagnosis(lab_id="citadel-hybrid", deployed_ok=True),
+        validator_runner=should_not_validate,
+    )
+    flow2.kickoff()
+    assert flow2.state.status == "completed"
+    assert flow2.state.deploy_skipped is False
+    assert flow2.state.validation_skipped is True
+    assert not val_called
+    assert gate_deny_val.calls == ["phase_deploy", "phase_validation"]
+    assert flow2.state.report is not None
+
+
 # --------------------------------------------------------------------------- OperateLabFlow E2E
 
 

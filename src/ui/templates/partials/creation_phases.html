@@ -1,0 +1,64 @@
+{# 5-phase lab creation stepper: Diseño → Arquitectura → Despliegue → Validación → Reporting #}
+<section class="panel"
+  {% if lab and run and active %}hx-get="/ui/partials/labs/{{ lab.id }}/creation-phases?run_id={{ run.id }}" hx-trigger="every 2s" hx-target="#creation-phases" hx-swap="innerHTML"{% endif %}>
+  <div class="panel-title flex flex-wrap items-center justify-between gap-2">
+    <span>estado de creación (5 fases)</span>
+    {% if run %}
+    <span class="normal-case tracking-normal">
+      <span class="badge {{ run.status|state_class }}">{{ run.status.value }}</span>
+    </span>
+    {% else %}
+    <span class="normal-case tracking-normal text-term-dim">listo para iniciar</span>
+    {% endif %}
+  </div>
+
+  <ol class="pf-steps pf-steps-5" aria-label="fases de creación del laboratorio">
+    {% for p in phases %}
+    {% set dot_icon = {"done": "✔", "failed": "✗", "running": "●", "waiting_approval": "⚠", "skipped": "↷", "pending": loop.index}[p.status] %}
+    <li class="pf-step pf-step-{{ p.status }}" {% if p.status in ("running", "waiting_approval", "failed") %}aria-current="step"{% endif %}>
+      <span class="pf-step-dot">{{ dot_icon }}</span>
+      <span class="pf-step-label">{{ p.label }}</span>
+    </li>
+    {% endfor %}
+  </ol>
+
+  <div class="space-y-2 p-4 text-xs">
+    {% set current_list = phases|selectattr("status", "in", ["waiting_approval", "running", "failed"])|list %}
+    {% if current_list %}
+      {% set cur = current_list[0] %}
+      <div class="pf-phase-status pf-phase-status-{{ cur.status }}">
+        <span class="font-bold uppercase tracking-wider">{{ cur.label }}</span>
+        {% if cur.status == "waiting_approval" %}
+          — esperando confirmación humana abajo
+        {% elif cur.detail %}
+          — {{ cur.detail }}
+        {% endif %}
+      </div>
+    {% elif run and not active %}
+      <div class="pf-phase-status {{ 'pf-phase-status-done' if run.status.value == 'completed' else 'pf-phase-status-failed' }}">
+        {% if run.status.value == "completed" %}
+          ✔ Proceso de creación finalizado.
+        {% else %}
+          ✗ Proceso terminado con estado {{ run.status.value }}{% if run.error %}: {{ run.error }}{% endif %}
+        {% endif %}
+      </div>
+    {% else %}
+      <div class="text-term-dim">
+        El flujo ejecutará Diseño → Arquitectura → Despliegue (con confirmación) → Validación (con confirmación) → Reporting.
+      </div>
+    {% endif %}
+
+    {% if lab and run and not active %}
+    <div class="flex flex-wrap items-center gap-2 pt-2">
+      <a href="/labs/{{ lab.id }}" class="pf-btn-primary">ver laboratorio</a>
+      {% if has_report %}
+      <a href="/labs/{{ lab.id }}/report" class="pf-btn-secondary">📋 abrir reporte</a>
+      {% endif %}
+      {% if lab.state.value in ("deployed", "validated") %}
+      <a href="/labs/{{ lab.id }}/modify" class="pf-btn-modify">⚡ modificación en caliente</a>
+      {% endif %}
+      <a href="/" class="pf-btn-secondary">← volver a labs</a>
+    </div>
+    {% endif %}
+  </div>
+</section>

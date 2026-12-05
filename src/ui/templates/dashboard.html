@@ -1,9 +1,14 @@
 {% extends "base.html" %}
 {% block title %}labs{% endblock %}
 {% block content %}
-<div class="mb-6 flex items-baseline justify-between">
-  <h1 class="prompt text-lg text-term-fg">forge labs</h1>
-  <span class="text-xs text-term-dim">{{ labs|length }} labs</span>
+<div class="mb-6 flex flex-wrap items-center justify-between gap-3">
+  <div>
+    <h1 class="prompt text-lg text-term-fg">forge labs</h1>
+    <p class="mt-0.5 text-xs text-term-dim">{{ labs|length }} laboratorio{{ "" if labs|length == 1 else "s" }} · gestión determinista de infraestructura y modificación en caliente</p>
+  </div>
+  <div class="flex items-center gap-2">
+    <a href="/labs/new" class="pf-btn-primary">+ Nuevo laboratorio</a>
+  </div>
 </div>
 
 {% if not has_any_brain %}
@@ -34,39 +39,32 @@
   {% endfor %}
 </div>
 
-<div class="grid gap-6 lg:grid-cols-[1fr_22rem]">
-  <section class="panel overflow-x-auto">
-    <div class="panel-title">labs</div>
-    <table class="table">
-      <thead><tr><th>lab</th><th>estado</th><th>siguiente paso</th><th>cloud</th><th>spec</th><th>tokens</th><th>actualizado</th></tr></thead>
-      <tbody id="lab-rows" hx-get="/ui/partials/labs" hx-trigger="every 5s" hx-swap="innerHTML">
-        {% include "partials/lab_rows.html" %}
-      </tbody>
-    </table>
-  </section>
+<section class="panel overflow-x-auto">
+  <div class="panel-title flex items-center justify-between">
+    <span>laboratorios</span>
+    <span class="normal-case tracking-normal text-term-dim">acciones deterministas (scripts de laboratorio) + modificación en caliente</span>
+  </div>
+  <table class="table">
+    <thead>
+      <tr>
+        <th>laboratorio</th>
+        <th>estado</th>
+        <th>cloud</th>
+        <th>acciones</th>
+        <th>tokens</th>
+        <th>actualizado</th>
+      </tr>
+    </thead>
+    <tbody id="lab-rows" hx-get="/ui/partials/labs" hx-trigger="every 5s" hx-swap="innerHTML">
+      {% include "partials/lab_rows.html" %}
+    </tbody>
+  </table>
+</section>
 
-  <section class="panel h-fit">
-    <div class="panel-title">nuevo lab</div>
-    <form class="space-y-3 p-4" hx-post="/ui/labs">
-      <div>
-        <label class="label" for="name">nombre</label>
-        <input class="input" id="name" name="name" required pattern="[a-z][a-z0-9\-]{1,62}" placeholder="acme-lab">
-      </div>
-      <div>
-        <label class="label" for="spec_path">spec (opcional)</label>
-        <input class="input" id="spec_path" name="spec_path" list="specs" placeholder="specs/<nombre>.yml">
-        <datalist id="specs">{% for s in specs %}<option value="{{ s }}">{% endfor %}</datalist>
-        <p class="mt-1 text-[11px] text-term-dim">vacío ⇒ usa specs/&lt;nombre&gt;.yml si existe; si no, queda en draft</p>
-      </div>
-      <div>
-        <label class="label" for="description">descripción</label>
-        <textarea class="input" id="description" name="description" rows="2"></textarea>
-      </div>
-      <button class="btn-primary" type="submit">crear lab <span class="htmx-indicator">…</span></button>
-    </form>
-  </section>
+{% if lab_free_agents %}
+<div class="mt-6 grid gap-4 md:grid-cols-2">
   {% for agent in lab_free_agents %}
-  <section class="panel h-fit lg:col-start-2">
+  <section class="panel h-fit">
     <div class="panel-title">{{ agent.name }}</div>
     <form class="space-y-3 p-4" hx-post="/ui/runs">
       <input type="hidden" name="agent" value="{{ agent.name }}">
@@ -78,4 +76,5 @@
   </section>
   {% endfor %}
 </div>
+{% endif %}
 {% endblock %}
