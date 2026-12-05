@@ -144,7 +144,10 @@ def derive_v2_secrets(spec: LabSpecV2) -> dict[str, Any]:
     for ch in spec.attack_chains:
         for fl in ch.flags:
             token = f"{flag_rng.getrandbits(64):016x}"
-            flags[fl.id] = fl.content_template.format(flag_id=fl.id, hash=token)
+            try:
+                flags[fl.id] = fl.content_template.format(flag_id=fl.id, hash=token)
+            except (KeyError, ValueError, IndexError):
+                flags[fl.id] = fl.content_template.replace("{flag_id}", fl.id).replace("{hash}", token)
 
     return {
         "admin_password": admin_password,

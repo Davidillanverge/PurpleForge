@@ -125,6 +125,18 @@ class PFSpecSchemaCheckTool(BaseTool):
             parsed = load_spec_unvalidated(resolved)
         except Exception as exc:  # noqa: BLE001
             return f"SCHEMA_ERROR:\n{format_schema_errors(exc)}"
+        from forge.primitives.compiler import _HANDLERS as KNOWN_PRIMITIVES
+
+        bad_prims: list[str] = []
+        for v in parsed.spec.vulnerabilities:
+            for idx, st in enumerate(v.steps):
+                if st.primitive not in KNOWN_PRIMITIVES:
+                    bad_prims.append(
+                        f"- vulnerabilities.{v.id}.steps.{idx}: unknown primitive {st.primitive!r}"
+                    )
+        if bad_prims:
+            avail = ", ".join(sorted(KNOWN_PRIMITIVES))
+            return "SCHEMA_ERROR:\n" + "\n".join(bad_prims) + f"\nAvailable primitives: {avail}"
         return json.dumps(
             {
                 "schema_ok": True,
