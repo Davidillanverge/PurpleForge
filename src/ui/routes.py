@@ -741,6 +741,10 @@ async def run_console(
     run_id: uuid.UUID, request: Request, session: SessionDep, principal: UIPrincipal, runner: RunnerDep
 ):
     run = await repo.get_run(session, principal.tenant, run_id)
+    if run.lab_id and run.agent in ("lab-creator", "lab-designer"):
+        return RedirectResponse(f"/labs/{run.lab_id}/create?run={run.id}", status_code=303)
+    if run.lab_id and run.agent == "lab-manager":
+        return RedirectResponse(f"/labs/{run.lab_id}/modify?run={run.id}", status_code=303)
     events = await repo.list_events(session, principal.tenant, run_id, limit=100_000)
     approvals = await repo.list_run_approvals(session, principal.tenant, run_id)
     pending = [a.id for a in approvals if a.status.value == "pending"]

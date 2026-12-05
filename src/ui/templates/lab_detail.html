@@ -14,8 +14,9 @@
         <thead><tr><th>run</th><th>agente</th><th>estado</th><th>turnos / tokens</th><th>creado</th></tr></thead>
         <tbody>
           {% for run in runs %}
+          {% set run_href = '/labs/' ~ lab.id ~ '/modify?run=' ~ run.id if run.agent == 'lab-manager' else ('/labs/' ~ lab.id ~ '/create?run=' ~ run.id if run.agent in ('lab-creator', 'lab-designer') else '/runs/' ~ run.id) %}
           <tr class="hover:bg-term-line/30">
-            <td><a href="/runs/{{ run.id }}">{{ run.id|string|truncate(8, true, "") }}</a></td>
+            <td><a href="{{ run_href }}">{{ run.id|string|truncate(8, true, "") }}</a></td>
             <td>{{ run.agent }} {% include "partials/source_badge.html" %}</td>
             <td><span class="badge {{ run.status|state_class }}">{{ run.status.value }}</span></td>
             <td class="text-term-dim" title="in {{ "{:,}".format(run.input_tokens) }} · out {{ "{:,}".format(run.output_tokens) }}">{{ run.turns }} / <span class="text-cyan-300">{{ (run.input_tokens + run.output_tokens)|tok }}</span></td>

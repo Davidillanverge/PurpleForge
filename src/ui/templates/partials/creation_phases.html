@@ -72,16 +72,19 @@
     </div>
     {% endif %}
 
-    {% if lab and run and not active %}
+    {% if lab and not active %}
     <div class="flex flex-wrap items-center gap-2 pt-2">
-      <a href="/labs/{{ lab.id }}" class="pf-btn-primary">ver laboratorio</a>
       {% if has_report %}
-      <a href="/labs/{{ lab.id }}/report" class="pf-btn-secondary">📋 abrir reporte</a>
+      <a href="/labs/{{ lab.id }}/report" class="pf-btn-primary">📋 abrir reporte</a>
       {% endif %}
       {% if lab.state.value in ("deployed", "validated") %}
       <a href="/labs/{{ lab.id }}/modify" class="pf-btn-modify">⚡ modificación en caliente</a>
       {% endif %}
       <a href="/" class="pf-btn-secondary">← volver a labs</a>
+      {% if lab.state not in INFRA_STATES %}
+      <button class="pf-btn-danger ml-auto pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/delete"
+              hx-confirm="¿Borrar el registro del lab {{ lab.name }}? (no toca specs/ ni generated/)">✗ borrar registro</button>
+      {% endif %}
     </div>
     {% endif %}
   </div>

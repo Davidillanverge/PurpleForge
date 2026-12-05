@@ -11,6 +11,7 @@
     {% if lab.cloud %}<span class="badge border-term-line text-term-dim">{{ lab.cloud }}</span>{% endif %}
     {% if lab.state in INFRA_STATES %}<span class="text-xs text-orange-300">● puede haber infraestructura viva (coste)</span>{% endif %}
     <div class="ml-auto flex items-center gap-2">
+      <a class="pf-btn-secondary pf-btn-xs" href="/labs/{{ lab.id }}/create">fases / reanudar</a>
       {% if st in ("deployed", "validated") %}<a class="pf-btn-modify pf-btn-xs" href="/labs/{{ lab.id }}/modify">⚡ modificar en caliente</a>{% endif %}
       {% if has_report %}<a class="pf-btn-secondary" href="/labs/{{ lab.id }}/report">📋 reporte</a>{% endif %}
     </div>
@@ -32,6 +33,7 @@
     {% endif %}
 
     {# ---------------------------------------------------------------- next step #}
+    {% if next.key != "design" %}
     <div class="pf-next {{ 'pf-next-danger' if next.key == 'teardown' else ('pf-next-busy' if next.key == 'busy' else '') }}">
       <div class="pf-next-kicker">siguiente paso</div>
       <div class="pf-next-title">{{ next.title }}</div>
@@ -54,17 +56,7 @@
       {% endif %}
 
       <div class="pf-next-actions">
-      {% if next.key == "design" %}
-        {% for agent in agents if agent.name == "lab-designer" and lab.state in agent.allowed_states %}
-        <form class="flex w-full flex-col gap-2" hx-post="/ui/labs/{{ lab.id }}/runs">
-          <input type="hidden" name="agent" value="lab-designer">
-          <textarea class="input" name="instructions" rows="4" placeholder="qué lab quieres: dominios, máquinas, vulns, objetivo… (se suma a la descripción del lab)"></textarea>
-          {% include "partials/brain_select.html" %}
-          <div><button class="pf-btn-primary" type="submit">▶ diseñar con lab-designer</button></div>
-        </form>
-        {% endfor %}
-
-      {% elif next.key == "compile" %}
+      {% if next.key == "compile" %}
         <button class="pf-btn-primary" hx-post="/ui/labs/{{ lab.id }}/compile" hx-target="#compile-output" hx-disabled-elt="this"
                 title="forge generate + guardrail sobre {{ lab.spec_path }} (no toca ningún cloud)">
           {{ "↻ volver a compilar" if st == "compiled" else "▶ compilar y comprobar" }} <span class="pf-btn-sub">forge generate + guardrail</span> <span class="htmx-indicator">…</span>
@@ -116,7 +108,7 @@
         <div class="w-full">
           {% with run=busy_run, steps=busy_steps, active=False %}{% include "partials/run_steps.html" %}{% endwith %}
           {% if not busy_steps %}<div class="text-xs text-term-dim">esperando la salida de la operación…</div>{% endif %}
-          <a class="pf-btn-secondary" href="/runs/{{ busy_run.id }}">ver la consola en vivo →</a>
+          <a class="pf-btn-secondary" href="{{ '/labs/' ~ lab.id ~ '/modify?run=' ~ busy_run.id if busy_run.agent == 'lab-manager' else '/labs/' ~ lab.id ~ '/create?run=' ~ busy_run.id }}">ver fases y logs en vivo →</a>
         </div>
         {% endif %}
       {% endif %}
@@ -141,6 +133,7 @@
       {% endfor %}
       </div>
     </div>
+    {% endif %}
 
     {# ---------------------------------------------------------------- details #}
     <dl class="kv">
@@ -179,7 +172,7 @@
     {% if not busy %}
     {# ---------------------------------------------------------------- with an AI agent #}
     {% set ai_here = [] %}
-    {% for agent in agents if lab.state in agent.allowed_states and not (next.key == "design" and agent.name == "lab-designer") %}{% set _ = ai_here.append(agent) %}{% endfor %}
+    {% for agent in agents if lab.state in agent.allowed_states and agent.name not in ("lab-designer", "lab-creator") %}{% set _ = ai_here.append(agent) %}{% endfor %}
     {% if ai_here %}
     <details class="pf-section" id="ia">
       <summary>con un agente IA <span class="pf-section-hint">— {{ ai_here|map(attribute="name")|join(", ") }}</span></summary>

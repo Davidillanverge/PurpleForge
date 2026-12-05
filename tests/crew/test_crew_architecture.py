@@ -572,7 +572,10 @@ def test_build_flow_repairs_invalid_spec_schema_via_bounded_retry(tmp_path):
     step_cb(SimpleNamespace(tool="read_file", tool_input="specs/schema/lab-spec-v2.schema.json", result="ok"))
     task_cb(SimpleNamespace(agent="lab_designer", name="design_infrastructure", raw="done"))
     assert any("read_file" in (e.data.get("content") or "") for e in seen_events)
-    assert any("lab_designer" in (e.data.get("content") or "") for e in seen_events)
+    assert any(
+        e.data.get("crew_agent") == "lab_designer" and e.data.get("task_name") == "design_infrastructure"
+        for e in seen_events
+    )
 
 
 def test_build_flow_saves_checkpoints_and_resumes_from_architecture(tmp_path):

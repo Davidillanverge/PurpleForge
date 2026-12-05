@@ -9,7 +9,7 @@
   <td class="whitespace-nowrap">
     <div>{% include "partials/lab_badge.html" %}</div>
     <div class="mt-1">
-      <a href="{{ '/labs/' ~ lab.id ~ '/create' if lab.state.value in ('draft', 'designing') else '/labs/' ~ lab.id }}"
+      <a href="/labs/{{ lab.id }}/create"
          class="pf-next-chip {{ 'pf-next-chip-danger' if lab.state.value == 'failed' else ('pf-next-chip-busy' if lab.state.value.endswith('ing') else '') }}">→ {{ lab.state|short_next }}</a>
     </div>
   </td>

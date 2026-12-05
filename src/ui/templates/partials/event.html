@@ -24,12 +24,26 @@
 
   {% elif t == "assistant_message" %}
     <span class="text-term-purple">{{ d.get("phase") or "assistant" }} ›</span>
-    {% if d.get("usage") %}
-    <span class="text-[11px] text-term-dim">{{ d.get("provider", "") }} · in {{ d.usage.get("input_tokens", 0) }} / out {{ d.usage.get("output_tokens", 0) }}{% if d.get("stop_reason") and d.get("stop_reason") not in ("end_turn", "tool_use") %} · {{ d.get("stop_reason") }}{% endif %}</span>
+    {% if d.get("crew_agent") %}
+    <span class="badge border-cyan-500/50 text-cyan-200">{{ d.get("crew_agent") }}</span>
+    {% endif %}
+    {% if d.get("tool_name") %}
+    <span class="badge border-amber-500/50 text-amber-200">{{ d.get("tool_name") }}</span>
+    {% elif d.get("task_name") %}
+    <span class="badge border-green-600/60 text-green-300">{{ d.get("task_name") }}</span>
     {% elif d.get("phase_status") %}
     <span class="text-[11px] text-term-dim">{{ d.get("phase_status") }}</span>
     {% endif %}
-    {% if d.get("content") %}<pre class="mt-1 text-term-fg">{{ d.get("content") }}</pre>{% endif %}
+    {% if d.get("usage") %}
+    <span class="text-[11px] text-term-dim">{{ d.get("provider", "") }} · in {{ d.usage.get("input_tokens", 0) }} / out {{ d.usage.get("output_tokens", 0) }}{% if d.get("stop_reason") and d.get("stop_reason") not in ("end_turn", "tool_use") %} · {{ d.get("stop_reason") }}{% endif %}</span>
+    {% endif %}
+    {% if d.get("content") %}<pre class="mt-1 whitespace-pre-wrap text-term-fg">{{ d.get("content") }}</pre>{% endif %}
+    {% if d.get("detail") %}
+    <details class="mt-1">
+      <summary class="cursor-pointer text-xs text-cyan-300/80 hover:text-cyan-200">ver detalle / resultado ({{ d.get("detail")|length }} chars)</summary>
+      <pre class="mt-1 max-h-96 overflow-auto whitespace-pre-wrap rounded bg-term-panel p-2.5 text-xs text-term-fg/90">{{ d.get("detail") }}</pre>
+    </details>
+    {% endif %}
 
   {% elif t == "tool_call" %}
     {% set a = d.arguments or {} %}

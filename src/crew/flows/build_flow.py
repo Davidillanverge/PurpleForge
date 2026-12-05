@@ -138,9 +138,22 @@ class BuildLabFlow(Flow[BuildFlowState]):
         if self._emitter is not None:
             self._emitter.emit_sync(event_type, loop=self._event_loop, **data)
 
-    def _emit_phase(self, phase: str, status: str, detail: str = "") -> None:
+    def _emit_phase(
+        self,
+        phase: str,
+        status: str,
+        detail: str = "",
+        *,
+        crew_agent: str | None = None,
+        extra_detail: str | None = None,
+    ) -> None:
         msg = f"[{phase.upper()}] {detail or status}"
-        self._emit(EventType.ASSISTANT_MESSAGE, content=msg, phase=phase, phase_status=status)
+        kw: dict[str, Any] = {"content": msg, "phase": phase, "phase_status": status}
+        if crew_agent:
+            kw["crew_agent"] = crew_agent
+        if extra_detail:
+            kw["detail"] = extra_detail
+        self._emit(EventType.ASSISTANT_MESSAGE, **kw)
 
     def _load_manifest_for_approval(self) -> dict[str, Any]:
         manifest_path = self._repo_root / "generated" / self._lab_id / "lab-manifest-v2.json"
@@ -350,6 +363,12 @@ class BuildLabFlow(Flow[BuildFlowState]):
             self.state.design_feedback = json.dumps(val_rep.model_dump(mode="json"))
 
     def _run_spec_creator(self) -> None:
+        self._emit_phase(
+            "architecture",
+            "running",
+            f"Agente spec_creator redactando {self.state.spec_path}...",
+            crew_agent="spec_creator",
+        )
         if self._spec_creator_runner is not None:
             res = self._spec_creator_runner(
                 self.state.infra_design or {}, self.state.ctf_design or {}, self.state.fix_context
@@ -382,6 +401,12 @@ class BuildLabFlow(Flow[BuildFlowState]):
             self.state.spec_path = res.spec_path
 
     def _run_vuln_creator(self) -> None:
+        self._emit_phase(
+            "architecture",
+            "running",
+            f"Agente vuln_creator componiendo vulnerabilidades con primitivas en {self.state.spec_path}...",
+            crew_agent="vuln_creator",
+        )
         if self._vuln_creator_runner is not None:
             res = self._vuln_creator_runner(self.state.ctf_design or {}, self.state.fix_context)
         else:
@@ -494,7 +519,23 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 return "done"
 
         self._save_checkpoint("architecture")
-        self._emit_phase("architecture", "done", f"Arquitectura compilada en {self.state.generated_dir}")
+        self._emit_phase(
+            "architecture",
+            "done",
+            f"Arquitectura compilada en {self.state.generated_dir} ({len(self.state.artifacts)} artefactos, hash {self.state.spec_hash[:10]})",
+            crew_agent="translator",
+            extra_detail=json.dumps(
+                {
+                    "spec_path": self.state.spec_path,
+                    "spec_hash": self.state.spec_hash,
+                    "generated_dir": self.state.generated_dir,
+                    "terraform_dir": self.state.terraform_dir,
+                    "ansible_dir": self.state.ansible_dir,
+                    "artifacts_count": len(self.state.artifacts),
+                },
+                indent=2,
+            ),
+        )
         if not self.state.auto_deploy:
             self._emit_phase("deploy", "skipped", "Despliegue automático desactivado")
             self._emit_phase("validation", "skipped", "Validación omitida sin despliegue")
