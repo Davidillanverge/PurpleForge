@@ -29,10 +29,16 @@ pf_resolve_lab_dir() {
   [ -d "$path" ] || die "lab directory not found: $path"
   cd "$path" || die "cannot cd into $path"
   LAB_DIR="$PWD"
-  [ -f "$LAB_DIR/lab-manifest.json" ] \
-    || die "$LAB_DIR has no lab-manifest.json — not a generated lab (run 'forge generate {{ spec_rel }}')"
+  local manifest_file=""
+  if [ -f "$LAB_DIR/lab-manifest-v2.json" ]; then
+    manifest_file="$LAB_DIR/lab-manifest-v2.json"
+  elif [ -f "$LAB_DIR/lab-manifest.json" ]; then
+    manifest_file="$LAB_DIR/lab-manifest.json"
+  else
+    die "$LAB_DIR has no lab-manifest-v2.json (or lab-manifest.json) — not a generated lab (run 'forge generate {{ spec_rel }}')"
+  fi
   local mlab
-  mlab="$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["lab"]["name"])' "$LAB_DIR/lab-manifest.json" 2>/dev/null || true)"
+  mlab="$(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); print(d.get("lab_id") or (d.get("lab") or {}).get("name") or "")' "$manifest_file" 2>/dev/null || true)"
   [ "$mlab" = "$LAB" ] || die "$LAB_DIR is lab '$mlab', but this script was generated for '$LAB'"
   REPO="$(cd "$LAB_DIR/../.." && pwd)"
   [ -d "$REPO/vendor" ] || die "$LAB_DIR must live at <PurpleForge repo>/generated/<lab>/ (ansible roles resolve ../../../vendor)"
