@@ -91,6 +91,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         confirm_validation: bool = True,
         environ: Mapping[str, str] | None = None,
         llm: Any = None,
+        agent_llms: Mapping[str, Any] | None = None,
         approval_gate: ApprovalGate | None = None,
         emitter: EventEmitter | None = None,
         event_loop: asyncio.AbstractEventLoop | None = None,
@@ -113,6 +114,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         self._confirm_validation = confirm_validation
         self._environ = environ
         self._llm = llm
+        self._agent_llms = dict(agent_llms or {})
         self._approval_gate = approval_gate
         self._emitter = emitter
         self._event_loop = event_loop
@@ -178,7 +180,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                     self.state.ctf_design = ctf.model_dump(mode="json")
                 else:
                     crew_out = (
-                        DesignCrew(self._repo_root, self._lab_id, llm=self._llm)
+                        DesignCrew(self._repo_root, self._lab_id, llm=self._llm, agent_llms=self._agent_llms)
                         .crew()
                         .kickoff(
                             inputs={
@@ -208,7 +210,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                     val_rep = self._design_validator_runner(self.state.infra_design or {}, self.state.ctf_design or {})
                 else:
                     out = (
-                        ArchitectCrew(self._repo_root, self._lab_id, llm=self._llm)
+                        ArchitectCrew(self._repo_root, self._lab_id, llm=self._llm, agent_llms=self._agent_llms)
                         .validator_crew()
                         .kickoff(
                             inputs={
@@ -411,6 +413,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                             self._lab_id,
                             environ=self._environ,
                             llm=self._llm,
+                            agent_llms=self._agent_llms,
                             approval_gate=self._approval_gate,
                             emitter=self._emitter,
                             event_loop=self._event_loop,
@@ -510,6 +513,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                         self.state.spec_path,
                         self._lab_id,
                         llm=self._llm,
+                        agent_llms=self._agent_llms,
                         emitter=self._emitter,
                         event_loop=self._event_loop,
                         probe_runner=self._probe_runner,
@@ -564,13 +568,14 @@ class BuildLabFlow(Flow[BuildFlowState]):
             "generated_dir": self.state.generated_dir,
             "artifacts": self.state.artifacts,
         }
+        report_llm = self._agent_llms.get("report_writer", self._llm)
         rep = generate_report(
             self._repo_root,
             report_type=rtype,  # type: ignore[arg-type]
             lab_id=self._lab_id,
             evidence=evidence,
-            llm=self._llm,
-            use_llm=self._use_llm_for_report and self._llm is not None,
+            llm=report_llm,
+            use_llm=self._use_llm_for_report and report_llm is not None,
         )
         self.state.report = rep.model_dump(mode="json")
         out_dir = self._repo_root / "generated" / self._lab_id / "reports"

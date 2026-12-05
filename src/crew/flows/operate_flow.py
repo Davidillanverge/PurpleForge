@@ -61,6 +61,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
         provider: str | None = None,
         environ: Mapping[str, str] | None = None,
         llm: Any = None,
+        agent_llms: Mapping[str, Any] | None = None,
         approval_gate: ApprovalGate | None = None,
         emitter: EventEmitter | None = None,
         event_loop: asyncio.AbstractEventLoop | None = None,
@@ -79,6 +80,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
         self._provider = provider
         self._environ = environ
         self._llm = llm
+        self._agent_llms = dict(agent_llms or {})
         self._approval_gate = approval_gate
         self._emitter = emitter
         self._event_loop = event_loop
@@ -100,7 +102,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
     def _run_validator(self, phase: str) -> ValidationReport:
         if self._validator_runner is not None:
             rep = self._validator_runner(self._spec_rel, phase)
-        elif self._probe_runner is not None or self._llm is None:
+        elif self._probe_runner is not None or (self._llm is None and "lab_validator" not in self._agent_llms):
             assert self._parsed is not None
             rep = ValidationExecutor(self._lab_dir(), self._parsed, probe_runner=self._probe_runner).run(phase=phase)
         else:
@@ -110,6 +112,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
                     self._spec_rel,
                     self.state.lab_id,
                     llm=self._llm,
+                    agent_llms=self._agent_llms,
                     emitter=self._emitter,
                     event_loop=self._event_loop,
                     probe_runner=self._probe_runner,
@@ -188,6 +191,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
                         self.state.lab_id,
                         environ=self._environ,
                         llm=self._llm,
+                        agent_llms=self._agent_llms,
                         approval_gate=self._approval_gate,
                         emitter=self._emitter,
                         event_loop=self._event_loop,
@@ -239,6 +243,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
                         self.state.lab_id,
                         mode=self._mode,
                         llm=self._llm,
+                        agent_llms=self._agent_llms,
                     )
                     .manager_crew()
                     .kickoff(inputs=ctx_payload)
@@ -334,6 +339,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
                         mode=self._mode,
                         environ=self._environ,
                         llm=self._llm,
+                        agent_llms=self._agent_llms,
                         approval_gate=self._approval_gate,
                         emitter=self._emitter,
                         event_loop=self._event_loop,
@@ -412,13 +418,14 @@ class OperateLabFlow(Flow[OperateFlowState]):
             "execution_evidence": self.state.execution_evidence,
             "final_validation": self.state.final_validation,
         }
+        report_llm = self._agent_llms.get("report_writer", self._llm)
         rep = generate_report(
             self._repo_root,
             report_type=rtype,  # type: ignore[arg-type]
             lab_id=self.state.lab_id or "unknown",
             evidence=evidence,
-            llm=self._llm,
-            use_llm=self._use_llm_for_report and self._llm is not None,
+            llm=report_llm,
+            use_llm=self._use_llm_for_report and report_llm is not None,
         )
         self.state.report = rep.model_dump(mode="json")
         if self.state.lab_id:

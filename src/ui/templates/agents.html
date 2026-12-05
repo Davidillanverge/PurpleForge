@@ -5,7 +5,9 @@
   <h1 class="prompt text-lg">agents --providers</h1>
   <a href="/settings/providers" class="text-xs text-cyan-300 hover:underline">→ gestionar proveedores LLM</a>
 </div>
-<p class="mb-6 max-w-3xl text-term-dim">Asigna un proveedor LLM específico a cada agente. Si no se asigna ninguno, el agente usa el pool global (todos los proveedores habilitados por prioridad, con failover).</p>
+<p class="mb-6 max-w-3xl text-term-dim">
+  Asigna un proveedor LLM y opcionalmente un modelo específico a cada agente de CrewAI. Si no se asigna ninguno, el agente usa el pool global; si el modelo se deja vacío, usa el modelo por defecto del proveedor seleccionado.
+</p>
 
 {% if not provider_names %}
 <div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
@@ -14,38 +16,57 @@
 </div>
 {% endif %}
 
-<section class="panel overflow-x-auto">
-  <div class="panel-title">asignaciones agente → proveedor</div>
-  <table class="table">
-    <thead><tr><th>agente</th><th>descripción</th><th>proveedor asignado</th><th></th></tr></thead>
-    <tbody>
-      {% for a in agents %}
-      {% set current = mappings.get(a.name) %}
-      <tr>
-        <td class="text-term-fg font-mono">{{ a.name }}</td>
-        <td class="max-w-md text-xs text-term-dim">{{ a.description[:120] }}{% if a.description|length > 120 %}…{% endif %}</td>
-        <td>
-          <form class="flex items-center gap-2" hx-post="/ui/agents/{{ a.name }}/provider" hx-swap="none">
-            <select class="input w-48" name="provider_name">
+<form hx-post="/ui/agents/providers" hx-swap="none">
+  <section class="panel overflow-x-auto">
+    <div class="panel-title flex flex-wrap items-center justify-between gap-2">
+      <span>agentes CrewAI → proveedor y modelo</span>
+      <button class="pf-btn-primary pf-btn-xs" type="submit" hx-disabled-elt="this">
+        ✔ Guardar todos los cambios <span class="htmx-indicator">…</span>
+      </button>
+    </div>
+    <table class="table">
+      <thead>
+        <tr>
+          <th>agente</th>
+          <th>fase</th>
+          <th>descripción</th>
+          <th>proveedor</th>
+          <th>modelo (opcional)</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for a in agents %}
+        {% set current = mappings.get(a.name) %}
+        <tr>
+          <td class="whitespace-nowrap font-mono text-term-fg">{{ a.name }}</td>
+          <td class="whitespace-nowrap">
+            <span class="badge border-term-line text-term-dim">{{ a.phase }}</span>
+          </td>
+          <td class="max-w-md text-xs text-term-dim">{{ a.description }}</td>
+          <td>
+            <select class="input pf-agent-select" name="provider:{{ a.name }}" aria-label="proveedor para {{ a.name }}">
               <option value=""{% if not current %} selected{% endif %}>(pool global)</option>
-              {% for pn in provider_names %}
-              <option value="{{ pn }}"{% if current == pn %} selected{% endif %}>{{ pn }}</option>
+              {% for p in providers %}
+              <option value="{{ p.name }}"{% if current and current.provider_name == p.name %} selected{% endif %}>{{ p.name }} ({{ p.kind.value }})</option>
               {% endfor %}
             </select>
-            <button class="btn-primary text-xs" type="submit">guardar</button>
-          </form>
-        </td>
-        <td class="text-right">
-          {% if current %}
-          <button class="btn-ghost text-xs" hx-post="/ui/agents/{{ a.name }}/provider/clear">quitar</button>
-          {% endif %}
-        </td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</section>
-
-<p class="mt-4 text-[11px] text-term-dim">El proveedor asignado debe estar habilitado y tener una API key configurada para funcionar.
-  Si el proveedor asignado falla, el agente <strong>no</strong> hace failover al pool global (usa uno concreto o falla).</p>
+          </td>
+          <td>
+            <input class="input pf-agent-model" name="model:{{ a.name }}" value="{{ current.model if current and current.model else '' }}"
+                   placeholder="(modelo por defecto del proveedor)" aria-label="modelo para {{ a.name }}">
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    <div class="flex flex-wrap items-center justify-between gap-3 border-t border-term-line px-4 py-3">
+      <span class="text-[11px] text-term-dim">
+        Deja el proveedor en <b>(pool global)</b> para quitar la asignación de un agente. Si dejas el modelo vacío, usará el modelo por defecto del proveedor.
+      </span>
+      <button class="pf-btn-primary" type="submit" hx-disabled-elt="this">
+        ✔ Guardar todos los cambios <span class="htmx-indicator">…</span>
+      </button>
+    </div>
+  </section>
+</form>
 {% endblock %}

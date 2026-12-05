@@ -39,6 +39,7 @@ class ValidationCrew:
         *,
         environ: Mapping[str, str] | None = None,
         llm: Any = None,
+        agent_llms: Mapping[str, Any] | None = None,
         approval_gate: ApprovalGate | None = None,
         emitter: EventEmitter | None = None,
         event_loop: asyncio.AbstractEventLoop | None = None,
@@ -50,11 +51,15 @@ class ValidationCrew:
         self._lab_id = lab_id
         self._environ = environ
         self._llm = llm
+        self._agent_llms = dict(agent_llms or {})
         self._approval_gate = approval_gate
         self._emitter = emitter
         self._event_loop = event_loop
         self._probe_runner = probe_runner
         self._max_iter = max_iter
+
+    def _llm_for(self, agent_name: str) -> Any:
+        return self._agent_llms.get(agent_name, self._llm)
 
     @agent
     def lab_monitor(self) -> Agent:
@@ -68,7 +73,7 @@ class ValidationCrew:
                 emitter=self._emitter,
                 event_loop=self._event_loop,
             ),
-            llm=self._llm,
+            llm=self._llm_for("lab_monitor"),
             max_iter=self._max_iter,
             allow_delegation=False,
             verbose=False,
@@ -84,7 +89,7 @@ class ValidationCrew:
                 emitter=self._emitter,
                 event_loop=self._event_loop,
             ),
-            llm=self._llm,
+            llm=self._llm_for("lab_validator"),
             max_iter=self._max_iter,
             allow_delegation=False,
             verbose=False,

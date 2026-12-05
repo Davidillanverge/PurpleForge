@@ -130,3 +130,8 @@
 .pf-plan-box { border: 1px solid #1c242a; border-radius: 6px; background: rgba(13, 18, 22, 0.65); padding: 0.75rem 0.9rem; }
 .pf-plan-steps { display: grid; gap: 0.5rem; list-style: none; margin: 0; padding: 0; }
 .pf-plan-step { border: 1px solid #26313a; border-radius: 4px; background: rgba(255, 255, 255, 0.02); padding: 0.55rem 0.75rem; }
+
+/* ---- agents settings form ---- */
+.pf-agent-form { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.pf-agent-select { width: 12rem; }
+.pf-agent-model { width: 15rem; }

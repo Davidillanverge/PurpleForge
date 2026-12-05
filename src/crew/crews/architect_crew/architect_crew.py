@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -30,19 +31,24 @@ class ArchitectCrew:
         lab_id: str,
         *,
         llm: Any = None,
+        agent_llms: Mapping[str, Any] | None = None,
         max_iter: int = 15,
     ) -> None:
         self._repo_root = Path(repo_root).resolve()
         self._lab_id = lab_id
         self._llm = llm
+        self._agent_llms = dict(agent_llms or {})
         self._max_iter = max_iter
+
+    def _llm_for(self, agent_name: str) -> Any:
+        return self._agent_llms.get(agent_name, self._llm)
 
     @agent
     def design_validator(self) -> Agent:
         return Agent(
             config=self.agents_config["design_validator"],
             tools=design_validator_tools(self._repo_root),
-            llm=self._llm,
+            llm=self._llm_for("design_validator"),
             max_iter=self._max_iter,
             allow_delegation=False,
             verbose=False,
@@ -53,7 +59,7 @@ class ArchitectCrew:
         return Agent(
             config=self.agents_config["spec_creator"],
             tools=spec_creator_tools(self._repo_root, self._lab_id),
-            llm=self._llm,
+            llm=self._llm_for("spec_creator"),
             max_iter=self._max_iter,
             allow_delegation=False,
             verbose=False,
@@ -64,7 +70,7 @@ class ArchitectCrew:
         return Agent(
             config=self.agents_config["vuln_creator"],
             tools=vuln_creator_tools(self._repo_root, self._lab_id),
-            llm=self._llm,
+            llm=self._llm_for("vuln_creator"),
             max_iter=self._max_iter,
             allow_delegation=False,
             verbose=False,

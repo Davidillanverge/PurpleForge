@@ -217,8 +217,61 @@ async def test_providers_page_lists_agent_group(ui):
 async def test_agents_page_shows_all_agents_and_provider_dropdown(ui):
     page = (await ui.get("/settings/agents")).text
     assert "agents --providers" in page
-    assert "purple-validator" in page
+    for agent_name in (
+        "lab_designer",
+        "ctf_designer",
+        "design_validator",
+        "spec_creator",
+        "vuln_creator",
+        "lab_monitor",
+        "lab_validator",
+        "lab_manager",
+        "deploy_operator",
+        "report_writer",
+    ):
+        assert agent_name in page
     assert "(pool global)" in page
+    assert 'name="model:lab_designer"' in page
+    assert 'hx-post="/ui/agents/providers"' in page
+
+
+async def test_agent_provider_bulk_save(client, ui):
+    app = client.app
+    async with transaction(app.state.sessionmaker) as s:
+        await repo.upsert_provider_config(
+            s, "default", name="prov-a", kind=ProviderKind.OLLAMA, model="qwen3:8b"
+        )
+        await repo.upsert_provider_config(
+            s, "default", name="prov-b", kind=ProviderKind.OLLAMA, model="llama3:8b"
+        )
+
+    r = await ui.post(
+        "/ui/agents/providers",
+        data={
+            "provider:lab_designer": "prov-a",
+            "model:lab_designer": "qwen3:32b",
+            "provider:lab_validator": "prov-b",
+            "model:lab_validator": "",
+        },
+        headers=hx(ui),
+    )
+    assert r.headers["HX-Redirect"] == "/settings/agents"
+
+    async with transaction(app.state.sessionmaker) as s:
+        m1 = await repo.get_agent_provider_mapping(s, "default", "lab_designer")
+        m2 = await repo.get_agent_provider_mapping(s, "default", "lab_validator")
+        m3 = await repo.get_agent_provider_mapping(s, "default", "ctf_designer")
+    assert m1 is not None and m1.provider_name == "prov-a" and m1.model == "qwen3:32b"
+    assert m2 is not None and m2.provider_name == "prov-b" and m2.model is None
+    assert m3 is None
+
+    # Model without provider in bulk save is rejected with toast
+    r = await ui.post(
+        "/ui/agents/providers",
+        data={"provider:ctf_designer": "", "model:ctf_designer": "qwen3:14b"},
+        headers=hx(ui),
+    )
+    assert r.headers["HX-Retarget"] == "#flash"
 
 
 async def test_agent_provider_mapping_crud(client, ui):
@@ -228,17 +281,29 @@ async def test_agent_provider_mapping_crud(client, ui):
             s, "default", name="test-prov", kind=ProviderKind.OLLAMA, model="qwen3:8b"
         )
 
-    r = await ui.post("/ui/agents/purple-validator/provider", data={"provider_name": "test-prov"}, headers=hx(ui))
+    r = await ui.post(
+        "/ui/agents/lab_validator/provider",
+        data={"provider_name": "test-prov", "model": "qwen3:14b"},
+        headers=hx(ui),
+    )
     assert r.headers["HX-Redirect"] == "/settings/agents"
 
     async with transaction(app.state.sessionmaker) as s:
-        m = await repo.get_agent_provider_mapping(s, "default", "purple-validator")
-    assert m is not None and m.provider_name == "test-prov"
+        m = await repo.get_agent_provider_mapping(s, "default", "lab_validator")
+    assert m is not None and m.provider_name == "test-prov" and m.model == "qwen3:14b"
 
-    await ui.post("/ui/agents/purple-validator/provider/clear", headers=hx(ui))
+    # Model without provider is rejected with a toast
+    r = await ui.post(
+        "/ui/agents/lab_designer/provider",
+        data={"provider_name": "", "model": "qwen3:14b"},
+        headers=hx(ui),
+    )
+    assert r.headers["HX-Retarget"] == "#flash"
+
+    await ui.post("/ui/agents/lab_validator/provider/clear", headers=hx(ui))
     async with transaction(app.state.sessionmaker) as s:
-        m = await repo.get_agent_provider_mapping(s, "default", "purple-validator")
+        m = await repo.get_agent_provider_mapping(s, "default", "lab_validator")
     assert m is None
 
-    r = await ui.post("/ui/agents/purple-validator/provider", data={"provider_name": ""}, headers=hx(ui))
+    r = await ui.post("/ui/agents/lab_validator/provider", data={"provider_name": ""}, headers=hx(ui))
     assert r.headers["HX-Redirect"] == "/settings/agents"

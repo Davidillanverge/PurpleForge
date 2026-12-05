@@ -127,6 +127,7 @@ class AgentRunner:
 
         # 1) check the lab, resolve tenant settings (UI over .env), and build the LLM
         crew_llm = None
+        crew_agent_llms: dict[str, Any] = {}
         crew_provider: str | None = None
         crew_model: str | None = None
         async with transaction(self.sessionmaker) as s:
@@ -150,23 +151,32 @@ class AgentRunner:
                     llm = await self.llm_factory(s, tenant)
                 except Exception:
                     llm = _NoLLM()
-                # Per-agent provider override: if the agent has a specific provider mapped, use only that one
-                agent_mapping = await repo.get_agent_provider_mapping(s, tenant, agent)
+                # Resolve global fallback LLM + per-CrewAI-agent provider/model overrides
+                all_mappings = await repo.list_agent_provider_mappings(s, tenant)
                 try:
                     from crew.llm_bridge import build_crew_llm_from_config, primary_tenant_crew_llm
 
-                    if agent_mapping is not None:
-                        mapped_cfg = await repo.get_provider_config(s, tenant, agent_mapping.provider_name)
-                        resolved = build_crew_llm_from_config(mapped_cfg, cipher=self.cipher)
-                        crew_llm = resolved.llm
-                        crew_provider = resolved.provider
-                        crew_model = resolved.model
-                    else:
-                        cfgs = await repo.list_provider_configs(s, tenant, enabled_only=True)
+                    cfgs = await repo.list_provider_configs(s, tenant, enabled_only=True)
+                    cfg_by_name = {c.name: c for c in cfgs}
+
+                    for m in all_mappings:
+                        mapped_cfg = cfg_by_name.get(m.provider_name)
+                        if mapped_cfg is not None:
+                            try:
+                                resolved_agent = build_crew_llm_from_config(
+                                    mapped_cfg, cipher=self.cipher, model_override=m.model
+                                )
+                                crew_agent_llms[m.agent_name] = resolved_agent.llm
+                            except Exception:
+                                log.warning("could not build LLM for agent %s (provider=%s)", m.agent_name, m.provider_name)
+
+                    try:
                         resolved = primary_tenant_crew_llm(cfgs, cipher=self.cipher)
                         crew_llm = resolved.llm
                         crew_provider = resolved.provider
                         crew_model = resolved.model
+                    except Exception:
+                        crew_llm = None
                 except Exception:
                     crew_llm = None
             deploy_env = await integrations.tenant_env(s, tenant, self.cipher) if spec.deploy_env else {}
@@ -181,6 +191,7 @@ class AgentRunner:
                     instructions=instructions,
                     deploy_env=deploy_env,
                     crew_llm=crew_llm,
+                    crew_agent_llms=crew_agent_llms,
                     crew_provider=crew_provider,
                     crew_model=crew_model,
                     approval_timeout_seconds=effective_settings.approval_timeout_seconds,

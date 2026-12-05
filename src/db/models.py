@@ -177,10 +177,11 @@ class IntegrationConfig(TenantMixin, TimestampMixin, Base):
 
 
 class AgentProviderMapping(TenantMixin, TimestampMixin, Base):
-    """Per-tenant assignment of which LLM provider a specific agent should use.
+    """Per-tenant assignment of which LLM provider (and optional model) a specific CrewAI agent should use.
 
     When absent for an agent, the global priority-based failover pool is used.
     ``provider_name`` refers to a ``ProviderConfig.name`` of the same tenant.
+    ``model`` optionally overrides ``ProviderConfig.model`` for that specific agent.
     """
 
     __tablename__ = "agent_provider_mappings"
@@ -189,3 +190,4 @@ class AgentProviderMapping(TenantMixin, TimestampMixin, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, default=uuid.uuid4)
     agent_name: Mapped[str] = mapped_column(String(64))
     provider_name: Mapped[str] = mapped_column(String(64))
+    model: Mapped[str | None] = mapped_column(String(128))

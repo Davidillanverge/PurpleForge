@@ -596,7 +596,12 @@ async def get_agent_provider_mapping(
 
 
 async def upsert_agent_provider_mapping(
-    session: AsyncSession, tenant_id: str, *, agent_name: str, provider_name: str
+    session: AsyncSession,
+    tenant_id: str,
+    *,
+    agent_name: str,
+    provider_name: str,
+    model: str | None = None,
 ) -> AgentProviderMapping:
     stmt = select(AgentProviderMapping).where(
         AgentProviderMapping.tenant_id == tenant_id, AgentProviderMapping.agent_name == agent_name
@@ -606,6 +611,7 @@ async def upsert_agent_provider_mapping(
         m = AgentProviderMapping(tenant_id=tenant_id, agent_name=agent_name)
         session.add(m)
     m.provider_name = provider_name
+    m.model = model.strip() if model and model.strip() else None
     await session.flush()
     return m
 

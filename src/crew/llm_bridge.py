@@ -50,7 +50,12 @@ def _crewai_model_id(kind: ProviderKind | str, model: str) -> str:
     return f"{k}/{model}"
 
 
-def build_crew_llm_from_config(cfg: ProviderConfig, *, cipher: SecretCipher | None = None) -> ResolvedCrewLLM:
+def build_crew_llm_from_config(
+    cfg: ProviderConfig,
+    *,
+    cipher: SecretCipher | None = None,
+    model_override: str | None = None,
+) -> ResolvedCrewLLM:
     """Convert one ``ProviderConfig`` DB row into a ``crewai.LLM`` instance."""
     api_key: str | None = None
     if cfg.api_key_encrypted:
@@ -58,7 +63,8 @@ def build_crew_llm_from_config(cfg: ProviderConfig, *, cipher: SecretCipher | No
             raise TenantLLMConfigError(f"provider '{cfg.name}' has an encrypted API key but no SecretCipher was given")
         api_key = cipher.decrypt(cfg.api_key_encrypted)
 
-    model_id = _crewai_model_id(cfg.kind, cfg.model)
+    effective_model = model_override.strip() if model_override and model_override.strip() else cfg.model
+    model_id = _crewai_model_id(cfg.kind, effective_model)
     kwargs: dict[str, Any] = {"model": model_id}
     if api_key:
         kwargs["api_key"] = api_key
@@ -67,7 +73,7 @@ def build_crew_llm_from_config(cfg: ProviderConfig, *, cipher: SecretCipher | No
     if cfg.timeout_seconds:
         kwargs["timeout"] = cfg.timeout_seconds
 
-    return ResolvedCrewLLM(provider=cfg.name, model=cfg.model, llm=LLM(**kwargs))
+    return ResolvedCrewLLM(provider=cfg.name, model=effective_model, llm=LLM(**kwargs))
 
 
 def resolve_tenant_crew_llms(

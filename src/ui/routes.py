@@ -970,25 +970,60 @@ async def test_provider(name: str, request: Request, session: SessionDep, princi
     return render(request, "partials/provider_test.html", principal, result=result)
 
 
-# --------------------------------------------------------------------------- agents (per-agent provider)
+# --------------------------------------------------------------------------- agents (per-agent provider & model)
 
 
 @router.get("/settings/agents", response_class=HTMLResponse)
 async def agents_page(request: Request, session: SessionDep, principal: UIPrincipal):
-    agents = list(request.app.state.runner.registry.values())
+    from core.agents_catalog import CREW_AGENTS
+
     providers_list = await repo.list_provider_configs(session, principal.tenant, enabled_only=True)
     provider_names = [p.name for p in providers_list]
     raw = await repo.list_agent_provider_mappings(session, principal.tenant)
-    mappings = {m.agent_name: m.provider_name for m in raw}
+    mappings = {m.agent_name: m for m in raw}
     return render(
         request,
         "agents.html",
         principal,
         nav_active="agents",
-        agents=agents,
+        agents=CREW_AGENTS,
+        providers=providers_list,
         provider_names=provider_names,
         mappings=mappings,
     )
+
+
+@router.post("/ui/agents/providers")
+async def save_all_agent_providers(
+    request: Request,
+    session: SessionDep,
+    principal: UIPrincipal,
+) -> Response:
+    """Save provider + optional model for all CrewAI agents in a single form submission."""
+    from core.agents_catalog import CREW_AGENTS
+
+    form = await request.form()
+    cfg = await repo.list_provider_configs(session, principal.tenant, enabled_only=True)
+    valid = {p.name for p in cfg}
+
+    parsed: list[tuple[str, str, str | None]] = []
+    for agent in CREW_AGENTS:
+        prov = str(form.get(f"provider:{agent.name}") or "").strip()
+        mod = str(form.get(f"model:{agent.name}") or "").strip() or None
+        if prov and prov not in valid:
+            return flash_response(f"{agent.name}: proveedor {prov!r} no existe o no está habilitado")
+        if mod and not prov:
+            return flash_response(f"{agent.name}: selecciona un proveedor antes de especificar un modelo")
+        parsed.append((agent.name, prov, mod))
+
+    for agent_name, prov, mod in parsed:
+        if prov:
+            await repo.upsert_agent_provider_mapping(
+                session, principal.tenant, agent_name=agent_name, provider_name=prov, model=mod
+            )
+        else:
+            await repo.delete_agent_provider_mapping(session, principal.tenant, agent_name)
+    return hx_redirect("/settings/agents")
 
 
 @router.post("/ui/agents/{agent_name}/provider")
@@ -998,15 +1033,24 @@ async def save_agent_provider(
     session: SessionDep,
     principal: UIPrincipal,
     provider_name: Annotated[str, Form()] = "",
+    model: Annotated[str, Form()] = "",
 ) -> Response:
-    if agent_name not in request.app.state.runner.registry:
+    from core.agents_catalog import CREW_AGENTS_BY_NAME
+
+    if agent_name not in CREW_AGENTS_BY_NAME:
         return flash_response(f"agente desconocido: {agent_name}")
+    provider_name = provider_name.strip()
+    model_val = model.strip() or None
     if provider_name:
         cfg = await repo.list_provider_configs(session, principal.tenant, enabled_only=True)
         valid = {p.name for p in cfg}
         if provider_name not in valid:
             return flash_response(f"proveedor {provider_name!r} no existe o no está habilitado")
-        await repo.upsert_agent_provider_mapping(session, principal.tenant, agent_name=agent_name, provider_name=provider_name)
+        await repo.upsert_agent_provider_mapping(
+            session, principal.tenant, agent_name=agent_name, provider_name=provider_name, model=model_val
+        )
+    elif model_val:
+        return flash_response("selecciona un proveedor antes de especificar un modelo para este agente")
     else:
         await repo.delete_agent_provider_mapping(session, principal.tenant, agent_name)
     return hx_redirect("/settings/agents")

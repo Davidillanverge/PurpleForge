@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -29,19 +30,24 @@ class DesignCrew:
         lab_id: str,
         *,
         llm: Any = None,
+        agent_llms: Mapping[str, Any] | None = None,
         max_iter: int = 15,
     ) -> None:
         self._repo_root = Path(repo_root).resolve()
         self._lab_id = lab_id
         self._llm = llm
+        self._agent_llms = dict(agent_llms or {})
         self._max_iter = max_iter
+
+    def _llm_for(self, agent_name: str) -> Any:
+        return self._agent_llms.get(agent_name, self._llm)
 
     @agent
     def lab_designer(self) -> Agent:
         return Agent(
             config=self.agents_config["lab_designer"],
             tools=lab_designer_tools(self._repo_root),
-            llm=self._llm,
+            llm=self._llm_for("lab_designer"),
             max_iter=self._max_iter,
             allow_delegation=False,
             verbose=False,
@@ -52,7 +58,7 @@ class DesignCrew:
         return Agent(
             config=self.agents_config["ctf_designer"],
             tools=ctf_designer_tools(self._repo_root),
-            llm=self._llm,
+            llm=self._llm_for("ctf_designer"),
             max_iter=self._max_iter,
             allow_delegation=False,
             verbose=False,

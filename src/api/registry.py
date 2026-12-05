@@ -52,6 +52,8 @@ class AgentContext:
     deploy_env: Mapping[str, str | None] = field(default_factory=dict)
     #: Resolved tenant CrewAI LLM (from ProviderConfig DB rows or .env fallback)
     crew_llm: Any = None
+    #: Per-CrewAI-agent LLM overrides from /settings/agents (agent_name -> crewai.LLM)
+    crew_agent_llms: dict[str, Any] = field(default_factory=dict)
     crew_provider: str | None = None
     crew_model: str | None = None
     approval_timeout_seconds: float = 3600.0
@@ -190,6 +192,7 @@ def _prepare_designer(ctx: AgentContext) -> PreparedRun:
     name = lab.name
     repo_root = ctx.repo_root
     crew_llm = ctx.crew_llm
+    crew_agent_llms = ctx.crew_agent_llms
     target_spec = lab.spec_path or expected_v2
 
     def flow_fn(emitter: EventEmitter, _gate: ApprovalGate) -> tuple[RunStatus, str, str | None]:
@@ -200,6 +203,7 @@ def _prepare_designer(ctx: AgentContext) -> PreparedRun:
             name,
             request or "(design a sensible small purple-team lab)",
             llm=crew_llm,
+            agent_llms=crew_agent_llms,
             emitter=emitter,
             event_loop=_gate._loop,
         )
@@ -263,6 +267,7 @@ def _prepare_deploy(mode: str) -> Callable[[AgentContext], PreparedRun]:
         spec_rel, lab_name, provider = _resolve_lab_spec(repo_root, ctx.lab.spec_path)
         deploy_env = integrations.apply(os.environ, ctx.deploy_env) if ctx.deploy_env else None
         crew_llm = ctx.crew_llm
+        crew_agent_llms = ctx.crew_agent_llms
         instructions = ctx.instructions
 
         if mode == "teardown" and not (repo_root / "generated" / lab_name).is_dir():
@@ -281,6 +286,7 @@ def _prepare_deploy(mode: str) -> Callable[[AgentContext], PreparedRun]:
                 provider=provider or None,
                 environ=deploy_env,
                 llm=crew_llm,
+                agent_llms=crew_agent_llms,
                 approval_gate=gate,
                 emitter=emitter,
                 event_loop=gate._loop,
@@ -368,6 +374,7 @@ def _prepare_manager(ctx: AgentContext) -> PreparedRun:
     spec_rel, lab_name, provider = _resolve_lab_spec(repo_root, ctx.lab.spec_path)
     deploy_env = integrations.apply(os.environ, ctx.deploy_env) if ctx.deploy_env else None
     crew_llm = ctx.crew_llm
+    crew_agent_llms = ctx.crew_agent_llms
     change_request = ctx.instructions.strip()
 
     def flow_fn(emitter: EventEmitter, gate: ApprovalGate) -> tuple[RunStatus, str, str | None]:
@@ -381,6 +388,7 @@ def _prepare_manager(ctx: AgentContext) -> PreparedRun:
             provider=provider or None,
             environ=deploy_env,
             llm=crew_llm,
+            agent_llms=crew_agent_llms,
             approval_gate=gate,
             emitter=emitter,
             event_loop=gate._loop,
@@ -450,6 +458,7 @@ def _prepare_validator(ctx: AgentContext) -> PreparedRun:
             f"{lab_dir / 'lab-manifest-v2.json'} not found — generate and deploy the lab first"
         )
     crew_llm = ctx.crew_llm
+    crew_agent_llms = ctx.crew_agent_llms
 
     def flow_fn(emitter: EventEmitter, gate: ApprovalGate) -> tuple[RunStatus, str, str | None]:
         from crew.adapter import run_deploy_flow
@@ -460,6 +469,7 @@ def _prepare_validator(ctx: AgentContext) -> PreparedRun:
             mode="validate_only",
             provider=provider or None,
             llm=crew_llm,
+            agent_llms=crew_agent_llms,
             emitter=emitter,
             event_loop=gate._loop,
         )
@@ -521,7 +531,7 @@ def _prepare_report_writer(ctx: AgentContext) -> PreparedRun:
     assert ctx.lab is not None
     lab = ctx.lab
     repo_root = ctx.repo_root
-    crew_llm = ctx.crew_llm
+    crew_llm = ctx.crew_agent_llms.get("report_writer", ctx.crew_llm)
     report_type = (ctx.instructions.strip() or "current_state").split()[0]
     valid_types = {
         "lab_design",
@@ -649,6 +659,7 @@ def _prepare_creator(ctx: AgentContext) -> PreparedRun:
     lab = ctx.lab
     repo_root = ctx.repo_root
     crew_llm = ctx.crew_llm
+    crew_agent_llms = ctx.crew_agent_llms
     deploy_env = integrations.apply(os.environ, ctx.deploy_env) if ctx.deploy_env else None
     profile, clean_instructions = _profile_for_lab(repo_root, lab.cloud, ctx.instructions or "")
     request = "\n\n".join(x for x in (lab.description, clean_instructions) if x and x.strip())
@@ -668,6 +679,7 @@ def _prepare_creator(ctx: AgentContext) -> PreparedRun:
             confirm_validation=True,
             environ=deploy_env,
             llm=crew_llm,
+            agent_llms=crew_agent_llms,
             approval_gate=gate,
             emitter=emitter,
             event_loop=gate._loop,
