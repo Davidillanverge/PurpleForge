@@ -165,6 +165,8 @@ def build_parser() -> argparse.ArgumentParser:
     p_deploy = sub.add_parser("deploy", help="Deterministic deploy (guardrail + generated deploy.sh)")
     p_deploy.add_argument("spec")
     p_deploy.add_argument("--out-dir", default=None)
+    p_deploy.add_argument("--skip-guardrail", action="store_true")
+    p_deploy.add_argument("--sizes-only", action="store_true")
     p_deploy.set_defaults(func=cmd_deploy)
 
     p_td = sub.add_parser("teardown", help="Deterministic teardown to cost-zero")
@@ -193,6 +195,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_destroy.add_argument("spec")
     p_destroy.add_argument("--out-dir", default=None)
     p_destroy.add_argument("--yes", action="store_true")
+    p_destroy.add_argument("--check-only", action="store_true")
     p_destroy.set_defaults(func=cmd_destroy)
 
     return parser

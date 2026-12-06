@@ -36,6 +36,7 @@ dev = [
 # deterministic renderer, so it never affects invariant #5.
 app = [
     "crewai>=1.15.48",
+    "google-genai>=1.0.0",
     "anthropic==2.14.0",
     "httpx==0.28.1",
     "pydantic==2.14.4",

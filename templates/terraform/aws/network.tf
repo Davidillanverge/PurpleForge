@@ -164,24 +164,27 @@ resource "aws_security_group" "domain" {
   }
 
   # Inter-segment routing rules from LabSpec v2 (private VPC CIDRs only — never internet).
+  # Deduplicated by (from_segment, protocol, port) and excluding same-segment (already covered by self = true).
   dynamic "ingress" {
-    for_each = flatten([
-      for r in var.routing_rules : [
-        for p in r.allowed_ports : {
-          from_segment = r.from_segment
-          port         = p
-          protocol     = lower(r.protocol) == "any" ? "-1" : lower(r.protocol)
-          description  = r.description
-        }
-      ]
-      if r.to_segment == each.key && contains(keys(var.domains), r.from_segment)
-    ])
+    for_each = {
+      for item in flatten([
+        for r in var.routing_rules : [
+          for p in distinct(r.allowed_ports) : {
+            from_segment = r.from_segment
+            port         = lower(r.protocol) == "any" ? 0 : p
+            protocol     = lower(r.protocol) == "any" ? "-1" : lower(r.protocol)
+            description  = r.description
+          }
+        ]
+        if r.to_segment == each.key && r.from_segment != each.key && contains(keys(var.domains), r.from_segment)
+      ]) : "${item.from_segment}:${item.protocol}:${item.port}" => item...
+    }
     content {
-      description = coalesce(ingress.value.description, "Inter-segment ${ingress.value.from_segment} -> ${each.key}")
-      from_port   = ingress.value.protocol == "-1" ? 0 : ingress.value.port
-      to_port     = ingress.value.protocol == "-1" ? 0 : ingress.value.port
-      protocol    = ingress.value.protocol
-      cidr_blocks = [var.domains[ingress.value.from_segment].subnet_cidr]
+      description = coalesce(ingress.value[0].description, "Inter-segment ${ingress.value[0].from_segment} -> ${each.key}")
+      from_port   = ingress.value[0].port
+      to_port     = ingress.value[0].port
+      protocol    = ingress.value[0].protocol
+      cidr_blocks = [var.domains[ingress.value[0].from_segment].subnet_cidr]
     }
   }
 
@@ -190,6 +193,7 @@ resource "aws_security_group" "domain" {
     for_each = toset([
       for r in var.routing_rules : r.from_segment
       if r.to_segment == each.key
+      && r.from_segment != each.key
       && contains(keys(var.domains), r.from_segment)
       && contains(["tcp", "any"], lower(r.protocol))
       && contains(r.allowed_ports, 135)

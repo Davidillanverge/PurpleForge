@@ -319,9 +319,9 @@ def cmd_deploy(args: argparse.Namespace) -> int:
         )
         return 2
 
-    if not args.skip_guardrail:
+    if not getattr(args, "skip_guardrail", False):
         print("=== guardrail gate (invariants must PASS before any cloud spend) ===")
-        if _run_self(["guardrail", str(spec_path), *(["--out-dir", str(lab_dir)] if args.out_dir else [])]) != 0:
+        if _run_self(["guardrail", str(spec_path), *(["--out-dir", str(lab_dir)] if getattr(args, "out_dir", None) else [])]) != 0:
             print(
                 "FAIL: guardrail did not pass — refusing to deploy. Fix the spec, or "
                 "re-run with --skip-guardrail (not recommended).",
@@ -333,7 +333,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
     billable = {"azure": "Azure", "aws": "AWS", "proxmox": "Proxmox (on-prem)"}.get(provider, provider)
     print(f"\n=== DEPLOY {lab_name} — this creates BILLABLE {billable} resources ===")
     print(f"    running {deploy_sh.relative_to(REPO_ROOT) if deploy_sh.is_relative_to(REPO_ROOT) else deploy_sh}")
-    extra = ["--sizes-only"] if args.sizes_only else []
+    extra = ["--sizes-only"] if getattr(args, "sizes_only", False) else []
     return subprocess.run(["bash", str(deploy_sh), str(lab_dir), *extra]).returncode
 
 
@@ -453,8 +453,9 @@ def cmd_destroy(args: argparse.Namespace) -> int:
             overall_ok = False
             continue
 
-        action = ["plan", "-destroy", "-input=false"] if args.check_only else ["destroy", "-input=false"]
-        if args.yes and not args.check_only:
+        check_only = getattr(args, "check_only", False)
+        action = ["plan", "-destroy", "-input=false"] if check_only else ["destroy", "-input=false"]
+        if getattr(args, "yes", False) and not check_only:
             action.append("-auto-approve")
         full = [terraform_bin, f"-chdir={provider_dir}", *action]
         print(f"  $ {' '.join(full)}")
