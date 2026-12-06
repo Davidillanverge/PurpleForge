@@ -80,25 +80,39 @@ resource "aws_instance" "windows" {
     device_index         = 0
   }
 
-  # user_data runs once on first boot (EC2Launch handles the <powershell> block).
-  # It sets the built-in Administrator (RID-500) password — the account the new
-  # forest's domain Administrator inherits at DCPromo — then creates the dedicated
-  # 'ansible' WinRM account, runs Ansible's ConfigureRemotingForAnsible.ps1, and
-  # opens WinRM to the lab's own supernet only (never the internet: invariant #1).
-  # Passwords are passed to net user double-quoted; generate_password already
-  # excludes shell-hostile characters as belt-and-braces.
+  root_block_device {
+    volume_type = "gp3"
+    iops        = 3000
+    throughput  = 125
+  }
+
+  # Offline WinRM HTTPS + RDP + hostname bootstrap (zero GitHub/NAT dependency on first boot).
   user_data = <<-POWERSHELL
     <powershell>
+    $ErrorActionPreference = "Stop"
     net user Administrator "${var.admin_password}"
     net user ansible "${var.ansible_password}" /add /expires:never /y
     net localgroup administrators ansible /add
-    $ErrorActionPreference = "Stop"
-    $url = "https://raw.githubusercontent.com/ansible/ansible/38e50c9f819a045ea4d40068f83e78adbfaf2e68/examples/scripts/ConfigureRemotingForAnsible.ps1"
-    $dst = "$env:TEMP\ConfigureRemotingForAnsible.ps1"
-    [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
-    Invoke-WebRequest -Uri $url -OutFile $dst
-    powershell -ExecutionPolicy Unrestricted -File $dst
+
+    # Enable WinRM HTTPS (5986) locally with self-signed certificate
+    Enable-PSRemoting -Force -SkipNetworkProfileCheck
+    winrm set winrm/config/service '@{AllowUnencrypted="false"}'
+    winrm set winrm/config/service/auth '@{Basic="true"}'
+    $cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME,"${each.value.name}" -CertStoreLocation Cert:\LocalMachine\My
+    Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains "Transport=HTTPS" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+    New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force | Out-Null
+    Restart-Service WinRM
     New-NetFirewallRule -DisplayName "PurpleForge-WinRM-VPC" -Direction Inbound -Protocol TCP -LocalPort 5985,5986 -RemoteAddress ${var.supernet} -Action Allow -Profile Any
+
+    # Enable RDP (NLA) + firewall rule from lab supernet
+    Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0 -Type DWord
+    Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 1 -Type DWord
+    New-NetFirewallRule -DisplayName "PurpleForge RDP from lab (TCP-In)" -Direction Inbound -Protocol TCP -LocalPort 3389 -RemoteAddress ${var.supernet} -Action Allow -Profile Any
+
+    # Set hostname on first boot to save an extra Ansible reboot later
+    if ($env:COMPUTERNAME -ne "${each.value.name}") {
+      Rename-Computer -NewName "${each.value.name}" -Force -Restart
+    }
     </powershell>
     <persist>false</persist>
   POWERSHELL

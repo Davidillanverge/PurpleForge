@@ -57,9 +57,8 @@ export AWS_REGION="$REGION" AWS_DEFAULT_REGION="$REGION"  # pin AWS_REGION too: 
 preflight() {
   log "0. Preflight"
   for b in terraform aws docker wg openssl curl python3; do need "$b"; done
-  aws sts get-caller-identity >/dev/null 2>&1 \
+  ACCOUNT="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" \
     || die "AWS credentials not usable: configure env vars / AWS_PROFILE / 'aws sso login' (AWS-DEPLOY-RUNBOOK.md step 0)"
-  ACCOUNT="$(aws sts get-caller-identity --query Account --output text)"
   echo "  account: $ACCOUNT   region: $REGION"
 }
 
@@ -240,9 +239,9 @@ for r in d.get("values",{}).get("root_module",{}).get("resources",[]):
   # authorized_keys EC2 injects the aws_key_pair. (Azure/Proxmox log in as
   # 'purpleforge' because their bastion image is configured with that admin user;
   # on AWS the stock Ubuntu AMI fixes it to 'ubuntu'.)
-  BASTION_SSH="ssh -o StrictHostKeyChecking=no -o ConnectTimeout=20 -i $TF_DIR/ssh_keys/bastion.pem ubuntu@$BASTION_IP"
+  BASTION_SSH="ssh -o StrictHostKeyChecking=no -o ConnectTimeout=5 -i $TF_DIR/ssh_keys/bastion.pem ubuntu@$BASTION_IP"
   local SSH="$BASTION_SSH"
-  local i=0; until $SSH true 2>/dev/null; do i=$((i+1)); [ "$i" -ge 20 ] && die "bastion SSH never came up at $BASTION_IP (check bastion_ssh_allowed_cidrs includes your IP)"; sleep 15; done
+  local i=0; until $SSH true 2>/dev/null; do i=$((i+1)); [ "$i" -ge 40 ] && die "bastion SSH never came up at $BASTION_IP (check bastion_ssh_allowed_cidrs includes your IP)"; sleep 3; done
   # sshd answers well before cloud-init finishes installing wireguard-tools and
   # generating the server keypair — wait for it, or SERVER_PUB comes back empty
   # and wg-quick fails with "Line unrecognized: PublicKey=".
@@ -322,8 +321,8 @@ run_site() {
 {% endif %}
   local i=0
   until pf_ansible ansible all -i inventory/hosts.yml -m ansible.windows.win_ping >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -ge 20 ] && { warn "win_ping never went green for every host — running site.yml anyway (it will retry)"; break; }
-    echo "  waiting for WinRM on all hosts ($i)..."; sleep 20
+    i=$((i+1)); [ "$i" -ge 40 ] && { warn "win_ping never went green for every host — running site.yml anyway (it will retry)"; break; }
+    echo "  waiting for WinRM on all hosts ($i)..."; sleep 5
   done
   local tries=0 max=6
   until pf_ansible ansible-playbook -i inventory/hosts.yml playbooks/site.yml $TELEMETRY_EV; do
@@ -408,13 +407,16 @@ main() {
   pick_sizes
   pick_images
   if pf_has_flag --sizes-only; then log "done (--sizes-only)"; exit 0; fi
+  # Build/start pf-ansible in parallel while Terraform provisions cloud resources
+  ( ansible_up ) &
+  local ansible_pid=$!
   tf_apply
   pf_export_outputs || die "could not read terraform outputs after apply"
   start_vms
   mark_provisioning
   wg_up
   pf_check_connectivity || die "lab not reachable over the tunnel — see connectivity.json"
-  ansible_up
+  wait "$ansible_pid" || ansible_up
   run_site
   snapshot_clean
   unmark_provisioning

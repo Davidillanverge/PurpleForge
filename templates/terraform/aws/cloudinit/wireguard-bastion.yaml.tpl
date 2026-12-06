@@ -11,12 +11,11 @@
 # out to the internet gateway. That is what gives the private, public-IP-less
 # Windows hosts their egress (e.g. the user_data ConfigureRemotingForAnsible
 # download) without a paid NAT Gateway.
-package_update: true
-packages:
-  - wireguard-tools
-
 runcmd:
   - |
+    if ! command -v wg >/dev/null 2>&1; then
+      apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq wireguard-tools
+    fi
     umask 077
     wg genkey | tee /etc/wireguard/privatekey | wg pubkey > /etc/wireguard/publickey
     PRIVKEY=$(cat /etc/wireguard/privatekey)

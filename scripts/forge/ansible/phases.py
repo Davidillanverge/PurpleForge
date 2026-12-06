@@ -124,7 +124,8 @@ def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, A
 
 
 def render_artifacts(machines_by_id: dict[str, MachineSpec], resolved_artifacts: list[ResolvedArtifact]) -> list[dict[str, Any]]:
-    plays: list[dict[str, Any]] = []
+    """Group artifact copies per host (1 play per machine) so hosts run in parallel."""
+    tasks_by_host: dict[str, list[dict[str, Any]]] = {}
     for art in resolved_artifacts:
         if not art.local_dir:
             continue
@@ -137,8 +138,11 @@ def render_artifacts(machines_by_id: dict[str, MachineSpec], resolved_artifacts:
                 task: dict[str, Any] = {"name": f"artifact {art.id} -> {mid}:{art.destination}", "ansible.windows.win_copy": {"src": src_rel, "dest": art.destination}}
             else:
                 task = {"name": f"artifact {art.id} -> {mid}:{art.destination}", "ansible.builtin.copy": {"src": src_rel, "dest": art.destination}, "become": True}
-            plays.append({"name": f"PurpleForge | artifact | {art.id} -> {mid}", "hosts": mid, "gather_facts": False, "tasks": [task]})
-    return plays
+            tasks_by_host.setdefault(mid, []).append(task)
+    return [
+        {"name": f"PurpleForge | artifacts | {mid}", "hosts": mid, "gather_facts": False, "tasks": tasks}
+        for mid, tasks in tasks_by_host.items()
+    ]
 
 
 def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[str, Any]]:
@@ -287,12 +291,74 @@ def render_defense_playbook(parsed: ParsedSpec, ad_groups: dict[str, list[str]],
     return True
 
 
+def _already_in_ad_principals(spec: LabSpecV2, primitive: str, params: dict[str, Any]) -> bool:
+    """Return True if an AD primitive step duplicates what 03-ad-principals.yml already applied."""
+    if spec.active_directory is None:
+        return False
+    users = spec.active_directory.principals.users
+    if primitive == "configure_spn" and params.get("state", "present") != "absent":
+        acct = str(params.get("account", "")).lower()
+        spns = {str(s).lower() for s in (params.get("spns") or [])}
+        for u in users:
+            if u.username.lower() == acct and spns and spns.issubset({s.lower() for s in u.spns}):
+                return True
+    if primitive == "add_group_member":
+        grp = str(params.get("group", "")).lower()
+        members = {str(m).lower() for m in (params.get("members") or [])}
+        declared_members = {u.username.lower() for u in users if grp in {g.lower() for g in u.groups}}
+        if members and members.issubset(declared_members):
+            return True
+    return False
+
+
+def _coalesce_ad_win_shell(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Merge consecutive ActiveDirectory win_shell tasks on the same host into one PowerShell session."""
+    out: list[dict[str, Any]] = []
+    ad_buf: list[tuple[str, list[str]]] = []
+
+    def flush() -> None:
+        if not ad_buf:
+            return
+        if len(ad_buf) == 1:
+            name, body = ad_buf[0]
+            out.append({"name": name, "ansible.windows.win_shell": "\n".join(["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'", *body])})
+        else:
+            names = ", ".join(n.split(" | ")[-1] for n, _ in ad_buf)
+            merged = ["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'"]
+            for _, body in ad_buf:
+                merged.extend(body)
+            out.append({"name": f"batched AD steps ({len(ad_buf)}): {names}", "ansible.windows.win_shell": "\n".join(merged)})
+        ad_buf.clear()
+
+    for t in tasks:
+        shell = t.get("ansible.windows.win_shell")
+        if (
+            isinstance(shell, str)
+            and not t.get("no_log")
+            and not t.get("environment")
+            and "Import-Module ActiveDirectory" in shell
+        ):
+            body = [
+                ln for ln in shell.splitlines()
+                if ln.strip() not in ("Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'")
+            ]
+            ad_buf.append((str(t.get("name", "ad-step")), body))
+        else:
+            flush()
+            out.append(t)
+    flush()
+    return out
+
+
 def render_vulnerabilities(
     parsed: ParsedSpec, machines_by_id: dict[str, MachineSpec], env_map: dict[str, str], secrets: dict[str, Any]
 ) -> list[dict[str, Any]]:
-    plays: list[dict[str, Any]] = []
+    """Compile vulnerabilities grouped per host, deduplicating AD principals and batching AD win_shell calls."""
+    tasks_by_host: dict[str, list[dict[str, Any]]] = {}
     for vuln in parsed.spec.vulnerabilities:
         for idx, step in enumerate(vuln.steps):
+            if _already_in_ad_principals(parsed.spec, step.primitive, step.params):
+                continue
             targets = [step.target] if step.target else list(vuln.targets)
             for mid in targets:
                 m = machines_by_id.get(mid)
@@ -303,31 +369,60 @@ def render_vulnerabilities(
                     label=f"vuln:{vuln.id}:step{idx}:{step.primitive}->{mid}",
                     os_family=m.os.family, secrets=secrets, env_vars=env_map, supernet=parsed.spec.network.supernet,
                 )
-                plays.append(
-                    {
-                        "name": f"PurpleForge | vuln | {vuln.id} | {step.primitive} -> {mid}",
-                        "hosts": mid,
-                        "gather_facts": False,
-                        "tasks": wrap_block_rescue(tasks, label=f"vuln:{vuln.id}:{step.primitive}"),
-                    }
-                )
+                tasks_by_host.setdefault(mid, []).extend(tasks)
+
+    plays: list[dict[str, Any]] = []
+    for mid, raw_tasks in tasks_by_host.items():
+        merged = _coalesce_ad_win_shell(raw_tasks)
+        wrapped = [
+            blk
+            for idx, t in enumerate(merged)
+            for blk in wrap_block_rescue([t], label=f"vuln:{mid}:task{idx}")
+        ]
+        plays.append({"name": f"PurpleForge | vulnerabilities | {mid}", "hosts": mid, "gather_facts": False, "tasks": wrapped})
     return plays
 
 
 def render_flags(spec: LabSpecV2, machines_by_id: dict[str, MachineSpec], secrets: dict[str, Any]) -> list[dict[str, Any]]:
-    plays: list[dict[str, Any]] = []
+    """Group flag planting per host (1 play per machine; single PowerShell call on Windows)."""
+    win_flags: dict[str, list[tuple[str, str, str]]] = {}
+    linux_tasks: dict[str, list[dict[str, Any]]] = {}
+
     for ch in spec.attack_chains:
         for fl in ch.flags:
             m = machines_by_id.get(fl.machine)
             if m is None:
                 continue
-            content = secrets["flags"].get(fl.id, f"PF{{{fl.id}}}") + "\n"
+            content = secrets["flags"].get(fl.id, f"PF{{{fl.id}}}")
             if m.os.family == "windows":
-                task: dict[str, Any] = {"name": f"plant flag {fl.id} -> {fl.machine}:{fl.path}", "ansible.windows.win_copy": {"dest": fl.path, "content": content}}
+                win_flags.setdefault(fl.machine, []).append((fl.id, fl.path, content))
             else:
-                args: dict[str, Any] = {"dest": fl.path, "content": content, "mode": fl.permissions or "0644"}
-                task = {"name": f"plant flag {fl.id} -> {fl.machine}:{fl.path}", "ansible.builtin.copy": args, "become": True}
-            plays.append({"name": f"PurpleForge | flag | {fl.id} -> {fl.machine}", "hosts": fl.machine, "gather_facts": False, "tasks": [task]})
+                linux_tasks.setdefault(fl.machine, []).append(
+                    {
+                        "name": f"plant flag {fl.id} -> {fl.machine}:{fl.path}",
+                        "ansible.builtin.copy": {"dest": fl.path, "content": content + "\n", "mode": fl.permissions or "0644"},
+                        "become": True,
+                    }
+                )
+
+    plays: list[dict[str, Any]] = []
+    for mid, items in win_flags.items():
+        lines = ["$ErrorActionPreference = 'Stop'"]
+        for _, fpath, val in items:
+            fp = ps_quote(fpath)
+            lines.append(f"$d = Split-Path -Parent '{fp}'; if ($d -and -not (Test-Path $d)) {{ New-Item -ItemType Directory -Path $d -Force | Out-Null }}")
+            lines.append(f"Set-Content -Path '{fp}' -Value '{ps_quote(val)}' -Encoding UTF8")
+        ids = ", ".join(fid for fid, _, _ in items)
+        plays.append(
+            {
+                "name": f"PurpleForge | flags | {mid} ({ids})",
+                "hosts": mid,
+                "gather_facts": False,
+                "tasks": [{"name": f"plant {len(items)} flag(s) on {mid}", "ansible.windows.win_shell": "\n".join(lines)}],
+            }
+        )
+    for mid, tasks in linux_tasks.items():
+        plays.append({"name": f"PurpleForge | flags | {mid}", "hosts": mid, "gather_facts": False, "tasks": tasks})
     return plays
 
 

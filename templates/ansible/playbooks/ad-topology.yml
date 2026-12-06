@@ -79,7 +79,7 @@
     - name: Reboot after DC promotion
       ansible.windows.win_reboot:
         reboot_timeout: 900
-        post_reboot_delay: 30
+        post_reboot_delay: 10
       when: _pf_dc_promote.reboot_required | default(false)
 
     - name: Wait for Active Directory Web Services (ADWS)
@@ -87,8 +87,8 @@
         $ErrorActionPreference = 'Stop'
         Import-Module ActiveDirectory
         Get-ADDomain | Out-Null
-      retries: 12
-      delay: 15
+      retries: 24
+      delay: 5
       register: _pf_adws
       until: _pf_adws.rc == 0
       changed_when: false
@@ -148,5 +148,5 @@
     - name: Reboot after domain join
       ansible.windows.win_reboot:
         reboot_timeout: 600
-        post_reboot_delay: 15
+        post_reboot_delay: 10
       when: _pf_join.reboot_required | default(false)
