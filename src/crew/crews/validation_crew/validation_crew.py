@@ -42,6 +42,7 @@ class ValidationCrew:
         llm: Any = None,
         agent_llms: Mapping[str, Any] | None = None,
         approval_gate: ApprovalGate | None = None,
+        deploy_preapproved: bool = False,
         emitter: EventEmitter | None = None,
         event_loop: asyncio.AbstractEventLoop | None = None,
         probe_runner: ProbeRunner | None = None,
@@ -54,6 +55,7 @@ class ValidationCrew:
         self._llm = llm
         self._agent_llms = dict(agent_llms or {})
         self._approval_gate = approval_gate
+        self._deploy_preapproved = deploy_preapproved
         self._emitter = emitter
         self._event_loop = event_loop
         self._probe_runner = probe_runner
@@ -71,6 +73,7 @@ class ValidationCrew:
                 self._spec_rel,
                 environ=self._environ,
                 approval_gate=self._approval_gate,
+                deploy_preapproved=self._deploy_preapproved,
                 emitter=self._emitter,
                 event_loop=self._event_loop,
             ),

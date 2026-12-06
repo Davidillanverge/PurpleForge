@@ -1,9 +1,8 @@
-"""Enable `python -m forge ...` (used by lifecycle._run_self for the guardrail
-gate, and handy for running the CLI without the installed console script)."""
+"""Entrypoint for ``python -m forge``."""
 
-from __future__ import annotations
+import sys
 
-from forge import main
+from forge.cli import main
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(sys.argv[1:]))

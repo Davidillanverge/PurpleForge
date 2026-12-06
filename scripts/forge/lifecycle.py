@@ -15,7 +15,7 @@ import sys
 from pathlib import Path
 
 from .core import GENERATED_DIR, REPO_ROOT
-from .spec.parser import parse_spec
+from .spec import parse_spec
 
 
 def _resolve_lab_id_and_dir(args: argparse.Namespace) -> tuple[str, Path, Path] | None:

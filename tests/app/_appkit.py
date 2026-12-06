@@ -33,7 +33,7 @@ from db.states import LabState
 REPO_ROOT = Path(__file__).resolve().parents[2]
 ALICE = {"Authorization": "Bearer tok-alice-0123456789abcdefghij"}
 KEY = "s" * 40
-V2_SPEC = "specs/citadel-hybrid.spec.yml"
+V2_SPEC = "generated/citadel-hybrid/spec.yml"
 V2_LAB = "citadel-hybrid"
 
 
@@ -131,14 +131,31 @@ def repo_root(tmp_path):
     for md in ("purple-validator", "lab-designer", "deploy-operator"):
         shutil.copy(REPO_ROOT / ".claude" / "agents" / f"{md}.md", root / ".claude" / "agents")
     shutil.copytree(REPO_ROOT / "catalog", root / "catalog")
-    (root / "specs").mkdir()
-    shutil.copy(REPO_ROOT / "specs" / "citadel-hybrid.spec.yml", root / "specs")
-    shutil.copy(REPO_ROOT / "specs" / "linux-webapp.spec.yml", root / "specs")
-    # Invalid v2 spec (missing required network/machines) for negative tests
-    (root / "specs" / "bare-lab.spec.yml").write_text(
-        'schema_version: "2.0"\nmetadata:\n  id: bare-lab\n  name: Bare Lab\n',
-        encoding="utf-8",
-    )
+    for lab_id, body in (
+        (
+            "citadel-hybrid",
+            'schema_version: "2.0"\n'
+            "metadata:\n  id: citadel-hybrid\n  name: Citadel Hybrid\n"
+            "network:\n  isolation: vpn-only\n  supernet: 10.42.0.0/16\n"
+            "  segments:\n    - id: corp\n      cidr: 10.42.10.0/24\n"
+            "machines:\n  - id: dc01\n    os:\n      family: windows\n      distro: windows-server-2022\n"
+            "    role: domain-controller\n    segment: corp\n",
+        ),
+        (
+            "linux-webapp",
+            'schema_version: "2.0"\n'
+            "metadata:\n  id: linux-webapp\n  name: Linux WebApp\n"
+            "network:\n  isolation: vpn-only\n  supernet: 10.43.0.0/16\n"
+            "  segments:\n    - id: app\n      cidr: 10.43.10.0/24\n"
+            "machines:\n  - id: web01\n    os:\n      family: linux\n      distro: ubuntu-24.04\n"
+            "    role: app-server\n    segment: app\n",
+        ),
+        # Invalid v2 spec (missing required network/machines) for negative tests
+        ("bare-lab", 'schema_version: "2.0"\nmetadata:\n  id: bare-lab\n  name: Bare Lab\n'),
+    ):
+        d = root / "generated" / lab_id
+        d.mkdir(parents=True, exist_ok=True)
+        (d / "spec.yml").write_text(body, encoding="utf-8")
     return root
 
 

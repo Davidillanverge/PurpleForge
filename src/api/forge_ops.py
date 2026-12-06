@@ -29,11 +29,13 @@ class SpecError(ValueError):
 
 
 def resolve_spec(repo_root: Path, spec_path: str, lab_name: str) -> tuple[Path, dict[str, Any]]:
-    """Verify ``specs/<x>.yml|.yaml|.json`` exists inside the repo, is LabSpec v2, and matches ``lab_name``."""
+    """Verify ``generated/<lab>/spec.yml`` (or legacy ``specs/<x>.yml``) exists, is LabSpec v2, and matches ``lab_name``."""
+    gen_dir = (repo_root / "generated").resolve()
     specs_dir = (repo_root / "specs").resolve()
     path = (repo_root / spec_path).resolve()
-    if not path.is_relative_to(specs_dir) or path.suffix not in (".yml", ".yaml", ".json"):
-        raise SpecError(f"spec_path must be a .yml/.yaml/.json under specs/, got {spec_path!r}")
+    in_allowed = path.is_relative_to(gen_dir) or path.is_relative_to(specs_dir)
+    if not in_allowed or path.suffix not in (".yml", ".yaml", ".json"):
+        raise SpecError(f"spec_path must be a .yml/.yaml/.json under generated/<lab>/, got {spec_path!r}")
     if not path.is_file():
         raise SpecError(f"spec not found: {spec_path}")
     try:

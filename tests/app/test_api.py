@@ -247,7 +247,7 @@ async def test_validator_run_drives_lab_state(client, llms, repo_root):
     started = next(
         e for e in (await client.get(f"/api/runs/{r.json()['id']}/events")).json() if e["type"] == "run_started"
     )
-    assert "forge validate specs/citadel-hybrid.spec.yml" in started["data"]["task"]
+    assert "forge validate generated/citadel-hybrid/spec.yml" in started["data"]["task"]
 
 
 async def test_validator_failure_returns_lab_to_deployed(client, llms, repo_root):

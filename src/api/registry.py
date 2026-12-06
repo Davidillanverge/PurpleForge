@@ -182,7 +182,7 @@ def _status_from_flow(state_status: str) -> RunStatus:
 def _prepare_designer(ctx: AgentContext) -> PreparedRun:
     assert ctx.lab is not None
     lab = ctx.lab
-    expected_v2 = f"specs/{lab.name}.spec.yml"
+    expected_v2 = f"generated/{lab.name}/spec.yml"
     expected_v1 = f"specs/{lab.name}.yml"
     if lab.spec_path and lab.spec_path not in (expected_v2, expected_v1):
         raise AgentPreconditionError(
@@ -223,7 +223,7 @@ def _prepare_designer(ctx: AgentContext) -> PreparedRun:
 
 async def _designer_outcome(ctx: OutcomeContext) -> Outcome:
     lab = ctx.lab
-    for rel in (f"specs/{lab.name}.spec.yml", f"specs/{lab.name}.spec.json", f"specs/{lab.name}.yml"):
+    for rel in (f"generated/{lab.name}/spec.yml", f"generated/{lab.name}/spec.json"):
         full = ctx.repo_root / rel
         if full.is_file():
             from forge.spec import SpecValidationError, parse_spec
@@ -239,7 +239,7 @@ async def _designer_outcome(ctx: OutcomeContext) -> Outcome:
                 f"DesignFlow wrote valid LabSpec v2 {rel} (hash {parsed.spec_hash[:10]})",
             )
     back = LabState.DESIGNED if lab.spec_path else LabState.DRAFT
-    return Outcome(back, f"lab-designer produced no LabSpec v2 at specs/{lab.name}.spec.yml", error="spec not found")
+    return Outcome(back, f"lab-designer produced no LabSpec v2 at generated/{lab.name}/spec.yml", error="spec not found")
 
 
 DESIGNER = AgentSpec(
@@ -672,7 +672,7 @@ def _prepare_creator(ctx: AgentContext) -> PreparedRun:
     profile, clean_instructions, start_from_phase = _profile_for_lab(repo_root, lab.cloud, ctx.instructions or "")
     request = "\n\n".join(x for x in (lab.description, clean_instructions) if x and x.strip())
     name = lab.name
-    target_spec = lab.spec_path or f"specs/{name}.spec.yml"
+    target_spec = lab.spec_path or f"generated/{name}/spec.yml"
 
     def flow_fn(emitter: EventEmitter, gate: ApprovalGate) -> tuple[RunStatus, str, str | None]:
         from crew.adapter import run_build_flow
@@ -713,7 +713,7 @@ async def _creator_outcome(ctx: OutcomeContext) -> Outcome:
 
     lab = ctx.lab
     spec_valid = False
-    for rel in (f"specs/{lab.name}.spec.yml", f"specs/{lab.name}.spec.json", f"specs/{lab.name}.yml"):
+    for rel in (f"generated/{lab.name}/spec.yml", f"generated/{lab.name}/spec.json"):
         full = ctx.repo_root / rel
         if full.is_file():
             from forge.spec import SpecValidationError, parse_spec

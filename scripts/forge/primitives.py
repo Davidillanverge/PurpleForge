@@ -1,0 +1,524 @@
+"""Unified Primitive Registry, AD/PowerShell Helpers, and Primitive-to-Ansible Compiler.
+
+Single source of truth for all 22 atomic primitives in ``catalog/primitives/``
+(including ``exec_script``). No legacy drivers.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any
+
+from .core import PRIMITIVES_DIR, load_yaml
+
+# --------------------------------------------------------------------------- Shared AD / PowerShell helpers
+
+BUILTIN_AD_CONTAINERS = frozenset(
+    {
+        "users",
+        "computers",
+        "builtin",
+        "foreignsecurityprincipals",
+        "managed service accounts",
+        "system",
+        "program data",
+    }
+)
+
+
+def ps_quote(val: Any) -> str:
+    return str(val).replace("'", "''")
+
+
+def normalize_ad_container(dn: str, domain_dn: str) -> tuple[str, bool]:
+    """Rewrite ``OU=Users,<domain_dn>`` (and other built-in containers) to ``CN=...``."""
+    parts = dn.split(",", 1)
+    if len(parts) == 2 and parts[1].strip().lower() == domain_dn.lower():
+        head = parts[0].strip()
+        if head.upper().startswith(("OU=", "CN=")) and head[3:].lower() in BUILTIN_AD_CONTAINERS:
+            return f"CN={head[3:]},{parts[1].strip()}", True
+    return dn, False
+
+
+def ps_set_spn_unique(identity: str, spn: str, *, op: str = "Add") -> str:
+    """PowerShell snippet that deduplicates an SPN forest-wide before adding."""
+    i, s = ps_quote(identity), ps_quote(spn)
+    if op == "Remove":
+        return f"Set-ADUser -Identity '{i}' -ServicePrincipalNames @{{Remove='{s}'}} -ErrorAction SilentlyContinue"
+    return (
+        f"$spnHolder = Get-ADObject -Filter \"ServicePrincipalName -eq '{s}'\" -Properties SamAccountName -ErrorAction SilentlyContinue; "
+        f"if ($spnHolder -and $spnHolder.SamAccountName -ne '{i}') {{ "
+        f"Set-ADUser -Identity $spnHolder.DistinguishedName -ServicePrincipalNames @{{Remove='{s}'}} -ErrorAction SilentlyContinue }}; "
+        f"Set-ADUser -Identity '{i}' -ServicePrincipalNames @{{Add='{s}'}}"
+    )
+
+
+def ps_resolve_dn_lines(target_dn: str) -> list[str]:
+    """PowerShell lines that resolve ``$targetDn`` dynamically if literal DN is not found."""
+    t = ps_quote(target_dn)
+    return [
+        f"$targetDn = '{t}'",
+        'if (-not (Test-Path "AD:$targetDn")) { '
+        "$cn = ($targetDn -split ',')[0] -replace '^CN=',''; "
+        "$obj = Get-ADObject -Filter \"SamAccountName -eq '$cn' -or Name -eq '$cn'\" -ErrorAction SilentlyContinue | Select-Object -First 1; "
+        "if ($obj) { $targetDn = $obj.DistinguishedName } }",
+    ]
+
+
+def wrap_block_rescue(tasks: list[dict[str, Any]], *, label: str) -> list[dict[str, Any]]:
+    if not tasks:
+        return []
+    return [
+        {
+            "name": label,
+            "block": tasks,
+            "rescue": [
+                {
+                    "ansible.builtin.debug": {
+                        "msg": f"PF-CONFIG-FAILED {label} on {{{{ inventory_hostname }}}} — see task error above."
+                    }
+                }
+            ],
+        }
+    ]
+
+
+# --------------------------------------------------------------------------- Registry (catalog/primitives/)
+
+
+def list_primitives(
+    primitives_dir: Path | None = None, *, category: str | None = None, os_family: str | None = None
+) -> list[dict[str, Any]]:
+    root = primitives_dir or PRIMITIVES_DIR
+    if not root.is_dir():
+        return []
+    out: list[dict[str, Any]] = []
+    for path in sorted(root.glob("*.yml")):
+        data = load_yaml(path)
+        cat = str(data.get("category") or path.stem)
+        if category and cat != category:
+            continue
+        for item in data.get("primitives") or []:
+            if not isinstance(item, dict) or not item.get("id"):
+                continue
+            entry = dict(item)
+            entry.setdefault("category", cat)
+            if os_family and os_family not in (entry.get("os_families") or ["windows", "linux"]):
+                continue
+            out.append(entry)
+    return out
+
+
+def get_primitive(primitive_id: str, primitives_dir: Path | None = None) -> dict[str, Any] | None:
+    for item in list_primitives(primitives_dir):
+        if item.get("id") == primitive_id:
+            return item
+    return None
+
+
+# --------------------------------------------------------------------------- Primitive Handlers (22)
+
+
+def _resolve_password(params: dict[str, Any], secrets: dict[str, Any] | None, *, scope: str, key: str) -> str:
+    if (params.get("password_policy") or "generated_strong") == "explicit" and params.get("explicit_password"):
+        return str(params["explicit_password"])
+    if secrets:
+        if scope == "ad":
+            dom = params.get("domain") or ""
+            pw = secrets.get("ad_users", {}).get(f"{dom}\\{key}") or secrets.get("ad_users", {}).get(key)
+            if pw:
+                return str(pw)
+        elif scope == "local":
+            pw = secrets.get("local_users", {}).get(key)
+            if isinstance(pw, str) and pw:
+                return pw
+    return str(params.get("explicit_password") or "PurpleForge#2026!")
+
+
+def _compile_install_software(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    name, source, state = str(p.get("name", "")), str(p.get("source", "package")), str(p.get("state", "present"))
+    if os_family == "windows":
+        if source == "url" and p.get("url"):
+            return [{"name": f"{label} | install_software (url) {name}", "ansible.windows.win_package": {"path": str(p["url"]), "arguments": str(p.get("args", "/quiet")), "state": state}}]
+        choco: dict[str, Any] = {"name": name, "state": state}
+        if p.get("version"):
+            choco["version"] = str(p["version"])
+        return [{"name": f"{label} | install_software {name}", "chocolatey.chocolatey.win_chocolatey": choco}]
+    return [{"name": f"{label} | install_software {name}", "ansible.builtin.package": {"name": name, "state": state}, "become": True}]
+
+
+def _compile_configure_software(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    path, fmt = str(p.get("config_path", "")), str(p.get("format", "raw"))
+    tasks: list[dict[str, Any]] = []
+    if fmt == "line" and p.get("line") is not None:
+        args: dict[str, Any] = {"path": path, "line": str(p["line"]), "create": True}
+        if p.get("regexp"):
+            args["regexp"] = str(p["regexp"])
+        mod = "community.windows.win_lineinfile" if os_family == "windows" else "ansible.builtin.lineinfile"
+        t: dict[str, Any] = {"name": f"{label} | configure_software (line) {path}", mod: args}
+        if os_family != "windows":
+            t["become"] = True
+        tasks.append(t)
+    elif fmt == "ini" and p.get("section") and p.get("option"):
+        args = {"path": path, "section": str(p["section"]), "option": str(p["option"]), "value": str(p.get("value", ""))}
+        if os_family == "windows":
+            tasks.append({"name": f"{label} | configure_software (ini) {path}", "community.windows.win_ini_file": args})
+        else:
+            tasks.append({"name": f"{label} | configure_software (ini) {path}", "community.general.ini_file": {**args, "create": True}, "become": True})
+    else:
+        content = p.get("content", "")
+        if fmt == "json" and not isinstance(content, str):
+            content = json.dumps(content, indent=2) + "\n"
+        if os_family == "windows":
+            tasks.append({"name": f"{label} | configure_software (raw) {path}", "ansible.windows.win_copy": {"dest": path, "content": str(content)}})
+        else:
+            tasks.append({"name": f"{label} | configure_software (raw) {path}", "ansible.builtin.copy": {"dest": path, "content": str(content)}, "become": True})
+    if p.get("restart_service"):
+        svc = str(p["restart_service"])
+        if os_family == "windows":
+            tasks.append({"name": f"{label} | restart {svc}", "ansible.windows.win_service": {"name": svc, "state": "restarted"}})
+        else:
+            tasks.append({"name": f"{label} | restart {svc}", "ansible.builtin.systemd": {"name": svc, "state": "restarted"}, "become": True})
+    return tasks
+
+
+def _compile_create_user(p: dict[str, Any], label: str, os_family: str, *, secrets: dict[str, Any] | None = None, **_: Any) -> list[dict[str, Any]]:
+    username = ps_quote(p.get("username", ""))
+    display = ps_quote(p.get("display_name") or username)
+    desc = ps_quote(p.get("description", ""))
+    ou = ps_quote(p["ou"]) if p.get("ou") else ""
+    pw = ps_quote(_resolve_password(p, secrets, scope="ad", key=str(p.get("username", ""))))
+    enabled = "$true" if p.get("enabled", True) else "$false"
+    never_exp = "$true" if p.get("password_never_expires", True) else "$false"
+    path_arg = f"-Path '{ou}'" if ou else ""
+    lines = [
+        "Import-Module ActiveDirectory",
+        "$ErrorActionPreference = 'Stop'",
+        f"$pw = ConvertTo-SecureString '{pw}' -AsPlainText -Force",
+        f"if (-not (Get-ADUser -Filter \"SamAccountName -eq '{username}'\" -ErrorAction SilentlyContinue)) {{",
+        f"  New-ADUser -Name '{display}' -SamAccountName '{username}' -AccountPassword $pw -Enabled {enabled} -PasswordNeverExpires {never_exp} -Description '{desc}' {path_arg}",
+        f"}} else {{ Set-ADUser -Identity '{username}' -Description '{desc}' -Enabled {enabled} }}",
+    ]
+    if p.get("dont_require_preauth"):
+        lines.append(f"Set-ADAccountControl -Identity '{username}' -DoesNotRequirePreAuth $true")
+    if p.get("trusted_for_delegation"):
+        lines.append(f"Set-ADAccountControl -Identity '{username}' -TrustedForDelegation $true")
+    return [{"name": f"{label} | create_user {username}", "ansible.windows.win_shell": "\n".join(lines), "no_log": True}]
+
+
+def _compile_create_group(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    name, scope, cat, desc = ps_quote(p.get("name", "")), ps_quote(p.get("scope", "Global")), ps_quote(p.get("category", "Security")), ps_quote(p.get("description", ""))
+    path_arg = f"-Path '{ps_quote(p['ou'])}'" if p.get("ou") else ""
+    script = (
+        "Import-Module ActiveDirectory\n$ErrorActionPreference = 'Stop'\n"
+        f"if (-not (Get-ADGroup -Filter \"Name -eq '{name}'\" -ErrorAction SilentlyContinue)) {{\n"
+        f"  New-ADGroup -Name '{name}' -GroupScope {scope} -GroupCategory {cat} -Description '{desc}' {path_arg}\n}}"
+    )
+    return [{"name": f"{label} | create_group {name}", "ansible.windows.win_shell": script}]
+
+
+def _compile_add_group_member(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    group = ps_quote(p.get("group", ""))
+    lines = ["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'"]
+    for m in p.get("members") or []:
+        lines.append(f"Add-ADGroupMember -Identity '{group}' -Members '{ps_quote(m)}' -ErrorAction SilentlyContinue")
+    return [{"name": f"{label} | add_group_member {group}", "ansible.windows.win_shell": "\n".join(lines)}]
+
+
+def _compile_set_ad_permission(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    principal = ps_quote(p.get("principal", ""))
+    target_dn = str(p.get("target_dn", ""))
+    access_type = ps_quote(p.get("access_type", "Allow"))
+    rights = p.get("rights") or ["GenericAll"]
+    guid = p.get("extended_right_guid")
+    lines = [
+        "Import-Module ActiveDirectory",
+        "$ErrorActionPreference = 'Stop'",
+        f"$sid = (Get-ADObject -Filter \"SamAccountName -eq '{principal}'\" -Properties objectSid).objectSid",
+        *ps_resolve_dn_lines(target_dn),
+        '$acl = Get-Acl ("AD:$targetDn")',
+    ]
+    for right in rights:
+        r = ps_quote(right)
+        guid_arg = f", [Guid]'{ps_quote(guid)}'" if guid else ""
+        lines.append(
+            f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
+            f"[System.DirectoryServices.ActiveDirectoryRights]::{r}, "
+            f"[System.Security.AccessControl.AccessControlType]::{access_type}{guid_arg})"
+        )
+        lines.append("$acl.AddAccessRule($rule)")
+    lines.append('Set-Acl -Path ("AD:$targetDn") -AclObject $acl')
+    return [{"name": f"{label} | set_ad_permission {principal} -> {target_dn}", "ansible.windows.win_shell": "\n".join(lines)}]
+
+
+def _compile_configure_spn(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    account = str(p.get("account", ""))
+    op = "Remove" if p.get("state") == "absent" else "Add"
+    lines = ["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'"]
+    for spn in p.get("spns") or []:
+        lines.append(ps_set_spn_unique(account, str(spn), op=op))
+    return [{"name": f"{label} | configure_spn {account}", "ansible.windows.win_shell": "\n".join(lines)}]
+
+
+def _compile_configure_trust(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    src, tgt = ps_quote(p.get("source_domain", "")), ps_quote(p.get("target_domain", ""))
+    twoway = "/twoway" if str(p.get("direction", "bidirectional")) == "bidirectional" else ""
+    pw = ps_quote(p.get("trust_password") or "TrustPass#2026!")
+    return [{"name": f"{label} | configure_trust {src} <-> {tgt}", "ansible.windows.win_shell": f"netdom trust '{src}' /domain:'{tgt}' /add {twoway} /passwordt:'{pw}'", "no_log": True}]
+
+
+def _compile_configure_gpo(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    gpo = ps_quote(p.get("gpo_name", ""))
+    lines = [
+        "Import-Module GroupPolicy",
+        "$ErrorActionPreference = 'Stop'",
+        f"if (-not (Get-GPO -Name '{gpo}' -ErrorAction SilentlyContinue)) {{ New-GPO -Name '{gpo}' | Out-Null }}",
+    ]
+    if p.get("link_ou"):
+        lines.append(f"New-GPLink -Name '{gpo}' -Target '{ps_quote(p['link_ou'])}' -ErrorAction SilentlyContinue | Out-Null")
+    if p.get("registry_key") and p.get("value_name") is not None:
+        lines.append(
+            f"Set-GPRegistryValue -Name '{gpo}' -Key '{ps_quote(p['registry_key'])}' "
+            f"-ValueName '{ps_quote(p['value_name'])}' -Type {ps_quote(p.get('value_type', 'DWord'))} "
+            f"-Value '{ps_quote(p.get('value_data', 0))}' | Out-Null"
+        )
+    if p.get("grant_edit_to"):
+        lines.append(f"Set-GPPermission -Name '{gpo}' -TargetName '{ps_quote(p['grant_edit_to'])}' -TargetType Group -PermissionLevel GpoEditDeleteModifySecurity | Out-Null")
+    return [{"name": f"{label} | configure_gpo {gpo}", "ansible.windows.win_shell": "\n".join(lines)}]
+
+
+def _compile_configure_adcs_template(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    tpl = ps_quote(p.get("template_name", ""))
+    lines = [
+        "Import-Module ActiveDirectory",
+        "$ErrorActionPreference = 'Stop'",
+        "$cfg = (Get-ADRootDSE).configurationNamingContext",
+        f"$dn = \"CN={tpl},CN=Certificate Templates,CN=Public Key Services,CN=Services,$cfg\"",
+    ]
+    if p.get("enrollee_supplies_subject"):
+        lines.append("Set-ADObject -Identity $dn -Replace @{'msPKI-Certificate-Name-Flag'=1}")
+    if p.get("client_auth_eku", True):
+        lines.append("Set-ADObject -Identity $dn -Replace @{'pKIExtendedKeyUsage'=@('1.3.6.1.5.5.7.3.2')}")
+    if p.get("enroll_principal"):
+        pr = ps_quote(p["enroll_principal"])
+        lines.append(
+            f"$sid = (Get-ADObject -Filter \"SamAccountName -eq '{pr}'\" -Properties objectSid).objectSid; "
+            "$acl = Get-Acl (\"AD:$dn\"); "
+            "$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
+            "[System.DirectoryServices.ActiveDirectoryRights]::ExtendedRight, "
+            "[System.Security.AccessControl.AccessControlType]::Allow, [Guid]'0e10c968-78fb-11d2-90d4-00c04f79dc55'); "
+            "$acl.AddAccessRule($rule); Set-Acl -Path (\"AD:$dn\") -AclObject $acl"
+        )
+    return [{"name": f"{label} | configure_adcs_template {tpl}", "ansible.windows.win_shell": "\n".join(lines)}]
+
+
+def _compile_modify_registry(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    args: dict[str, Any] = {"path": str(p.get("path", "")), "name": str(p.get("name", "")), "state": str(p.get("state", "present"))}
+    if args["state"] != "absent":
+        args["data"] = p.get("data", "")
+        args["type"] = str(p.get("type", "dword"))
+    return [{"name": f"{label} | modify_registry {args['path']}\\{args['name']}", "ansible.windows.win_regedit": args}]
+
+
+def _compile_configure_service(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    name = str(p.get("name", ""))
+    args: dict[str, Any] = {"name": name, "state": str(p.get("state", "started"))}
+    for k in ("start_mode", "path", "username", "password"):
+        if p.get(k):
+            args[k] = str(p[k])
+    t: dict[str, Any] = {"name": f"{label} | configure_service {name}", "ansible.windows.win_service": args}
+    if p.get("password"):
+        t["no_log"] = True
+    return [t]
+
+
+def _compile_configure_firewall(p: dict[str, Any], label: str, os_family: str, *, supernet: str = "10.0.0.0/8", **_: Any) -> list[dict[str, Any]]:
+    name = str(p.get("name", f"pf-{label}"))
+    port = str(p.get("port", ""))
+    proto = str(p.get("protocol", "tcp"))
+    direction = str(p.get("direction", "in"))
+    action = str(p.get("action", "allow"))
+    state = str(p.get("state", "present"))
+    remote = str(p.get("remote_ip") or supernet)
+    if os_family == "windows":
+        return [{
+            "name": f"{label} | configure_firewall {name} ({port}/{proto})",
+            "community.windows.win_firewall_rule": {
+                "name": name, "direction": direction, "action": action, "protocol": proto,
+                "localport": port, "remoteip": remote, "profiles": ["domain", "private", "public"],
+                "state": state, "enabled": True,
+            },
+        }]
+    cmd = f"ufw {'delete ' if state == 'absent' else ''}{action} {direction} from {remote} to any port {port} proto {proto} || true"
+    return [{"name": f"{label} | configure_firewall {name} ({port}/{proto})", "ansible.builtin.shell": cmd, "become": True}]
+
+
+def _compile_create_scheduled_task(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    name = str(p.get("name", ""))
+    state = str(p.get("state", "present"))
+    if state == "absent":
+        return [{"name": f"{label} | remove scheduled_task {name}", "community.windows.win_scheduled_task": {"name": name, "state": "absent"}}]
+    args: dict[str, Any] = {
+        "name": name, "state": "present", "enabled": True,
+        "username": str(p.get("run_as", "SYSTEM")),
+        "actions": [{"path": str(p.get("command", "powershell.exe")), "arguments": str(p.get("arguments", ""))}],
+        "triggers": [{"type": "daily", "start_boundary": "2026-01-01T00:00:00", "repetition": {"interval": f"PT{int(p.get('interval_minutes', 5))}M"}}],
+    }
+    return [{"name": f"{label} | create_scheduled_task {name}", "community.windows.win_scheduled_task": args}]
+
+
+def _compile_create_local_user(p: dict[str, Any], label: str, os_family: str, *, secrets: dict[str, Any] | None = None, **_: Any) -> list[dict[str, Any]]:
+    username = str(p.get("username", ""))
+    pw = _resolve_password(p, secrets, scope="local", key=username)
+    groups = list(p.get("groups") or [])
+    if os_family == "windows":
+        return [{"name": f"{label} | create_local_user {username}", "ansible.windows.win_user": {"name": username, "password": pw, "groups": groups, "state": "present"}, "no_log": True}]
+    tasks: list[dict[str, Any]] = [
+        {"name": f"{label} | create_local_user {username}", "ansible.builtin.user": {"name": username, "groups": groups, "append": True, "shell": str(p.get("shell", "/bin/bash")), "create_home": True, "state": "present"}, "become": True},
+        {"name": f"{label} | set password for {username}", "ansible.builtin.shell": f"printf '%s:%s\\n' '{username}' \"$PF_PW\" | chpasswd", "environment": {"PF_PW": pw}, "no_log": True, "become": True},
+    ]
+    for idx, rule in enumerate(p.get("sudo_rules") or []):
+        tasks.append({"name": f"{label} | sudo rule[{idx}] for {username}", "ansible.builtin.copy": {"dest": f"/etc/sudoers.d/pf-{username}-{idx}", "content": f"{username} {rule}\n", "mode": "0440", "validate": "visudo -cf %s"}, "become": True})
+    return tasks
+
+
+def _compile_configure_systemd_service(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    name = str(p.get("name", ""))
+    unit = (
+        f"[Unit]\nDescription={p.get('description', name)}\nAfter=network.target\n\n"
+        f"[Service]\nType=simple\nUser={p.get('user', 'root')}\n"
+        + (f"WorkingDirectory={p['working_dir']}\n" if p.get("working_dir") else "")
+        + f"ExecStart={p.get('exec_start', '')}\nRestart=on-failure\n\n[Install]\nWantedBy=multi-user.target\n"
+    )
+    return [
+        {"name": f"{label} | write systemd unit {name}", "ansible.builtin.copy": {"dest": f"/etc/systemd/system/{name}.service", "content": unit, "mode": "0644"}, "become": True},
+        {"name": f"{label} | enable/start systemd {name}", "ansible.builtin.systemd": {"name": name, "daemon_reload": True, "enabled": True, "state": str(p.get("state", "started"))}, "become": True},
+    ]
+
+
+def _compile_configure_cron(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    name = str(p.get("name", f"pf-{label}"))
+    args: dict[str, Any] = {
+        "name": name, "user": str(p.get("user", "root")),
+        "minute": str(p.get("minute", "*/5")), "hour": str(p.get("hour", "*")),
+        "job": str(p.get("command", "")), "state": str(p.get("state", "present")),
+    }
+    return [{"name": f"{label} | configure_cron {name}", "ansible.builtin.cron": args, "become": True}]
+
+
+def _compile_create_file(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    path, content = str(p.get("path", "")), str(p.get("content", ""))
+    if os_family == "windows":
+        return [{"name": f"{label} | create_file {path}", "ansible.windows.win_copy": {"dest": path, "content": content}}]
+    args: dict[str, Any] = {"dest": path, "content": content, "mode": str(p.get("mode", "0644"))}
+    if p.get("owner"):
+        args["owner"] = str(p["owner"])
+    if p.get("group"):
+        args["group"] = str(p["group"])
+    return [{"name": f"{label} | create_file {path}", "ansible.builtin.copy": args, "become": True}]
+
+
+def _compile_set_file_permissions(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    path = str(p.get("path", ""))
+    if os_family == "windows":
+        return [{"name": f"{label} | set_file_permissions {path}", "ansible.windows.win_acl": {"path": path, "user": str(p.get("principal", "Users")), "rights": str(p.get("rights", "FullControl")), "type": str(p.get("type", "allow")), "state": str(p.get("state", "present"))}}]
+    args: dict[str, Any] = {"path": path}
+    for k in ("mode", "owner", "group"):
+        if p.get(k):
+            args[k] = str(p[k])
+    return [{"name": f"{label} | set_file_permissions {path}", "ansible.builtin.file": args, "become": True}]
+
+
+def _compile_expose_service(p: dict[str, Any], label: str, os_family: str, *, supernet: str = "10.0.0.0/8", **_: Any) -> list[dict[str, Any]]:
+    svc, port, proto = str(p.get("service_name", "")), str(p.get("port", "")), str(p.get("protocol", "tcp"))
+    return _compile_configure_firewall(
+        {"name": f"PurpleForge expose {svc} ({port}/{proto})", "port": port, "protocol": proto, "remote_ip": p.get("allowed_cidr") or supernet, "state": p.get("state", "present")},
+        label=f"{label} | expose_service {svc} ({port}/{proto})", os_family=os_family, supernet=supernet,
+    )
+
+
+def _compile_configure_dns(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    zone, rec, rtype, val = ps_quote(p.get("zone", "")), ps_quote(p.get("record_name", "")), str(p.get("record_type", "A")).upper(), ps_quote(p.get("value", ""))
+    if os_family == "windows":
+        if p.get("state") == "absent":
+            cmd = f"Remove-DnsServerResourceRecord -ZoneName '{zone}' -Name '{rec}' -RRType '{rtype}' -Force -ErrorAction SilentlyContinue"
+        elif rtype == "CNAME":
+            cmd = f"Add-DnsServerResourceRecordCName -ZoneName '{zone}' -Name '{rec}' -HostNameAlias '{val}' -ErrorAction SilentlyContinue"
+        else:
+            cmd = f"Add-DnsServerResourceRecordA -ZoneName '{zone}' -Name '{rec}' -IPv4Address '{val}' -ErrorAction SilentlyContinue"
+        return [{"name": f"{label} | configure_dns {rec}.{zone} ({rtype})", "ansible.windows.win_shell": cmd}]
+    fqdn = f"{p.get('record_name', '')}.{p.get('zone', '')}".strip(".")
+    return [{"name": f"{label} | configure_dns (/etc/hosts) {fqdn}", "ansible.builtin.lineinfile": {"path": "/etc/hosts", "line": f"{p.get('value', '')} {fqdn}", "state": str(p.get("state", "present"))}, "become": True}]
+
+
+def _compile_exec_script(p: dict[str, Any], label: str, os_family: str, *, env_vars: dict[str, str] | None = None, **_: Any) -> list[dict[str, Any]]:
+    script = str(p.get("script", ""))
+    if os_family == "windows":
+        task: dict[str, Any] = {"name": f"{label} | exec_script (powershell)", "ansible.windows.win_shell": script}
+    else:
+        task = {"name": f"{label} | exec_script (bash)", "ansible.builtin.shell": script, "become": bool(p.get("become", True))}
+    if env_vars:
+        task["environment"] = dict(env_vars)
+    return [task]
+
+
+KNOWN_PRIMITIVES = {
+    "install_software": _compile_install_software,
+    "configure_software": _compile_configure_software,
+    "create_user": _compile_create_user,
+    "create_group": _compile_create_group,
+    "add_group_member": _compile_add_group_member,
+    "set_ad_permission": _compile_set_ad_permission,
+    "configure_spn": _compile_configure_spn,
+    "configure_trust": _compile_configure_trust,
+    "configure_gpo": _compile_configure_gpo,
+    "configure_adcs_template": _compile_configure_adcs_template,
+    "modify_registry": _compile_modify_registry,
+    "configure_service": _compile_configure_service,
+    "configure_firewall": _compile_configure_firewall,
+    "create_scheduled_task": _compile_create_scheduled_task,
+    "create_local_user": _compile_create_local_user,
+    "configure_systemd_service": _compile_configure_systemd_service,
+    "configure_cron": _compile_configure_cron,
+    "create_file": _compile_create_file,
+    "set_file_permissions": _compile_set_file_permissions,
+    "expose_service": _compile_expose_service,
+    "configure_dns": _compile_configure_dns,
+    "exec_script": _compile_exec_script,
+}
+_HANDLERS = KNOWN_PRIMITIVES
+
+
+def compile_primitive_step(
+    primitive: str,
+    params: dict[str, Any],
+    *,
+    label: str,
+    os_family: str,
+    secrets: dict[str, Any] | None = None,
+    env_vars: dict[str, str] | None = None,
+    supernet: str = "10.0.0.0/8",
+) -> list[dict[str, Any]]:
+    handler = KNOWN_PRIMITIVES.get(primitive)
+    if handler is None:
+        raise ValueError(f"unknown primitive {primitive!r}; available: {', '.join(sorted(KNOWN_PRIMITIVES))}")
+    return handler(params, label=label, os_family=os_family, secrets=secrets, env_vars=env_vars, supernet=supernet)
+
+
+def compile_primitive_rollback(primitive: str, params: dict[str, Any], *, label: str, os_family: str) -> list[dict[str, Any]]:
+    if primitive == "exec_script" and params.get("rollback_script"):
+        mod = "ansible.windows.win_shell" if os_family == "windows" else "ansible.builtin.shell"
+        t: dict[str, Any] = {"name": f"{label} | rollback exec_script", mod: str(params["rollback_script"])}
+        if os_family == "linux":
+            t["become"] = True
+        return [t]
+    if primitive == "create_file" and params.get("path"):
+        mod = "ansible.windows.win_file" if os_family == "windows" else "ansible.builtin.file"
+        t = {"name": f"{label} | rollback create_file", mod: {"path": str(params["path"]), "state": "absent"}}
+        if os_family != "windows":
+            t["become"] = True
+        return [t]
+    if primitive in ("modify_registry", "configure_firewall", "create_scheduled_task", "configure_cron", "expose_service", "configure_dns", "configure_spn", "install_software"):
+        return compile_primitive_step(primitive, {**params, "state": "absent"}, label=f"{label}:rollback", os_family=os_family)
+    return []

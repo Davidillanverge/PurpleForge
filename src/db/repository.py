@@ -696,7 +696,7 @@ async def recover_orphans(
     *,
     alive_workers: Iterable[str] | None,
     started_before: datetime | None = None,
-    source: str = "engine",
+    source: str | Iterable[str] = "engine",
 ) -> dict[str, int]:
     """SYSTEM maintenance, deliberately cross-tenant. Runs live inside one API
     worker process, so a run whose worker is gone will never finish. Fail those
@@ -707,11 +707,13 @@ async def recover_orphans(
     means "no worker is alive" (single-process startup: everything active is dead).
     ``started_before``: grace period — ignore runs created after this instant
     (a just-created run whose worker hasn't heartbeated yet).
-    ``source``: only runs of this execution mode ("engine" or "mcp").
+    ``source``: only runs of this execution mode (e.g. ``"engine"``, ``"mcp"``,
+    or an iterable like ``("engine", "crewai", "cli")``).
     """
     # each mode only judges its own runs: the API can't know whether an MCP server
     # process (spawned by Claude Code) is alive, and vice versa
-    stmt = select(AgentRun).where(AgentRun.status.in_(ACTIVE_RUN_STATES), AgentRun.source == source)
+    sources = (source,) if isinstance(source, str) else tuple(source)
+    stmt = select(AgentRun).where(AgentRun.status.in_(ACTIVE_RUN_STATES), AgentRun.source.in_(sources))
     alive = set(alive_workers or ())
     if alive:
         stmt = stmt.where((AgentRun.worker_id.is_(None)) | (AgentRun.worker_id.not_in(alive)))

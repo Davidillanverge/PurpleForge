@@ -15,12 +15,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from forge.spec.models import (
+from forge.models import (
     ActiveDirectorySpec,
     ArtifactSpec,
     AttackChainSpec,
     DefenseSpec,
-    ImplementationSpec,
     LabValidationCriteria,
     MachineSpec,
     NetworkSpec,

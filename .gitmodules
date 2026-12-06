@@ -1,9 +1,6 @@
 [submodule "vendor/GOAD"]
 	path = vendor/GOAD
 	url = https://github.com/Orange-Cyberdefense/GOAD.git
-[submodule "vendor/Vulnerable-AD"]
-	path = vendor/Vulnerable-AD
-	url = https://github.com/WazeHell/vulnerable-AD.git
 [submodule "vendor/ansible-lockdown/Windows-2019-CIS"]
 	path = vendor/ansible-lockdown/Windows-2019-CIS
 	url = https://github.com/ansible-lockdown/Windows-2019-CIS.git

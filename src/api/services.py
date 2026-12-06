@@ -72,7 +72,7 @@ async def create_lab(
     if await repo.get_lab_by_name(session, principal.tenant, name):
         raise LabExists(f"lab {name!r} already exists")
     explicit_spec = bool(spec_path)
-    for candidate in (f"specs/{name}.spec.yml", f"specs/{name}.yml"):
+    for candidate in (f"generated/{name}/spec.yml", f"generated/{name}/spec.json"):
         if not spec_path and (settings.repo_root / candidate).is_file():
             spec_path = candidate
             break

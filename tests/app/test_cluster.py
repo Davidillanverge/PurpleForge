@@ -133,10 +133,12 @@ async def test_sweep_only_fails_runs_of_dead_workers(cluster, sessionmaker):
         for st in (LabState.DEPLOYING, LabState.DEPLOYED, LabState.VALIDATING):
             await repo.transition_lab(s, "default", lab, st, actor="system")
         dead = await repo.create_run(
-            s, "default", agent="purple-validator", task="x", lab_id=lab.id, worker_id="crashed-worker"
+            s, "default", agent="purple-validator", task="x", lab_id=lab.id, worker_id="crashed-worker", source="crewai"
         )
         dead.status = RunState.RUNNING
-        alive = await repo.create_run(s, "default", agent="gated-agent", task="y", worker_id=a.worker_id)
+        alive = await repo.create_run(
+            s, "default", agent="gated-agent", task="y", worker_id=a.worker_id, source="crewai"
+        )
         alive.status = RunState.RUNNING
 
     counts = await b.recover_orphans(grace=True)  # what the periodic sweep does
@@ -145,6 +147,27 @@ async def test_sweep_only_fails_runs_of_dead_workers(cluster, sessionmaker):
         assert (await repo.get_run(s, "default", dead.id)).status is RunState.FAILED
         assert (await repo.get_run(s, "default", alive.id)).status is RunState.RUNNING  # A is alive: untouched
         assert (await repo.get_lab(s, "default", lab.id)).state is LabState.DEPLOYED
+
+
+async def test_cancel_orphaned_run_of_dead_worker(cluster, sessionmaker):
+    _, b, _ = cluster
+    async with transaction(sessionmaker) as s:
+        lab = await repo.create_lab(s, "default", name="lab-orphan-cancel", spec_path="specs/x.yml")
+        for st in (LabState.DESIGNED, LabState.COMPILED, LabState.READY):
+            await repo.transition_lab(s, "default", lab, st, actor="system")
+        await repo.transition_lab(s, "default", lab, LabState.APPROVED, actor="user:alice")
+        for st in (LabState.DEPLOYING, LabState.DEPLOYED, LabState.VALIDATING):
+            await repo.transition_lab(s, "default", lab, st, actor="system")
+        orphan = await repo.create_run(
+            s, "default", agent="purple-validator", task="x", lab_id=lab.id, worker_id="dead-worker", source="crewai"
+        )
+        orphan.status = RunState.RUNNING
+
+    assert await b.cancel(orphan.id, tenant="default") is True
+    async with sessionmaker() as s:
+        assert (await repo.get_run(s, "default", orphan.id)).status is RunState.CANCELLED
+        assert (await repo.get_lab(s, "default", lab.id)).state is LabState.DEPLOYED
+    assert await b.cancel(orphan.id, tenant="default") is False
 
 
 async def test_worker_shutdown_withdraws_heartbeat(cluster):

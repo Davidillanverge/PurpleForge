@@ -125,7 +125,7 @@ class PFSpecSchemaCheckTool(BaseTool):
             parsed = load_spec_unvalidated(resolved)
         except Exception as exc:  # noqa: BLE001
             return f"SCHEMA_ERROR:\n{format_schema_errors(exc)}"
-        from forge.primitives.compiler import _HANDLERS as KNOWN_PRIMITIVES
+        from forge.primitives import KNOWN_PRIMITIVES
 
         bad_prims: list[str] = []
         for v in parsed.spec.vulnerabilities:

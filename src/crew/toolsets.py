@@ -37,7 +37,7 @@ from crew.tools.engine_tools import (
     PFValidationProbeTool,
 )
 from crew.tools.file_tools import PFFileEditTool, PFFileReadTool, PFFileWriteTool
-from crew.tools.forge_tool import PFForgeTool
+from crew.tools.forge_tool import FORGE_INFRA_SUBCOMMANDS, PFForgeTool
 from crew.tools.primitive_tools import PFGetPrimitiveSchemaTool, PFListPrimitivesTool
 from crew.tools.search_tools import PFGlobTool, PFGrepTool
 from crew.tools.web_fetch_tool import PFWebFetchTool
@@ -81,11 +81,10 @@ def design_validator_tools(repo_root: Path) -> list[BaseTool]:
 
 
 def spec_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
-    """spec_creator: writes ONLY specs/<lab_id>.spec.{yml,json} (no static blocking gate, no shell)."""
+    """spec_creator: writes ONLY generated/<lab_id>/spec.{yml,json} (no static blocking gate, no shell)."""
     writable = [
-        repo_root / f"specs/{lab_id}.spec.yml",
-        repo_root / f"specs/{lab_id}.spec.json",
-        repo_root / f"specs/{lab_id}.yml",
+        repo_root / f"generated/{lab_id}/spec.yml",
+        repo_root / f"generated/{lab_id}/spec.json",
     ]
     return [
         PFFileReadTool(repo_root, [repo_root]),
@@ -96,10 +95,10 @@ def spec_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
 
 
 def vuln_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
-    """vuln_creator: queries catalog/primitives/ and writes primitive vulnerability recipes into specs/<lab_id>.spec.*."""
+    """vuln_creator: queries catalog/primitives/ and writes primitive vulnerability recipes into generated/<lab_id>/spec.*."""
     writable = [
-        repo_root / f"specs/{lab_id}.spec.yml",
-        repo_root / f"specs/{lab_id}.spec.json",
+        repo_root / f"generated/{lab_id}/spec.yml",
+        repo_root / f"generated/{lab_id}/spec.json",
     ]
     return [
         PFListPrimitivesTool(repo_root),
@@ -120,14 +119,19 @@ def lab_monitor_tools(
     *,
     environ: Mapping[str, str] | None = None,
     approval_gate: ApprovalGate | None = None,
+    deploy_preapproved: bool = False,
     emitter: EventEmitter | None = None,
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> list[BaseTool]:
     """lab_monitor: executes initial deploy behind fail-closed ApprovalGate and diagnoses logs/errors."""
+    approval_subs = (
+        FORGE_INFRA_SUBCOMMANDS - {"deploy"} if deploy_preapproved else FORGE_INFRA_SUBCOMMANDS
+    )
     return [
         PFForgeTool(
             repo_root,
             allowed_subcommands=["generate", "deploy", "state"],
+            approval_subcommands=approval_subs,
             spec_lock=spec_rel,
             forbidden_flags=["--skip-guardrail"],
             allow_cloud_credentials=True,

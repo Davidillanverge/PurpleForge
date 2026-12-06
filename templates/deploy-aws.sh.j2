@@ -72,7 +72,9 @@ ensure_secrets() {
   local tf_secrets="$TF_DIR/secrets.auto.tfvars.json"
   local ans_secrets="$ANS_DIR/inventory/group_vars/all/secrets.yml"
   local pop_secrets="$ANS_DIR/inventory/group_vars/all/population-secrets.yml"
-  for f in "$pop_secrets" "$tf_secrets" "$ans_secrets"; do
+  local required=("$tf_secrets" "$ans_secrets")
+  [ -f "$LAB_DIR/lab-manifest-v2.json" ] || required+=("$pop_secrets")
+  for f in "${required[@]}"; do
     [ -f "$f" ] || die "$(basename "$f") missing — every secret is seed-derived; run 'forge generate {{ spec_rel }}' first"
   done
   echo "  all secrets present (seed-derived by generate) — nothing to mint"

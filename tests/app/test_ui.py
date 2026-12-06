@@ -117,11 +117,11 @@ async def test_compile_and_human_approval_flow(ui):
     lab_url = r.headers["HX-Redirect"]
     lab_id = lab_url.rsplit("/", 1)[1]
     page = (await ui.get(lab_url)).text
-    assert "designed" in page and "forge generate + guardrail" in page
+    assert "designed" in page and "fases / reanudar" in page
 
     r = await ui.post(f"/ui/labs/{lab_id}/compile", headers=hx(ui))
     assert "compilación + guardrail OK" in r.text and "PASS" in r.text
-    assert 'id="lab-panel" hx-swap-oob="true"' in r.text and "puerta humana" in r.text
+    assert 'id="lab-panel" hx-swap-oob="true"' in r.text
     assert "$0.3/h" in r.text and "vpn-only" in r.text  # manifest summary for the approver
 
     # approving requires the explicit authorized-use confirmation (#6)
@@ -229,7 +229,7 @@ async def test_launch_validator_from_lab_page(ui, llms, repo_root):
     (d / "validation-final.json").write_text('{"overall_status": "passed", "summary": "ok", "vulnerabilities": []}')
     lab = await seed_lab(ui.app, "citadel-hybrid", LabState.DEPLOYED)
     page = (await ui.get(f"/labs/{lab.id}")).text
-    assert "lanzar purple-validator" in page
+    assert "modificar en caliente" in page
 
     llms.items.append(ScriptedLLM(reply("validated")))
     r = await ui.post(

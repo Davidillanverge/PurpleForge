@@ -1,7 +1,6 @@
-"""PurpleForge v2 core: paths, shared constants, SpecError, and pure helpers.
+"""PurpleForge v3 core: paths, shared constants, SpecError, and pure helpers.
 
-Leaf of the dependency graph — imports nothing else in ``forge``, so any
-module in ``scripts/forge/`` can safely import from here.
+Leaf of the dependency graph — imports nothing else in ``forge``.
 """
 
 from __future__ import annotations
@@ -18,30 +17,16 @@ from typing import Any
 import yaml
 
 REPO_ROOT = Path(__file__).resolve().parent.parent.parent
-SCHEMA_V2_PATH = REPO_ROOT / "specs" / "schema" / "lab-spec-v2.schema.json"
 PROFILES_DIR = REPO_ROOT / "profiles"
 PRIMITIVES_DIR = REPO_ROOT / "catalog" / "primitives"
-THEMES_DIR = REPO_ROOT / "catalog" / "themes"
-CATALOG_SCHEMA_DIR = REPO_ROOT / "catalog" / "schema"
-THEME_SCHEMA_PATH = CATALOG_SCHEMA_DIR / "theme.schema.json"
-DEFENSE_PROFILES_DIR = REPO_ROOT / "catalog" / "defense" / "profiles"
-HARDENING_DIR = REPO_ROOT / "catalog" / "defense" / "hardening"
-EDR_DIR = REPO_ROOT / "catalog" / "defense" / "edr"
-CONTROL_CIS_RULES_PATH = HARDENING_DIR / "control-cis-rules.yml"
 GENERATED_DIR = REPO_ROOT / "generated"
 TEMPLATES_DIR = REPO_ROOT / "templates"
 
-# Single source of truth for the automation accounts every generated VM gets.
 WINDOWS_ADMIN_USERNAME = "purpleforge"
 WINRM_AUTOMATION_USERNAME = "ansible"
-
-# WinRM-over-HTTPS port Ansible drives every Windows host on.
 WINRM_PORT = 5986
 SSH_PORT = 22
 
-# Connectivity probes per node role: single source of truth for which
-# protocol/port proves a node is reachable. Published by Terraform as
-# ``lab_endpoints`` and consumed by deploy/start/reset scripts.
 ENDPOINT_PROBES: dict[str, list[dict[str, Any]]] = {
     "bastion": [{"proto": "ssh", "port": SSH_PORT, "required": True}],
     "domain-controller": [
@@ -66,15 +51,12 @@ ENDPOINT_PROBES: dict[str, list[dict[str, Any]]] = {
         {"proto": "smb", "port": 445, "required": False},
         {"proto": "wmi-rpc", "port": 135, "required": False},
     ],
-    # Linux roles (SSH over WireGuard tunnel)
     "linux": [{"proto": "ssh", "port": SSH_PORT, "required": True}],
     "app-server": [{"proto": "ssh", "port": SSH_PORT, "required": True}],
     "database-server": [{"proto": "ssh", "port": SSH_PORT, "required": True}],
     "pivot": [{"proto": "ssh", "port": SSH_PORT, "required": True}],
 }
 
-# azurerm_dev_test_global_vm_shutdown_schedule.timezone only accepts legacy
-# Windows timezone IDs, not IANA names.
 IANA_TO_WINDOWS_TIMEZONE: dict[str, str] = {
     "Europe/Madrid": "Romance Standard Time",
     "Europe/Paris": "Romance Standard Time",
@@ -110,15 +92,25 @@ class SpecError(Exception):
     """Raised for validation/semantic/reconciliation failures that should stop generation."""
 
 
+def lab_dir(lab_id: str, *, repo_root: Path | None = None) -> Path:
+    """Canonical self-contained directory for a lab: ``generated/<lab_id>``."""
+    root = (repo_root or REPO_ROOT).resolve()
+    return root / "generated" / lab_id
+
+
+def lab_spec_path(lab_id: str, *, repo_root: Path | None = None) -> Path:
+    """Canonical spec path inside the lab directory: ``generated/<lab_id>/spec.yml``."""
+    return lab_dir(lab_id, repo_root=repo_root) / "spec.yml"
+
+
 def load_yaml(path: Path) -> dict[str, Any]:
     with path.open("r", encoding="utf-8") as fh:
         data = yaml.safe_load(fh)
     return data if isinstance(data, dict) else {}
 
 
-def load_v2_schema() -> dict[str, Any]:
-    with SCHEMA_V2_PATH.open("r", encoding="utf-8") as fh:
-        return json.load(fh)
+def dump_yaml(data: Any) -> str:
+    return "---\n" + yaml.safe_dump(data, sort_keys=False, allow_unicode=True, width=120)
 
 
 def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:
@@ -133,7 +125,6 @@ def deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]
 
 
 def yaml_scalar(value: Any) -> str:
-    """Render a Python scalar as a YAML-safe literal."""
     if isinstance(value, bool):
         return "true" if value else "false"
     if isinstance(value, (int, float)):
@@ -142,26 +133,22 @@ def yaml_scalar(value: Any) -> str:
 
 
 def stable_octet(name: str) -> int:
-    """Deterministic 10..209 second-octet derived from lab id."""
     digest = hashlib.sha256(name.encode("utf-8")).digest()
     return 10 + (digest[0] % 200)
 
 
 def parse_auto_shutdown(value: str) -> tuple[str, str]:
-    """``"20:00 Europe/Madrid"`` -> ``("2000", "Romance Standard Time")`` for Azure."""
     time_part, tz_part = value.split(" ", 1)
     try:
         windows_tz = IANA_TO_WINDOWS_TIMEZONE[tz_part]
     except KeyError:
         raise SpecError(
-            f"auto_shutdown: IANA timezone '{tz_part}' has no known Windows "
-            "timezone equivalent — add it to IANA_TO_WINDOWS_TIMEZONE in scripts/forge/core.py."
+            f"auto_shutdown: IANA timezone '{tz_part}' has no known Windows timezone equivalent"
         ) from None
     return time_part.replace(":", ""), windows_tz
 
 
 def parse_auto_shutdown_cron(value: str) -> tuple[str, str]:
-    """``"20:00 Europe/Madrid"`` -> ``("cron(0 20 * * ? *)", "Europe/Madrid")`` for AWS."""
     time_part, tz_part = value.split(" ", 1)
     hh, mm = time_part.split(":")
     return f"cron({int(mm)} {int(hh)} * * ? *)", tz_part

@@ -163,6 +163,64 @@ resource "aws_security_group" "domain" {
     self        = true
   }
 
+  # Inter-segment routing rules from LabSpec v2 (private VPC CIDRs only — never internet).
+  dynamic "ingress" {
+    for_each = flatten([
+      for r in var.routing_rules : [
+        for p in r.allowed_ports : {
+          from_segment = r.from_segment
+          port         = p
+          protocol     = lower(r.protocol) == "any" ? "-1" : lower(r.protocol)
+          description  = r.description
+        }
+      ]
+      if r.to_segment == each.key && contains(keys(var.domains), r.from_segment)
+    ])
+    content {
+      description = coalesce(ingress.value.description, "Inter-segment ${ingress.value.from_segment} -> ${each.key}")
+      from_port   = ingress.value.protocol == "-1" ? 0 : ingress.value.port
+      to_port     = ingress.value.protocol == "-1" ? 0 : ingress.value.port
+      protocol    = ingress.value.protocol
+      cidr_blocks = [var.domains[ingress.value.from_segment].subnet_cidr]
+    }
+  }
+
+  # Windows AD/RPC dynamic ephemeral ports (49152-65535/tcp) whenever RPC Endpoint Mapper (135/tcp) is allowed.
+  dynamic "ingress" {
+    for_each = toset([
+      for r in var.routing_rules : r.from_segment
+      if r.to_segment == each.key
+      && contains(keys(var.domains), r.from_segment)
+      && contains(["tcp", "any"], lower(r.protocol))
+      && contains(r.allowed_ports, 135)
+    ])
+    content {
+      description = "Windows RPC dynamic ports from ${ingress.value} (AD/WMI)"
+      from_port   = 49152
+      to_port     = 65535
+      protocol    = "tcp"
+      cidr_blocks = [var.domains[ingress.value].subnet_cidr]
+    }
+  }
+
+  # Windows AD CLDAP (UDP 389) for DsGetDcName / NetJoinDomain whenever LDAP (389/tcp) is allowed.
+  dynamic "ingress" {
+    for_each = toset([
+      for r in var.routing_rules : r.from_segment
+      if r.to_segment == each.key
+      && contains(keys(var.domains), r.from_segment)
+      && contains(["tcp", "any"], lower(r.protocol))
+      && contains(r.allowed_ports, 389)
+    ])
+    content {
+      description = "Windows AD CLDAP (UDP 389) from ${ingress.value}"
+      from_port   = 389
+      to_port     = 389
+      protocol    = "udp"
+      cidr_blocks = [var.domains[ingress.value].subnet_cidr]
+    }
+  }
+
   egress {
     from_port   = 0
     to_port     = 0

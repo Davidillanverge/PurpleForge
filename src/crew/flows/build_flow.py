@@ -268,7 +268,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         self.state.request = self._request
         self.state.start_from_phase = self._start_from_phase
         self.state.auto_deploy = self._auto_deploy
-        self.state.spec_path = f"specs/{self._lab_id}.spec.yml"
+        self.state.spec_path = f"generated/{self._lab_id}/spec.yml"
         self.state.status = "running"
         task_label = (
             f"build lab {self._lab_id} (desde fase {self._start_from_phase})"
@@ -426,13 +426,13 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 crew_agent="spec_creator",
             )
             res = getattr(out, "pydantic", None) or SpecCreationResult(
-                lab_id=self._lab_id, spec_path=f"specs/{self._lab_id}.spec.yml"
+                lab_id=self._lab_id, spec_path=f"generated/{self._lab_id}/spec.yml"
             )
         self.state.spec_result = res.model_dump(mode="json")
         if res.spec_path and (self._repo_root / res.spec_path).is_file():
             self.state.spec_path = res.spec_path
         elif not (self._repo_root / self.state.spec_path).is_file():
-            canonical = f"specs/{self._lab_id}.spec.yml"
+            canonical = f"generated/{self._lab_id}/spec.yml"
             if (self._repo_root / canonical).is_file():
                 self.state.spec_path = canonical
 
@@ -475,9 +475,9 @@ class BuildLabFlow(Flow[BuildFlowState]):
         """Pure deterministic translation (NO static validation)."""
         spec_file = self._repo_root / self.state.spec_path
         if not spec_file.is_file():
-            canonical = self._repo_root / f"specs/{self._lab_id}.spec.yml"
+            canonical = self._repo_root / f"generated/{self._lab_id}/spec.yml"
             if canonical.is_file():
-                self.state.spec_path = f"specs/{self._lab_id}.spec.yml"
+                self.state.spec_path = f"generated/{self._lab_id}/spec.yml"
                 spec_file = canonical
         if not spec_file.is_file():
             self.state.status = "failed"
@@ -603,6 +603,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
     def run_validation_crew(self) -> str:
         """lab_monitor (deploy + root-cause diagnosis with bounded remediation loop) -> lab_validator."""
         # Phase 3: Despliegue — ask human confirmation before touching cloud infrastructure
+        deploy_preapproved = False
         if self._confirm_deploy and self._approval_gate is not None:
             self._emit_phase(
                 "deploy",
@@ -637,6 +638,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 )
                 self._emit_phase("validation", "skipped", "Validación omitida al no desplegar el laboratorio")
                 return "done"
+            deploy_preapproved = True
 
         self._emit_phase(
             "deploy",
@@ -658,6 +660,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                             llm=self._llm,
                             agent_llms=self._agent_llms,
                             approval_gate=self._approval_gate,
+                            deploy_preapproved=deploy_preapproved,
                             emitter=self._emitter,
                             event_loop=self._event_loop,
                         )

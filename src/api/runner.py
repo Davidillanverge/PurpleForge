@@ -57,6 +57,7 @@ CLI_BRAINS: dict[str, type[CliBrain]] = {
     copilot_brain.BRAIN: copilot_brain.CopilotSubscriptionBrain,
 }
 BRAINS = ("crewai", *CLI_BRAINS)
+RUNNER_SOURCES = ("engine", "crewai", "cli")
 
 
 class _NoLLM:
@@ -472,8 +473,14 @@ class AgentRunner:
             await asyncio.gather(task, return_exceptions=True)
             return True
         async with self.sessionmaker() as s:
-            if (await repo.get_run(s, tenant, run_id)).status.is_terminal:
+            run = await repo.get_run(s, tenant, run_id)
+            if run.status.is_terminal:
                 return False
+            owner_worker = run.worker_id
+        alive = await self.broker.alive_workers()
+        if alive is None or (owner_worker and owner_worker not in alive):
+            await self._cancel_orphan(run_id, tenant=tenant)
+            return True
         await self.broker.publish_control({"type": "cancel", "run_id": str(run_id)})
         loop = asyncio.get_running_loop()
         deadline = loop.time() + timeout
@@ -482,7 +489,37 @@ class AgentRunner:
                 if (await repo.get_run(s, tenant, run_id)).status.is_terminal:
                     return True
             await asyncio.sleep(0.1)
+        await self._cancel_orphan(run_id, tenant=tenant)
         return True
+
+    async def _cancel_orphan(self, run_id: uuid.UUID, *, tenant: str) -> None:
+        """Directly mark an orphaned run cancelled, expire its approvals, and roll back its lab."""
+        await expire_pending_for_run(self.sessionmaker, tenant, run_id)
+        async with transaction(self.sessionmaker) as s:
+            run = await repo.get_run(s, tenant, run_id)
+            if run.status.is_terminal:
+                return
+            await repo.fail_run(
+                s, tenant, run_id, status=RunState.CANCELLED, error="cancelled by operator (orphaned run)"
+            )
+            if run.lab_id is not None:
+                spec = self.registry.get(run.agent)
+                if spec is not None and spec.running_state is not None:
+                    lab = await repo.get_lab(s, tenant, run.lab_id, for_update=True)
+                    target = spec.failure_for(lab)
+                    if lab.state is spec.running_state and target is not None:
+                        await repo.transition_lab(
+                            s,
+                            tenant,
+                            lab,
+                            target,
+                            actor="system",
+                            reason="run cancelled by operator (orphaned)",
+                            error="cancelled by operator",
+                            run_id=run_id,
+                        )
+        with contextlib.suppress(Exception):
+            await self.broker.close_run(str(run_id))
 
     async def wait(self, run_id: uuid.UUID) -> None:
         task = self._tasks.get(run_id)
@@ -507,7 +544,11 @@ class AgentRunner:
         started_before = utcnow() - timedelta(seconds=self.settings.orphan_grace_seconds) if grace else None
         async with transaction(self.sessionmaker) as s:
             counts = await repo.recover_orphans(
-                s, self._rollback_map(), alive_workers=alive_set, started_before=started_before
+                s,
+                self._rollback_map(),
+                alive_workers=alive_set,
+                started_before=started_before,
+                source=RUNNER_SOURCES,
             )
         if any(counts.values()):
             log.warning("recovered orphaned agent runs: %s", counts)

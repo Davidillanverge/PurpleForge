@@ -93,9 +93,11 @@ destroy() {
   # forge destroy runs plain `terraform destroy`; inject the concurrency via
   # TF_CLI_ARGS_destroy (high first, low on a retry — same policy as apply).
   export TF_CLI_ARGS_destroy="-parallelism=$PF_TF_PARALLELISM"
+  local py="${PF_PYTHON:-}"
+  [ -n "$py" ] || { [ -x "$REPO/.venv-crew/bin/python3" ] && py="$REPO/.venv-crew/bin/python3"; } || { [ -x "$REPO/.venv/bin/python3" ] && py="$REPO/.venv/bin/python3"; } || py="python3"
   local tries=0
   while true; do
-    if PYTHONPATH="$REPO/scripts" python3 -m forge destroy "$REPO/$SPEC_REL" --out-dir "$LAB_DIR" --yes; then
+    if PYTHONPATH="$REPO/scripts" "$py" -m forge destroy "$REPO/$SPEC_REL" --out-dir "$LAB_DIR" --yes; then
       return 0
     fi
     tries=$((tries+1))
