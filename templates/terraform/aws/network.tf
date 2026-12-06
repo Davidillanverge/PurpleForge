@@ -163,21 +163,37 @@ resource "aws_security_group" "domain" {
     self        = true
   }
 
-  # Inter-segment routing rules from LabSpec v2 (private VPC CIDRs only — never internet).
-  # Deduplicated by (from_segment, protocol, port) and excluding same-segment (already covered by self = true).
+  # Inter-segment routing rules from LabSpec v2 (private VPC CIDRs only — never internet),
+  # plus automatic CLDAP (UDP 389) whenever LDAP (TCP 389) is allowed — all deduplicated
+  # by (from_segment, protocol, port) and excluding same-segment (already covered by self = true).
   dynamic "ingress" {
     for_each = {
-      for item in flatten([
-        for r in var.routing_rules : [
-          for p in distinct(r.allowed_ports) : {
+      for item in concat(
+        flatten([
+          for r in var.routing_rules : [
+            for p in distinct(r.allowed_ports) : {
+              from_segment = r.from_segment
+              port         = lower(r.protocol) == "any" ? 0 : p
+              protocol     = lower(r.protocol) == "any" ? "-1" : lower(r.protocol)
+              description  = r.description
+            }
+          ]
+          if r.to_segment == each.key && r.from_segment != each.key && contains(keys(var.domains), r.from_segment)
+        ]),
+        [
+          for r in var.routing_rules : {
             from_segment = r.from_segment
-            port         = lower(r.protocol) == "any" ? 0 : p
-            protocol     = lower(r.protocol) == "any" ? "-1" : lower(r.protocol)
-            description  = r.description
+            port         = 389
+            protocol     = "udp"
+            description  = "Windows AD CLDAP (UDP 389) from ${r.from_segment}"
           }
+          if r.to_segment == each.key
+          && r.from_segment != each.key
+          && contains(keys(var.domains), r.from_segment)
+          && contains(["tcp", "any"], lower(r.protocol))
+          && contains(r.allowed_ports, 389)
         ]
-        if r.to_segment == each.key && r.from_segment != each.key && contains(keys(var.domains), r.from_segment)
-      ]) : "${item.from_segment}:${item.protocol}:${item.port}" => item...
+      ) : "${item.from_segment}:${item.protocol}:${item.port}" => item...
     }
     content {
       description = coalesce(ingress.value[0].description, "Inter-segment ${ingress.value[0].from_segment} -> ${each.key}")
@@ -203,24 +219,6 @@ resource "aws_security_group" "domain" {
       from_port   = 49152
       to_port     = 65535
       protocol    = "tcp"
-      cidr_blocks = [var.domains[ingress.value].subnet_cidr]
-    }
-  }
-
-  # Windows AD CLDAP (UDP 389) for DsGetDcName / NetJoinDomain whenever LDAP (389/tcp) is allowed.
-  dynamic "ingress" {
-    for_each = toset([
-      for r in var.routing_rules : r.from_segment
-      if r.to_segment == each.key
-      && contains(keys(var.domains), r.from_segment)
-      && contains(["tcp", "any"], lower(r.protocol))
-      && contains(r.allowed_ports, 389)
-    ])
-    content {
-      description = "Windows AD CLDAP (UDP 389) from ${ingress.value}"
-      from_port   = 389
-      to_port     = 389
-      protocol    = "udp"
       cidr_blocks = [var.domains[ingress.value].subnet_cidr]
     }
   }
