@@ -660,6 +660,11 @@ def _profile_for_lab(repo_root: Path, cloud: str | None, instructions: str) -> t
     for key in ("region", "auto_shutdown", "budget_alert_usd"):
         if overrides.get(key) not in (None, ""):
             data[key] = overrides[key]
+    for dict_key in ("telemetry", "bas"):
+        if isinstance(overrides.get(dict_key), dict) and overrides[dict_key]:
+            merged = dict(data.get(dict_key) or {})
+            merged.update(overrides[dict_key])
+            data[dict_key] = merged
     data["provider"] = provider
     return DeploymentProfile.model_validate(data), body, start_from_phase
 

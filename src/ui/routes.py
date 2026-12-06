@@ -320,6 +320,10 @@ async def start_lab_creation(
     budget_alert_usd: Annotated[str, Form()] = "",
     spec_path: Annotated[str, Form()] = "",
     instructions: Annotated[str, Form()] = "",
+    enable_elastic: Annotated[str, Form()] = "",
+    enable_caldera: Annotated[str, Form()] = "",
+    enable_mde: Annotated[str, Form()] = "",
+    enable_warp: Annotated[str, Form()] = "",
 ) -> Response:
     from api.schemas import LabCreate
 
@@ -357,6 +361,17 @@ async def start_lab_creation(
         profile_hdr["auto_shutdown"] = auto_shutdown.strip()
     if budget_val is not None:
         profile_hdr["budget_alert_usd"] = budget_val
+    tel_cfg: dict[str, Any] = {}
+    if enable_elastic:
+        tel_cfg["siem"] = {"provider": "elastic", "enabled": True}
+    if enable_mde:
+        tel_cfg["edr"] = {"provider": "microsoft-defender", "enabled": True}
+    if enable_warp:
+        tel_cfg["swg"] = {"provider": "cloudflare", "enabled": True}
+    if tel_cfg:
+        profile_hdr["telemetry"] = tel_cfg
+    if enable_caldera:
+        profile_hdr["bas"] = {"caldera": {"enabled": True}}
     full_instructions = f"[PROFILE]{json.dumps(profile_hdr, ensure_ascii=False)}\n{instructions.strip()}"
 
     run = await runner.start(
@@ -406,8 +421,8 @@ async def resume_lab_creation(
         "provider": prof.get("provider") or lab.cloud or "aws",
         "start_from_phase": phase,
     }
-    for key in ("region", "auto_shutdown", "budget_alert_usd"):
-        if prof.get(key) not in (None, ""):
+    for key in ("region", "auto_shutdown", "budget_alert_usd", "telemetry", "bas"):
+        if prof.get(key) not in (None, "", {}):
             profile_hdr[key] = prof[key]
     full_instructions = f"[PROFILE]{json.dumps(profile_hdr, ensure_ascii=False)}\n"
 

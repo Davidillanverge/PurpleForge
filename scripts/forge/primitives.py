@@ -453,7 +453,7 @@ def _compile_configure_dns(p: dict[str, Any], label: str, os_family: str, **_: A
 
 
 def _compile_exec_script(p: dict[str, Any], label: str, os_family: str, *, env_vars: dict[str, str] | None = None, **_: Any) -> list[dict[str, Any]]:
-    script = str(p.get("script", ""))
+    script = str(p.get("script") or p.get("command") or p.get("cmd") or "")
     if os_family == "windows":
         task: dict[str, Any] = {"name": f"{label} | exec_script (powershell)", "ansible.windows.win_shell": script}
     else:

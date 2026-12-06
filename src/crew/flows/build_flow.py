@@ -471,6 +471,52 @@ class BuildLabFlow(Flow[BuildFlowState]):
             )
         self.state.vuln_result = res.model_dump(mode="json")
 
+    def _sync_profile_telemetry_and_bas(self, spec_file: Path) -> None:
+        """Auto-enable telemetry (Elastic/MDE/WARP) and BAS (Caldera) from prompt or spec."""
+        corpus_parts = [self._request or ""]
+        try:
+            raw_spec = spec_file.read_text(encoding="utf-8")
+            # Only inspect metadata/defense/services text (not mitigation prose)
+            import yaml as _yaml
+
+            doc = _yaml.safe_load(raw_spec) or {}
+            if isinstance(doc, dict):
+                defense = doc.get("defense") or {}
+                if isinstance(defense, dict):
+                    for edr in defense.get("edr") or []:
+                        if isinstance(edr, dict) and edr.get("product"):
+                            corpus_parts.append(str(edr["product"]))
+                for m in doc.get("machines") or []:
+                    if isinstance(m, dict):
+                        for svc in m.get("services") or []:
+                            if isinstance(svc, dict) and svc.get("name"):
+                                corpus_parts.append(str(svc["name"]))
+        except Exception:  # noqa: BLE001
+            pass
+
+        text = " ".join(corpus_parts).lower()
+        tel = dict(self._profile.telemetry or {})
+        bas = dict(self._profile.bas or {})
+        changed = False
+
+        if ("elastic" in text or "fleet" in text) and "siem" not in tel and not (
+            isinstance(tel.get("edr"), dict) and tel["edr"].get("provider") == "elastic"
+        ):
+            tel["siem"] = {"provider": "elastic", "enabled": True}
+            changed = True
+        if ("defender for endpoint" in text or "microsoft-defender" in text or " mde" in text) and "edr" not in tel:
+            tel["edr"] = {"provider": "microsoft-defender", "enabled": True}
+            changed = True
+        if ("cloudflare warp" in text or "warp" in text) and "swg" not in tel:
+            tel["swg"] = {"provider": "cloudflare", "enabled": True}
+            changed = True
+        if ("caldera" in text or "sandcat" in text) and "caldera" not in bas:
+            bas["caldera"] = {"enabled": True}
+            changed = True
+
+        if changed:
+            self._profile = self._profile.model_copy(update={"telemetry": tel, "bas": bas})
+
     def _run_pure_translator(self) -> bool:
         """Pure deterministic translation (NO static validation)."""
         spec_file = self._repo_root / self.state.spec_path
@@ -483,6 +529,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
             self.state.status = "failed"
             self.state.error = f"spec file not written at {self.state.spec_path}"
             return False
+        self._sync_profile_telemetry_and_bas(spec_file)
         out_dir = self._repo_root / "generated" / self._lab_id
         try:
             res = translate_lab(
