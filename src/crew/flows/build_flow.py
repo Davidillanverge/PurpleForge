@@ -517,8 +517,63 @@ class BuildLabFlow(Flow[BuildFlowState]):
         if changed:
             self._profile = self._profile.model_copy(update={"telemetry": tel, "bas": bas})
 
+    def _merge_missing_vulns_from_result(self, spec_file: Path) -> None:
+        """If vuln_creator returned vulnerabilities in JSON but left spec.yml empty, merge them."""
+        vr = self.state.vuln_result
+        if not isinstance(vr, dict) or not vr.get("vulnerabilities"):
+            return
+        try:
+            import yaml as _yaml
+
+            doc = _yaml.safe_load(spec_file.read_text(encoding="utf-8"))
+            if isinstance(doc, dict) and not doc.get("vulnerabilities"):
+                doc["vulnerabilities"] = vr["vulnerabilities"]
+                spec_file.write_text(_yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _spec_completeness_errors(self, parsed: Any) -> list[str]:
+        """Verify spec.yml did not silently drop designed machines, vulns, chains, or themed AD users."""
+        errs: list[str] = []
+        spec = parsed.spec
+        infra = self.state.infra_design if isinstance(self.state.infra_design, dict) else {}
+        ctf = self.state.ctf_design if isinstance(self.state.ctf_design, dict) else {}
+
+        designed_machines = {
+            str(m["id"]) for m in (infra.get("machines") or []) if isinstance(m, dict) and m.get("id")
+        }
+        spec_machines = {m.id for m in spec.machines}
+        missing_machines = sorted(designed_machines - spec_machines)
+        if missing_machines:
+            errs.append(f"spec.yml is missing designed machine(s): {missing_machines}")
+
+        designed_vulns = ctf.get("conceptual_vulnerabilities") or ctf.get("vulnerabilities") or []
+        if designed_vulns and not spec.vulnerabilities:
+            errs.append(
+                f"spec.yml has empty vulnerabilities[] despite CTFDesign defining {len(designed_vulns)} vulnerability(ies)"
+            )
+
+        designed_chains = ctf.get("attack_chains") or []
+        if designed_chains and not spec.attack_chains:
+            errs.append(
+                f"spec.yml has empty attack_chains[] despite CTFDesign defining {len(designed_chains)} attack chain(s)"
+            )
+
+        themed = ctf.get("themed_directory") if isinstance(ctf.get("themed_directory"), dict) else None
+        if themed and themed.get("users") and spec.active_directory is not None:
+            designed_users = {
+                str(u["username"]).lower()
+                for u in (themed.get("users") or [])
+                if isinstance(u, dict) and u.get("username")
+            }
+            spec_users = {u.username.lower() for u in spec.active_directory.principals.users}
+            missing_users = sorted(designed_users - spec_users)
+            if missing_users:
+                errs.append(f"spec.yml is missing themed AD user(s) from CTFDesign: {missing_users}")
+        return errs
+
     def _run_pure_translator(self) -> bool:
-        """Pure deterministic translation (NO static validation)."""
+        """Pure deterministic translation + completeness guard against stripped specs."""
         spec_file = self._repo_root / self.state.spec_path
         if not spec_file.is_file():
             canonical = self._repo_root / f"generated/{self._lab_id}/spec.yml"
@@ -529,6 +584,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
             self.state.status = "failed"
             self.state.error = f"spec file not written at {self.state.spec_path}"
             return False
+        self._merge_missing_vulns_from_result(spec_file)
         self._sync_profile_telemetry_and_bas(spec_file)
         out_dir = self._repo_root / "generated" / self._lab_id
         try:
@@ -552,6 +608,12 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 root_cause=compact,
                 target_component="scripts/forge/translator.py",
             ).model_dump(mode="json")
+            return False
+        completeness_errors = self._spec_completeness_errors(res.parsed)
+        if completeness_errors:
+            msg = "; ".join(completeness_errors)
+            self.state.status = "failed"
+            self.state.error = f"incomplete spec.yml: {msg}"
             return False
         self.state.spec_hash = res.parsed.spec_hash
         self.state.generated_dir = str(out_dir.relative_to(self._repo_root))
