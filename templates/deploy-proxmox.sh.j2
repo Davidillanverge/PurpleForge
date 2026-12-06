@@ -101,6 +101,23 @@ preflight() {
   [ -f "$TF_DIR/host.auto.tfvars.json" ] \
     || die "terraform/proxmox/host.auto.tfvars.json missing — copy host.auto.tfvars.example.json and fill node/bridges/datastore/template ids for your Proxmox host"
   echo "  endpoint: $PROXMOX_VE_ENDPOINT"
+  # Fail fast before Terraform if enabled telemetry/BAS credentials are missing
+{% if telemetry_elastic %}
+  [ -n "${PF_FLEET_URL:-}" ] || die "preflight telemetry: PF_FLEET_URL unset (configure in Settings -> Integrations -> Elastic)"
+  [ -n "${PF_FLEET_ENROLLMENT_TOKEN:-}" ] || die "preflight telemetry: PF_FLEET_ENROLLMENT_TOKEN unset (configure in Settings -> Integrations -> Elastic)"
+  [ -n "${PF_ELASTIC_AGENT_VERSION:-}" ] || die "preflight telemetry: PF_ELASTIC_AGENT_VERSION unset (match your Elastic stack version in Settings -> Integrations -> Elastic)"
+{% endif %}
+{% if telemetry_warp %}
+  [ -n "${PF_CLOUDFLARE_TEAM:-}" ] || die "preflight telemetry: PF_CLOUDFLARE_TEAM unset"
+  [ -n "${PF_CLOUDFLARE_ENROLL_CLIENT_ID:-}" ] || die "preflight telemetry: PF_CLOUDFLARE_ENROLL_CLIENT_ID unset"
+  [ -n "${PF_CLOUDFLARE_ENROLL_CLIENT_SECRET:-}" ] || die "preflight telemetry: PF_CLOUDFLARE_ENROLL_CLIENT_SECRET unset"
+{% endif %}
+{% if telemetry_mde %}
+  [ -n "${MDE_WIN_ONBOARDING_PATH:-}" ] && [ -f "$MDE_WIN_ONBOARDING_PATH" ] || die "preflight telemetry: MDE_WIN_ONBOARDING_PATH unset or file not found"
+{% endif %}
+{% if bas_caldera %}
+  [ -n "${PF_CALDERA_SERVER:-}" ] || die "preflight bas: PF_CALDERA_SERVER unset (configure in Settings -> Integrations -> MITRE Caldera)"
+{% endif %}
 }
 
 # ---- infra secrets (verify present; NEVER minted here) ----------------------

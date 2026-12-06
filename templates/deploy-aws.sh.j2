@@ -58,8 +58,25 @@ preflight() {
   log "0. Preflight"
   for b in terraform aws docker wg openssl curl python3; do need "$b"; done
   ACCOUNT="$(aws sts get-caller-identity --query Account --output text 2>/dev/null)" \
-    || die "AWS credentials not usable: configure env vars / AWS_PROFILE / 'aws sso login' (AWS-DEPLOY-RUNBOOK.md step 0)"
+    || die "AWS credentials not usable: configure env vars / AWS_PROFILE / 'aws sso login' (docs/runbooks/AWS-DEPLOY-RUNBOOK.md step 0)"
   echo "  account: $ACCOUNT   region: $REGION"
+  # Fail fast before Terraform if enabled telemetry/BAS credentials are missing
+{% if telemetry_elastic %}
+  [ -n "${PF_FLEET_URL:-}" ] || die "preflight telemetry: PF_FLEET_URL unset (configure in Settings -> Integrations -> Elastic)"
+  [ -n "${PF_FLEET_ENROLLMENT_TOKEN:-}" ] || die "preflight telemetry: PF_FLEET_ENROLLMENT_TOKEN unset (configure in Settings -> Integrations -> Elastic)"
+  [ -n "${PF_ELASTIC_AGENT_VERSION:-}" ] || die "preflight telemetry: PF_ELASTIC_AGENT_VERSION unset (match your Elastic stack version in Settings -> Integrations -> Elastic)"
+{% endif %}
+{% if telemetry_warp %}
+  [ -n "${PF_CLOUDFLARE_TEAM:-}" ] || die "preflight telemetry: PF_CLOUDFLARE_TEAM unset"
+  [ -n "${PF_CLOUDFLARE_ENROLL_CLIENT_ID:-}" ] || die "preflight telemetry: PF_CLOUDFLARE_ENROLL_CLIENT_ID unset"
+  [ -n "${PF_CLOUDFLARE_ENROLL_CLIENT_SECRET:-}" ] || die "preflight telemetry: PF_CLOUDFLARE_ENROLL_CLIENT_SECRET unset"
+{% endif %}
+{% if telemetry_mde %}
+  [ -n "${MDE_WIN_ONBOARDING_PATH:-}" ] && [ -f "$MDE_WIN_ONBOARDING_PATH" ] || die "preflight telemetry: MDE_WIN_ONBOARDING_PATH unset or file not found"
+{% endif %}
+{% if bas_caldera %}
+  [ -n "${PF_CALDERA_SERVER:-}" ] || die "preflight bas: PF_CALDERA_SERVER unset (configure in Settings -> Integrations -> MITRE Caldera)"
+{% endif %}
 }
 
 # ---- infra secrets (verify present; NEVER minted here) ----------------------
