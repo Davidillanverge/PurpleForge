@@ -8,7 +8,7 @@
 #            from the templates, so the image never depends on the committed app.css being fresh.
 #   deps     installs the pinned Python dependencies into /opt/venv (no compiler in the final image).
 #   runtime  slim, non-root, read-only-friendly: venv + the harness tree forge needs
-#            (scripts/, catalog/, templates/, vendor/, .claude/) + the service (src/).
+#            (scripts/, catalog/, templates/, profiles/, .claude/) + the service (src/).
 #
 # forge resolves REPO_ROOT from its own __file__, so the harness is NOT pip-installed:
 # it runs from /app via PYTHONPATH, exactly like an editable checkout.
@@ -85,16 +85,15 @@ WORKDIR /app
 COPY --chown=root:root scripts ./scripts
 COPY --chown=root:root catalog ./catalog
 COPY --chown=root:root templates ./templates
-COPY --chown=root:root vendor ./vendor
+COPY --chown=root:root profiles ./profiles
 COPY --chown=root:root .claude/agents ./.claude/agents
 COPY --chown=root:root .claude/skills ./.claude/skills
-COPY --chown=root:root specs ./specs
-COPY --chown=root:root CLAUDE.md README.md alembic.ini ./
+COPY --chown=root:root README.md alembic.ini ./
 # … the service, with the freshly compiled stylesheet.
 COPY --chown=root:root src ./src
 COPY --from=css --chown=root:root /build/ui/static/css/app.css ./src/ui/static/css/app.css
-# Only these are writable by the service user (mount volumes over them in compose).
-RUN mkdir -p /app/generated && chown pf:pf /app/generated /app/specs
+# Only generated/ is writable by the service user (mount a volume over it in compose).
+RUN mkdir -p /app/generated && chown pf:pf /app/generated
 
 USER pf
 EXPOSE 8000

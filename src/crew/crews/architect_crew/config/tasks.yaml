@@ -171,8 +171,7 @@ create_primitive_vulnerabilities:
     {fix_context}
 
     MANDATORY rules:
-    1. First call `read_file` on `generated/{lab_id}/spec.yml` (and `specs/schema/lab-spec-v2.schema.json`
-       if needed) to inspect the existing valid `LabSpecV2` document.
+    1. First call `read_file` on `generated/{lab_id}/spec.yml` to inspect the existing valid `LabSpecV2` document.
     2. PRESERVE all existing top-level sections (`schema_version`, `metadata`, `network`,
        `active_directory`, `machines`, `artifacts`, `defense`, `attack_chains`, `flags`,
        `validation_criteria`) verbatim — NEVER replace the file with a different schema or

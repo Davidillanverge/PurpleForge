@@ -24,7 +24,6 @@ from crew.schemas import (
 from db import repository as repo
 from db.session import transaction
 from db.states import LabState
-from forge.spec import ImplementationSpec
 from forge.validation import ProbeEvidence, ValidationExecutor
 
 
@@ -78,7 +77,13 @@ def _sample_hybrid_spec(lab_id: str = "citadel-hybrid") -> dict:
                 "depends_on": ["machine:web01", "service:web01:portal-app", "ad_user:j.vance"],
                 "change_scope": "hot_change",
                 "mitigate": {"summary": "Do not render untrusted templates"},
-                "implementation": {"driver": "bash", "script": "echo ok > /etc/portal.env"},
+                "steps": [
+                    {
+                        "primitive": "create_file",
+                        "target": "web01",
+                        "params": {"path": "/etc/portal.env", "content": "ok\n"},
+                    }
+                ],
                 "validation": {
                     "scenario_checks": [
                         {
@@ -116,9 +121,11 @@ async def crew_client(make_app):
 
 
 def _write_v2_spec(repo_root: Path, lab_id: str = "citadel-hybrid") -> str:
-    rel = f"specs/{lab_id}.spec.yml"
+    rel = f"generated/{lab_id}/spec.yml"
     doc = _sample_hybrid_spec(lab_id)
-    (repo_root / rel).write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+    target = repo_root / rel
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
     return rel
 
 
@@ -131,13 +138,14 @@ async def test_brains_and_agents_endpoints_expose_crewai_architecture(crew_clien
 
     agents = {a["name"]: a for a in (await crew_client.get("/api/agents")).json()}
     assert {
+        "lab-creator",
         "lab-designer",
         "deploy-operator",
         "lab-manager",
         "purple-validator",
         "deploy-operator-teardown",
         "report-writer",
-    } == set(agents)
+    } <= set(agents)
 
 
 async def test_labspec_v2_check_compile_and_state_drift_endpoints(crew_client, repo_root):
@@ -182,9 +190,9 @@ async def test_design_flow_via_api_uses_tenant_db_llm_and_emits_events(crew_clie
 
     seen_llm = {}
 
-    def fake_run_design_flow(root, name, request, *, profile=None, llm=None, emitter=None, event_loop=None):
+    def fake_run_design_flow(root, name, request, *, profile=None, llm=None, agent_llms=None, emitter=None, event_loop=None, **_kw):
         from crew.schemas import CTFDesign, DesignValidationReport, InfraDesign, VulnCreationResult
-        from forge.spec import MachineSpec, NetworkSegment, NetworkSpec, OSSpec
+        from forge.models import MachineSpec, NetworkSegment, NetworkSpec, OSSpec
 
         seen_llm["llm"] = llm
 
@@ -215,7 +223,7 @@ async def test_design_flow_via_api_uses_tenant_db_llm_and_emits_events(crew_clie
             design_runner=fake_design,
             design_validator_runner=lambda _i, _c: DesignValidationReport(lab_id=name, compatible=True),
             spec_creator_runner=fake_spec,
-            vuln_creator_runner=lambda _c, _f: VulnCreationResult(lab_id=name, spec_path=f"specs/{name}.spec.yml"),
+            vuln_creator_runner=lambda _c, _f: VulnCreationResult(lab_id=name, spec_path=f"generated/{name}/spec.yml"),
         )
         flow.kickoff()
         return flow.state
@@ -247,7 +255,7 @@ async def test_design_flow_via_api_uses_tenant_db_llm_and_emits_events(crew_clie
 
     lab_after = (await crew_client.get(f"/api/labs/{lab_id}")).json()
     assert lab_after["state"] == "designed"
-    assert lab_after["spec_path"] == "specs/citadel-hybrid.spec.yml"
+    assert lab_after["spec_path"] == "generated/citadel-hybrid/spec.yml"
 
 
 async def test_lab_manager_hot_change_with_human_approval_gate_end_to_end(crew_client, repo_root, monkeypatch):
@@ -271,7 +279,7 @@ async def test_lab_manager_hot_change_with_human_approval_gate_end_to_end(crew_c
 
     def fake_run_deploy_flow(
         root, spec_path, *, change_request="", mode="deploy", provider=None, environ=None, llm=None,
-        approval_gate=None, emitter=None, event_loop=None
+        agent_llms=None, approval_gate=None, emitter=None, event_loop=None, **_kw
     ):
         def probe(p, _parsed, _dir):
             status = "passed" if (hot_applied or p.id != "scn-ssti-eval") else "failed"

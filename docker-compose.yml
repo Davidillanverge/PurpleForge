@@ -35,8 +35,7 @@ services:
     extra_hosts: ["host.docker.internal:host-gateway"]
     ports: ["127.0.0.1:${PF_PORT:-8000}:8000"]
     volumes:
-      # specs/ is the hand-edited source of truth; generated/ is harness output (CLAUDE.md).
-      - ./specs:/app/specs
+      # Self-contained per-lab workspaces (spec.yml, Terraform, Ansible, lab-report.md).
       - ./generated:/app/generated
     read_only: true
     tmpfs: ["/tmp"]

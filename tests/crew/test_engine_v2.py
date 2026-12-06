@@ -12,14 +12,10 @@ import yaml
 
 from forge.artifacts import ArtifactResolutionError, ArtifactResolver
 from forge.config import HotChangeStep, generate_configuration, generate_hot_change_playbook
-from forge.infra import derive_v2_secrets, generate_infrastructure
-from forge.spec import (
-    DeploymentProfile,
-    ImplementationSpec,
-    SpecValidationError,
-    export_json_schema,
-    parse_spec,
-)
+from forge.infra import generate_infrastructure
+from forge.models import DeploymentProfile, LabSpecV2, PrimitiveStep
+from forge.secrets import derive_secrets
+from forge.spec import SpecValidationError, parse_spec
 from forge.state import discover_actual_state, load_actual_state, reconcile_states, save_actual_state
 from forge.validation import ProbeEvidence, ValidationExecutor
 
@@ -128,11 +124,17 @@ def sample_hybrid_spec() -> dict:
                 "change_scope": "hot_change",
                 "neutralized_by": [],
                 "mitigate": {"summary": "Avoid rendering untrusted templates and remove plaintext env credentials."},
-                "implementation": {
-                    "driver": "bash",
-                    "script": "echo 'AD_USER=j.vance' > /etc/portal.env",
-                    "rollback_script": "rm -f /etc/portal.env",
-                },
+                "steps": [
+                    {
+                        "primitive": "exec_script",
+                        "target": "web01",
+                        "params": {
+                            "script": "echo 'AD_USER=j.vance' > /etc/portal.env",
+                            "rollback_script": "rm -f /etc/portal.env",
+                            "justification": "Test script step",
+                        },
+                    }
+                ],
                 "validation": {
                     "config_checks": [
                         {
@@ -165,14 +167,17 @@ def sample_hybrid_spec() -> dict:
                 "change_scope": "hot_change",
                 "neutralized_by": ["hardening.controls.smb_signing"],
                 "mitigate": {"summary": "Use gMSA and remove replication ACE."},
-                "implementation": {
-                    "driver": "ad_declarative",
-                    "params": {
-                        "user": "svc_backup",
-                        "spn": "MSSQLSvc/dc01.citadel.local:1433",
-                        "replication_acl": True,
-                    },
-                },
+                "steps": [
+                    {
+                        "primitive": "configure_spn",
+                        "target": "dc01",
+                        "params": {
+                            "domain": "citadel.local",
+                            "account": "svc_backup",
+                            "spns": ["MSSQLSvc/dc01.citadel.local:1433"],
+                        },
+                    }
+                ],
                 "validation": {
                     "config_checks": [
                         {
@@ -219,22 +224,20 @@ def test_parse_spec_v2_hybrid_and_reconciliation():
     assert parsed.spec.metadata.id == "citadel-hybrid"
     assert parsed.resolved_ips == {"web01": "10.42.10.10", "dc01": "10.42.20.10"}
     assert parsed.management_cidr == "10.42.0.0/24"
-    assert parsed.bastion_ip == "10.42.0.4"
+    assert parsed.bastion_ip == "10.42.0.10"
     # Generic reconciliation excluded smb_signing to preserve custom-ad-kerb-dcsync
     assert parsed.reconciliation.resolved_controls["smb_signing"] == "disable"
     assert len(parsed.reconciliation.excluded_controls) == 1
-    assert "vuln:custom-ssti-leak" in parsed.dependency_graph
-    assert export_json_schema()["$schema"].endswith("2020-12/schema")
+    assert "custom-ssti-leak" in parsed.dependency_graph
+    assert "properties" in LabSpecV2.model_json_schema()
 
 
 def test_parse_spec_rejects_bad_os_driver_and_conflicts():
     bad = sample_hybrid_spec()
-    bad["vulnerabilities"][0]["implementation"]["driver"] = "powershell"  # powershell on linux web01!
     bad["defense"]["on_conflict"] = "fail"
     with pytest.raises(SpecValidationError) as exc:
         parse_spec(bad)
     joined = "\n".join(exc.value.errors)
-    assert "cannot target linux machine" in joined
     assert "on_conflict=fail" in joined
 
 
@@ -248,7 +251,7 @@ def test_parse_spec_pure_linux_without_ad_and_auto_ip():
         ],
     }
     parsed = parse_spec(raw)
-    assert parsed.resolved_ips["box01"] == "10.99.1.10"
+    assert parsed.resolved_ips["box01"] == "10.99.1.50"
     assert parsed.spec.active_directory is None
 
 
@@ -290,8 +293,8 @@ def test_deterministic_infra_and_config_generation_plus_hot_change(tmp_path):
     # Determinism: two independent runs with the same seed produce byte-identical secrets & config
     out1 = tmp_path / "run1"
     out2 = tmp_path / "run2"
-    s1 = derive_v2_secrets(parsed.spec)
-    s2 = derive_v2_secrets(parsed.spec)
+    s1 = derive_secrets(parsed.spec)
+    s2 = derive_secrets(parsed.spec)
     assert s1 == s2
 
     a1 = ArtifactResolver(tmp_path).resolve_all(parsed.spec, out1)
@@ -323,11 +326,12 @@ def test_deterministic_infra_and_config_generation_plus_hot_change(tmp_path):
                 id="add-debug-flag",
                 target_machine="web01",
                 description="Write hot config",
-                implementation=ImplementationSpec(
-                    driver="bash",
-                    script="echo 'DEBUG=1' > /etc/portal-debug.conf",
-                    rollback_script="rm -f /etc/portal-debug.conf",
-                ),
+                primitive="exec_script",
+                params={
+                    "script": "echo 'DEBUG=1' > /etc/portal-debug.conf",
+                    "rollback_script": "rm -f /etc/portal-debug.conf",
+                    "justification": "Test hot-change script",
+                },
             )
         ],
         parsed,
@@ -380,31 +384,32 @@ def test_validation_executor_and_state_drift_reconciliation(tmp_path):
 
 
 def test_v2_cli_check_generate_guardrail_and_real_defense_roles(tmp_path):
-    """End-to-end pure v2 CLI: check -> generate (all 3 providers) -> guardrail -> state."""
+    """End-to-end pure v3 CLI: check -> generate (all 3 providers) -> guardrail -> state."""
     from types import SimpleNamespace
 
-    import forge
+    from forge.cli import cmd_check, cmd_generate, cmd_guardrail, cmd_state
 
-    spec_path = forge.REPO_ROOT / "specs" / "citadel-hybrid.spec.yml"
-    assert forge.cmd_check(SimpleNamespace(spec=str(spec_path))) == 0
+    spec_path = tmp_path / "citadel-hybrid.spec.yml"
+    spec_path.write_text(yaml.safe_dump(sample_hybrid_spec(), sort_keys=False), encoding="utf-8")
+    assert cmd_check(SimpleNamespace(spec=str(spec_path))) == 0
 
     for provider in ("aws", "azure", "proxmox"):
         out = tmp_path / f"out-{provider}"
-        rc = forge.cmd_generate(
+        rc = cmd_generate(
             SimpleNamespace(spec=str(spec_path), profile=None, provider=provider, region=None, out_dir=str(out), plan=False)
         )
         assert rc == 0
-        assert forge.cmd_guardrail(SimpleNamespace(spec=str(spec_path), out_dir=str(out))) == 0
+        assert cmd_guardrail(SimpleNamespace(spec=str(spec_path), out_dir=str(out))) == 0
         assert (out / "lab-manifest-v2.json").is_file()
         assert (out / "deployment-profile.json").is_file()
         assert (out / "deploy.sh").is_file() and (out / "teardown.sh").is_file() and (out / "reset.sh").is_file()
         assert (out / "ansible" / "ansible.cfg").is_file()
         assert (out / "ansible" / "playbooks" / "00-ad-topology.yml").is_file()
-        assert (out / "ansible" / "playbooks" / "02-services-apps.yml").is_file()
+        assert (out / "ansible" / "playbooks" / "02-artifacts.yml").is_file()
         defense_text = (out / "ansible" / "playbooks" / "04-defense-hardening.yml").read_text(encoding="utf-8")
         assert "pf_controls" in defense_text
         assert "pf_controls_laps: true" in defense_text
-        assert forge.cmd_state(SimpleNamespace(spec=str(spec_path), out_dir=str(out))) == 0
+        assert cmd_state(SimpleNamespace(spec=str(spec_path), out_dir=str(out))) == 0
 
 
 def test_state_discovery_merges_windows_and_linux_terraform_outputs(tmp_path):

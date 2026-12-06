@@ -197,7 +197,7 @@ class ChangeStep(BaseModel):
     primitive: str | None = None
     params: dict[str, Any] = Field(default_factory=dict)
     primitive_steps: list[PrimitiveStep] = Field(default_factory=list)
-    implementation: ImplementationSpec | None = None
+    implementation: dict[str, Any] | None = None
     requires_approval: bool = True
     rollback_hint: str = ""
 

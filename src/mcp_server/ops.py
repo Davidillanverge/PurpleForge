@@ -177,7 +177,7 @@ async def generate(ctx: McpContext, name: str) -> services.GenerateOutcome:
 
 async def design_start(ctx: McpContext, name: str, request: str) -> tuple[AgentRun, str]:
     lab = await _lab(ctx, name)
-    expected = f"specs/{lab.name}.spec.yml"
+    expected = f"generated/{lab.name}/spec.yml"
     if lab.spec_path and lab.spec_path != expected:
         raise McpError(f"the designer writes {expected}; this lab uses {lab.spec_path}")
     full_request = "\n\n".join(x for x in (lab.description, request) if x and x.strip())
@@ -187,9 +187,9 @@ async def design_start(ctx: McpContext, name: str, request: str) -> tuple[AgentR
         f"{verb} LabSpec v2 file `{expected}` for the lab `{lab.name}` (metadata.id MUST be exactly `{lab.name}`; "
         "it is the only file you can write).\n\n"
         f"Request:\n{(full_request.strip() or '(no details given: design a sensible small purple-team lab)')}\n\n"
-        "Before writing anything, read `specs/schema/lab-spec-v2.schema.json` (the exact contract forge "
-        "validates). Vulnerabilities are open-world (no static catalog); declare each vulnerability's "
-        "implementation driver, mitigate.summary, and 3-level validation probes directly in the spec.\n\n"
+        "Refer to `scripts/forge/models.py` (`LabSpecV2`) and `catalog/primitives/` for the exact contract. "
+        "Vulnerabilities are open-world (no static catalog); declare each vulnerability's "
+        "primitive steps, mitigate.summary, and 3-level validation probes directly in the spec.\n\n"
         f"Before finishing, `forge check {expected}` must pass; fix whatever it flags."
     )
     run, _, _ = await _start_run(ctx, name, DESIGNER, f"design lab {lab.name} → {expected} (Claude Code)")

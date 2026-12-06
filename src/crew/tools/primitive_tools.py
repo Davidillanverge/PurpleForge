@@ -41,19 +41,19 @@ class PFListPrimitivesTool(BaseTool):
 
     def _run(self, category: str | None = None, os_family: str | None = None) -> str:
         items = list_primitives(category=category, os_family=os_family, primitives_dir=self._primitives_dir)
-        return json.dumps(
-            [
+        out = []
+        for p in items:
+            d = p if isinstance(p, dict) else p.model_dump()
+            out.append(
                 {
-                    "id": p.id,
-                    "category": p.category,
-                    "os_families": p.os_families,
-                    "description": p.description,
-                    "rollback_supported": p.rollback_supported,
+                    "id": d.get("id"),
+                    "category": d.get("category"),
+                    "os_families": d.get("os_families", []),
+                    "description": d.get("description", ""),
+                    "rollback_supported": d.get("rollback_supported", False),
                 }
-                for p in items
-            ],
-            indent=2,
-        )
+            )
+        return json.dumps(out, indent=2)
 
 
 class GetPrimitiveSchemaInput(BaseModel):
@@ -75,4 +75,6 @@ class PFGetPrimitiveSchemaTool(BaseTool):
         p = get_primitive(primitive_id, primitives_dir=self._primitives_dir)
         if p is None:
             return f"unknown primitive {primitive_id!r}; call list_primitives to see available actions."
+        if isinstance(p, dict):
+            return json.dumps(p, indent=2)
         return p.model_dump_json(indent=2)

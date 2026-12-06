@@ -58,7 +58,7 @@ from crew.toolsets import (
 from db.crypto import SecretCipher
 from db.models import ProviderConfig
 from db.states import ProviderKind
-from forge.spec import DeploymentProfile, LabSpecV2, MachineSpec, NetworkSegment, NetworkSpec, OSSpec
+from forge.models import DeploymentProfile, LabSpecV2, MachineSpec, NetworkSegment, NetworkSpec, OSSpec
 from forge.validation import ProbeEvidence, ValidationExecutor, ValidationReport
 
 from .test_engine_v2 import sample_hybrid_spec
