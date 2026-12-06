@@ -1,8 +1,4 @@
-"""Defense profiles, CIS/STIG baseline mappings, and hardening <-> vulnerability reconciliation.
-
-Replaces the 9 static YAML files previously under ``catalog/defense/`` with one
-concise, typed Python module.
-"""
+"""Defense profiles and hardening <-> vulnerability reconciliation (zero vendor/ansible-lockdown)."""
 
 from __future__ import annotations
 
@@ -38,97 +34,7 @@ PROFILE_DEFAULTS: dict[str, dict[str, Any]] = {
     },
 }
 
-# Baseline -> (role_by_os, tags_by_role) for vendor/ansible-lockdown roles.
-BASELINE_ROLES: dict[str, dict[str, Any]] = {
-    "cis-l1": {
-        "role_by_os": {
-            "windows-server-2019": "Windows-2019-CIS",
-            "windows-server-2022": "Windows-2022-CIS",
-            "windows-server-2025": "Windows-2025-CIS",
-            "windows-10-22h2": "Windows-10-CIS",
-            "windows-11-23h2": "Windows-11-CIS",
-        },
-        "tags_by_role": {
-            "domain-controller": ["level1-domaincontroller"],
-            "member-server": ["level1-memberserver"],
-            "standalone": ["level1-memberserver"],
-            "workstation": ["level1"],
-        },
-    },
-    "cis-l2": {
-        "role_by_os": {
-            "windows-server-2019": "Windows-2019-CIS",
-            "windows-server-2022": "Windows-2022-CIS",
-            "windows-server-2025": "Windows-2025-CIS",
-            "windows-10-22h2": "Windows-10-CIS",
-            "windows-11-23h2": "Windows-11-CIS",
-        },
-        "tags_by_role": {
-            "domain-controller": ["level1-domaincontroller", "level2-domaincontroller"],
-            "member-server": ["level1-memberserver", "level2-memberserver"],
-            "standalone": ["level1-memberserver", "level2-memberserver"],
-            "workstation": ["level1", "level2"],
-        },
-    },
-    "stig": {
-        "role_by_os": {
-            "windows-server-2019": "Windows-2019-STIG",
-            "windows-server-2022": "Windows-2022-STIG",
-            "windows-10-22h2": "Windows-10-STIG",
-            "windows-11-23h2": "Windows-11-STIG",
-        },
-        "tags_by_role": {
-            "domain-controller": ["cat1", "cat2"],
-            "member-server": ["cat1", "cat2"],
-            "standalone": ["cat1", "cat2"],
-            "workstation": ["cat1", "cat2"],
-        },
-    },
-}
-
-# Maps excluded pf_controls keys to ansible-lockdown per-rule skip vars.
-CONTROL_CIS_SKIP_RULES: dict[str, dict[str, tuple[str, list[str]]]] = {
-    "smb_signing": {
-        "windows-server-2019": ("l1", ["win19cis_rule_2_3_8_1", "win19cis_rule_2_3_9_2"]),
-        "windows-server-2022": ("l1", ["win22cis_rule_2_3_8_1", "win22cis_rule_2_3_9_2"]),
-        "windows-server-2025": ("l1", ["win25cis_rule_2_3_8_1", "win25cis_rule_2_3_9_2"]),
-    },
-    "ldap_signing": {
-        "windows-server-2019": ("l1", ["win19cis_rule_2_3_5_5", "win19cis_rule_2_3_11_8"]),
-        "windows-server-2022": ("l1", ["win22cis_rule_2_3_5_5", "win22cis_rule_2_3_11_8"]),
-        "windows-server-2025": ("l1", ["win25cis_rule_2_3_5_5", "win25cis_rule_2_3_11_8"]),
-    },
-    "ntlmv2_only": {
-        "windows-server-2019": ("l1", ["win19cis_rule_2_3_11_7"]),
-        "windows-server-2022": ("l1", ["win22cis_rule_2_3_11_7"]),
-        "windows-server-2025": ("l1", ["win25cis_rule_2_3_11_7"]),
-    },
-    "lsa_protection": {
-        "windows-server-2019": ("l1", ["win19cis_rule_18_4_4"]),
-        "windows-server-2022": ("l1", ["win22cis_rule_18_4_4"]),
-        "windows-server-2025": ("l1", ["win25cis_rule_18_4_4"]),
-    },
-    "disable_llmnr_nbtns_mdns": {
-        "windows-server-2019": ("l1", ["win19cis_rule_18_6_4_1"]),
-        "windows-server-2022": ("l1", ["win22cis_rule_18_6_4_1"]),
-        "windows-server-2025": ("l1", ["win25cis_rule_18_6_4_1"]),
-    },
-}
-
-
-def resolve_cis_skip_vars(baseline: str, distro: str, excluded_controls: list[str]) -> list[str]:
-    if baseline not in ("cis-l1", "cis-l2"):
-        return []
-    allowed_levels = {"l1"} if baseline == "cis-l1" else {"l1", "l2"}
-    skip: list[str] = []
-    for ctrl in excluded_controls:
-        key = ctrl.removeprefix("hardening.controls.")
-        row = (CONTROL_CIS_SKIP_RULES.get(key) or {}).get(distro)
-        if row and row[0] in allowed_levels:
-            for rule in row[1]:
-                if rule not in skip:
-                    skip.append(rule)
-    return skip
+BASELINE_ROLES: dict[str, dict[str, Any]] = {}
 
 
 def _control_is_active(controls: dict[str, Any], key: str, baseline: str) -> bool:

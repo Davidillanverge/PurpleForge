@@ -1,69 +1,8 @@
 {#
-  PurpleForge — defensive-controls playbook (GENERATED, do not edit).
-  Rendered by forge generate. Order (CLAUDE.md): hardening baseline
-  first (so vuln-injection's gaps land in an already-hardened box), then EDR,
-  then the concrete pf_controls toggles, then deception. See
-  .claude/skills/defensive-controls/SKILL.md for why each ansible-lockdown
-  role is invoked via `include_role` with the level tags this project has
-  actually verified (level1-domaincontroller/level1-memberserver/etc., or
-  cat1/cat2/cat3 for STIG) — and why those tags alone are not sufficient:
-  ansible-lockdown documents `--tags`/`--skip-tags` at ansible-playbook
-  invocation time as the actual level-selection mechanism (see
-  vendor/ansible-lockdown/Windows-2022-CIS/README.md's "This is managed using
-  tags" section). `forge generate`'s own console output prints the exact
-  --tags value each baseline needs; a future /deploy orchestrator should pass
-  it through.
+  PurpleForge v3 — native defensive-controls playbook (zero vendor/ansible-lockdown).
+  Order: EDR (pf_defender_av) -> concrete + baseline hardening (pf_controls) -> deception.
 #}
 ---
-{% for g in hardening.groups %}
-- name: "PurpleForge | defensive-controls | hardening baseline ({{ g.os }} via {{ g.role_name }}, tags: {{ g.tags | join(', ') }})"
-  hosts: "{{ g.hosts | join(':') }}"
-  gather_facts: true
-  vars:
-{% for rule in g.skip_rule_vars %}
-    {{ rule }}: false
-{% endfor %}
-{% if not g.skip_rule_vars %}
-    _no_skip_rules_for_this_os: true
-{% endif %}
-    # ansible-lockdown's Windows-*-CIS roles gate on min_ansible_version 2.16, but
-    # their tasks (win_regedit/win_shell/win_security_policy/win_lineinfile/…) all
-    # run on the 2.12.6 that GOAD's AD roles pin — the 2.16 floor is a conservative
-    # upstream policy bump, not a technical dependency. Lower the gate so the CIS
-    # baseline can run under the pin. 2019/2022/2025-CIS read the bare var;
-    # 10/11-CIS read the win{10,11}cis_-prefixed one.
-    min_ansible_version: "2.12.6"
-    win10cis_min_ansible_version: "2.12.6"
-    win11cis_min_ansible_version: "2.12.6"
-    # ansible-lockdown gates ~12 "system-affecting" rules per role behind
-    # win_skip_for_test — rules that sever remote management when you're driving
-    # the host over WinRM with a local admin account (e.g. 2.2.16 "Deny network
-    # logon to Local accounts", firewall/RDP rules). That IS PurpleForge's model
-    # for the whole site.yml, so applying them would break the deploy (and every
-    # re-run). Skip them: you can't harden away the channel you manage over. The
-    # var is generic (not win{XX}cis_-prefixed), so this covers every CIS/STIG role.
-    win_skip_for_test: true
-    # Upstream ansible-lockdown omits `not (win_skip_for_test | bool)` on rule 2.2.22
-    # ("Deny access to this computer from the network: Local account and member of
-    # Administrators group" on Member Servers), which immediately locks Ansible's local
-    # WinRM account out of every domain-joined member server.
-    win19cis_rule_2_2_22: false
-    win22cis_rule_2_2_22: false
-    win25cis_rule_2_2_22: false
-  tasks:
-    - name: "Apply {{ g.role_name }} ({{ g.tags | join(', ') }})"
-      ansible.builtin.include_role:
-        name: "{{ g.role_name }}"
-      tags:
-{% if g.tags %}
-{% for t in g.tags %}
-        - "{{ t }}"
-{% endfor %}
-{% else %}
-        []
-{% endif %}
-{% endfor %}
-
 {% for e in edr %}
 - name: "PurpleForge | defensive-controls | EDR ({{ e.product }}, mode: {{ e.mode }})"
   hosts: "{{ e.targets | join(':') }}"
@@ -82,10 +21,11 @@
     - pf_defender_av
 {% endfor %}
 
-- name: "PurpleForge | defensive-controls | concrete controls (LAPS, LSA protection, SMB/LDAP signing, LLMNR/NBT-NS/mDNS, Protected Users, MSSQL hardening)"
+- name: "PurpleForge | defensive-controls | hardening & controls (baseline={{ baseline }})"
   hosts: "{{ all_target_hosts | join(':') }}"
   gather_facts: false
   vars:
+    pf_controls_baseline_hardening: {{ baseline_enabled }}
     pf_controls_laps: {{ controls.laps }}
     pf_controls_lsa_protection: {{ controls.lsa_protection }}
     pf_controls_smb_signing: {{ controls.smb_signing }}
@@ -94,40 +34,12 @@
     pf_controls_credential_guard: {{ controls.credential_guard }}
     pf_controls_ntlmv2_only: {{ controls.ntlmv2_only }}
     pf_controls_mssql_hardening: {{ controls.mssql_hardening }}
-{% if mssql_hosts %}
-    pf_controls_mssql_hosts:
-{% for h in mssql_hosts %}
-      - "{{ h }}"
-{% endfor %}
-{% else %}
-    pf_controls_mssql_hosts: []
-{% endif %}
+    pf_controls_mssql_hosts: {{ mssql_hosts | tojson }}
     pf_controls_iis_hardening: {{ controls.iis_hardening }}
-{% if iis_hosts %}
-    pf_controls_iis_hosts:
-{% for h in iis_hosts %}
-      - "{{ h }}"
-{% endfor %}
-{% else %}
-    pf_controls_iis_hosts: []
-{% endif %}
-{% if controls.protected_users_group %}
-    pf_controls_protected_users_group:
-{% for u in controls.protected_users_group %}
-      - {{ u }}
-{% endfor %}
-{% else %}
-    pf_controls_protected_users_group: []
-{% endif %}
-{% if dc_hosts %}
-    pf_controls_dc_hosts:
-{% for h in dc_hosts %}
-      - "{{ h }}"
-{% endfor %}
-{% else %}
-    pf_controls_dc_hosts: []
-{% endif %}
-    pf_controls_laps_schema_host: {{ laps_schema_host_yaml }}
+    pf_controls_iis_hosts: {{ iis_hosts | tojson }}
+    pf_controls_protected_users_group: [{{ controls.protected_users_group | join(', ') }}]
+    pf_controls_dc_hosts: {{ dc_hosts | tojson }}
+    pf_controls_laps_schema_host: {{ laps_schema_host | tojson }}
   roles:
     - pf_controls
 
@@ -136,14 +48,7 @@
   hosts: "{{ deception.run_on }}"
   gather_facts: false
   vars:
-{% if deception.honey_accounts %}
-    pf_deception_honey_accounts:
-{% for a in deception.honey_accounts %}
-      - "{{ a }}"
-{% endfor %}
-{% else %}
-    pf_deception_honey_accounts: []
-{% endif %}
+    pf_deception_honey_accounts: {{ deception.honey_accounts | tojson }}
   roles:
     - pf_deception
 {% endif %}

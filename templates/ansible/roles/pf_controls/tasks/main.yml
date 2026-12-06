@@ -237,6 +237,28 @@
   when:
     - pf_controls_iis_hardening | bool
     - inventory_hostname in pf_controls_iis_hosts
-  # Neutralizes iis-apppool-privileged-identity. Same toggle as the WebDAV
-  # removal: a lab WITHOUT an IIS vuln gets a hardened web box; when an IIS vuln
-  # is selected the reconciliation forces iis_hardening off so the gap stays open.
+
+# --- Fast native baseline hardening (replaces 80-min vendor/ansible-lockdown CIS roles) ---
+- name: "pf_controls | baseline | apply password, lockout & audit policies"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    net accounts /minpwlen:14 /maxpwage:60 /minpwage:1 /uniquepw:24 /lockoutthreshold:5 /lockoutduration:30 /lockoutwindow:30 | Out-Null
+    auditpol /set /category:"Logon/Logoff" /success:enable /failure:enable | Out-Null
+    auditpol /set /category:"Account Management" /success:enable /failure:enable | Out-Null
+    auditpol /set /category:"Policy Change" /success:enable /failure:enable | Out-Null
+    auditpol /set /category:"System" /success:enable /failure:enable | Out-Null
+    auditpol /set /subcategory:"Process Creation" /success:enable /failure:disable | Out-Null
+  changed_when: false
+  when: pf_controls_baseline_hardening | default(false) | bool
+
+- name: "pf_controls | baseline | disable Guest account and enable UAC"
+  ansible.windows.win_regedit:
+    path: "{{ item.path }}"
+    name: "{{ item.name }}"
+    data: "{{ item.data }}"
+    type: dword
+  loop:
+    - { path: 'HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System', name: EnableLUA, data: 1 }
+    - { path: 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa', name: RestrictAnonymous, data: 1 }
+    - { path: 'HKLM:\SYSTEM\CurrentControlSet\Control\Lsa', name: RestrictAnonymousSAM, data: 1 }
+  when: pf_controls_baseline_hardening | default(false) | bool

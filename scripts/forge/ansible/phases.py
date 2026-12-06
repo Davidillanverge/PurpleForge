@@ -10,8 +10,7 @@ from typing import Any
 import jinja2
 
 from forge.artifacts import ResolvedArtifact
-from forge.core import REPO_ROOT, TEMPLATES_DIR, yaml_scalar
-from forge.defense import BASELINE_ROLES, resolve_cis_skip_vars
+from forge.core import TEMPLATES_DIR, yaml_scalar
 from forge.models import DeploymentProfile, LabSpecV2, MachineSpec, ParsedSpec
 from forge.primitives import (
     compile_primitive_step,
@@ -22,7 +21,7 @@ from forge.primitives import (
     wrap_block_rescue,
 )
 
-_BUILTIN_WIN_SERVICES: dict[str, str] = {"iis": "iis.yml", "mssql": "mssql.yml"}
+_BUILTIN_WIN_SERVICES: dict[str, str] = {"iis": "iis-install.yml", "mssql": "mssql-install.yml"}
 
 
 def build_env_map(spec: LabSpecV2, secrets: dict[str, Any]) -> dict[str, str]:
@@ -94,7 +93,6 @@ def render_base_windows(spec: LabSpecV2, secrets: dict[str, Any], env_map: dict[
 def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, Any]]:
     plays: list[dict[str, Any]] = []
     services_dst = out_dir / "ansible" / "services"
-    pb_files_dst = out_dir / "ansible" / "playbooks" / "files" / "mssql"
 
     for m in spec.machines:
         for svc in m.services:
@@ -105,11 +103,6 @@ def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, A
                 if src.is_file():
                     services_dst.mkdir(parents=True, exist_ok=True)
                     shutil.copy(src, services_dst / tpl_name)
-                    if key == "mssql":
-                        goad_ini = REPO_ROOT / "vendor" / "GOAD" / "ansible" / "roles" / "mssql" / "files" / "sql_conf.ini.MSSQL_2019.j2"
-                        if goad_ini.is_file():
-                            pb_files_dst.mkdir(parents=True, exist_ok=True)
-                            shutil.copy(goad_ini, pb_files_dst / goad_ini.name)
                     plays.append(
                         {
                             "name": f"PurpleForge | service | {svc.name} -> {m.id}",
@@ -247,27 +240,7 @@ def render_defense_playbook(parsed: ParsedSpec, ad_groups: dict[str, list[str]],
         return False
 
     all_target_hosts = [m.id for m in target_machines]
-    excluded_keys = [c.control for c in parsed.reconciliation.excluded_controls]
-
-    hardening_groups: list[dict[str, Any]] = []
-    bl_cfg = BASELINE_ROLES.get(baseline)
-    if bl_cfg:
-        role_by_os, tags_by_role = bl_cfg["role_by_os"], bl_cfg["tags_by_role"]
-        by_os: dict[str, list[MachineSpec]] = {}
-        for m in target_machines:
-            if m.os.distro in role_by_os:
-                by_os.setdefault(m.os.distro, []).append(m)
-        for distro, mlist in sorted(by_os.items()):
-            tags = list(dict.fromkeys(t for m in mlist for t in tags_by_role.get(m.role, [])))
-            hardening_groups.append(
-                {
-                    "os": distro,
-                    "role_name": role_by_os[distro],
-                    "hosts": [m.id for m in mlist],
-                    "tags": tags,
-                    "skip_rule_vars": resolve_cis_skip_vars(baseline, distro, excluded_keys),
-                }
-            )
+    baseline_enabled = yaml_scalar(baseline != "none")
 
     edr_rendered = []
     for e in spec.defense.edr:
@@ -299,7 +272,8 @@ def render_defense_playbook(parsed: ParsedSpec, ad_groups: dict[str, list[str]],
         return False
     tpl = jinja2.Template(tpl_path.read_text(encoding="utf-8"), keep_trailing_newline=True)
     rendered = tpl.render(
-        hardening={"groups": hardening_groups},
+        baseline=baseline,
+        baseline_enabled=baseline_enabled,
         edr=edr_rendered,
         all_target_hosts=all_target_hosts,
         controls=controls_rendered,

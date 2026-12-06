@@ -1,124 +1,22 @@
 ---
-# PurpleForge — ad-topology playbook.
-# Every role invoked here is reused verbatim from vendor/GOAD/ansible/roles
-# (resolved via generated/<lab>/ansible/ansible.cfg's roles_path) — this file
-# only sequences them against the inventory groups that
-# forge generate produces from lab-manifest.json. Do not copy
-# GOAD's role *content* into templates/ansible/roles/; wrap, don't fork.
-#
-# Order matters: root domain DCs must exist before additional DCs/child
-# domains/member-servers/workstations can join them.
+# PurpleForge v3 — native Active Directory & Windows topology playbook.
+# Zero third-party vendor roles (no GOAD): uses standard ansible.windows.* and
+# community.windows.* modules directly.
 
-- name: PurpleForge | ad-topology | promote root domain controllers
-  hosts: domain_controllers
+- name: PurpleForge | ad-topology | base Windows hostname & RDP
+  hosts: windows
   gather_facts: false
-  pre_tasks:
-    # Azure's azurerm_windows_virtual_machine rejects "Administrator" as
-    # admin_username outright, so every VM's local admin is named
-    # local_admin_username (see forge's WINDOWS_ADMIN_USERNAME)
-    # instead — verified against a real deploy that when win_domain (in the
-    # domain_controller role below) creates a brand-new forest, the domain's
-    # RID-500 "Administrator" account is seeded from THAT local account and
-    # keeps its name, not renamed to "Administrator". GOAD's own
-    # domain_controller role then hardcodes "Administrator" as the member for
-    # the Enterprise Admins/Domain Admins group-membership tasks (and this
-    # repo's own domain_username/lab-report assume "Administrator" too), so
-    # without this rename — done BEFORE domain creation, while it's still a
-    # plain local account rename, not a domain object — those tasks fail with
-    # "Could not find domain user ... named Administrator".
-    # Azure path (verified): the VM's only local admin is local_admin_username
-    # (Azure forbids "Administrator" as admin_username) and there is no enabled
-    # built-in RID-500 to collide with, so a plain rename seeds the new forest's
-    # RID-500 Administrator from it.
-    - name: Rename local admin account to Administrator before forest creation (azure)
-      when: pf_provider | default('azure') != 'proxmox'
-      ansible.windows.win_shell: |
-        if (Get-LocalUser -Name '{{ local_admin_username }}' -ErrorAction SilentlyContinue) {
-          Rename-LocalUser -Name '{{ local_admin_username }}' -NewName 'Administrator'
-        }
-      changed_when: false
-
-    # Proxmox path: the operator-maintained Windows template ships an ENABLED
-    # built-in Administrator (RID-500) with a blank/unknown password, alongside
-    # the cloudbase-init local_admin_username account. The Azure rename then fails
-    # ("the name Administrator is already in use") and, even once freed, DCPromo
-    # exits 94 ("the local Administrator password is blank") because it seeds the
-    # domain Administrator from the machine RID-500 account — NOT from whatever
-    # account merely holds the *name* Administrator. Converge the RID-500 account
-    # to: named 'Administrator', enabled, carrying pf_admin_password. Idempotent.
-    - name: Ensure the RID-500 Administrator has the infra admin password before forest creation (proxmox)
-      when: pf_provider | default('azure') == 'proxmox'
-      ansible.windows.win_shell: |
-        $ErrorActionPreference = 'Stop'
-        # If a NON-RID500 account currently holds the name 'Administrator', free it.
-        $named = Get-LocalUser -Name 'Administrator' -ErrorAction SilentlyContinue
-        if ($named -and $named.SID.Value -notmatch '-500$') {
-          Rename-LocalUser -Name 'Administrator' -NewName '{{ local_admin_username }}'
-        }
-        # Ensure the machine RID-500 account is the one named 'Administrator'.
-        $rid500 = Get-LocalUser | Where-Object { $_.SID.Value -match '-500$' }
-        if ($rid500 -and $rid500.Name -ne 'Administrator') {
-          Rename-LocalUser -Name $rid500.Name -NewName 'Administrator'
-        }
-        # Give it the seed infra admin password (compliant, non-blank) + enable it.
-        $sec = ConvertTo-SecureString '{{ pf_admin_password }}' -AsPlainText -Force
-        Set-LocalUser -Name 'Administrator' -Password $sec -PasswordNeverExpires $true
-        Enable-LocalUser -Name 'Administrator' -ErrorAction SilentlyContinue
-      changed_when: false
-  roles:
-    - common
-    - { role: settings/hostname }
-    - domain_controller
-
-- name: PurpleForge | ad-topology | promote additional DCs in an existing domain
-  hosts: domain_controllers_additional
-  gather_facts: false
-  roles:
-    - common
-    - { role: settings/hostname }
-    - domain_controller_slave
-
-- name: PurpleForge | ad-topology | join child domains (parent-child trust is automatic in AD)
-  hosts: child_domain_controllers
-  gather_facts: false
-  roles:
-    - common
-    - { role: settings/hostname }
-    - child_domain
-
-- name: PurpleForge | ad-topology | establish non-parent-child trusts (external/forest/shortcut)
-  hosts: trust_anchors
-  gather_facts: false
-  roles:
-    - trusts
-
-- name: PurpleForge | ad-topology | join member servers
-  hosts: member_servers
-  gather_facts: false
-  roles:
-    - common
-    - { role: settings/hostname }
-    - member_server
-
-- name: PurpleForge | ad-topology | join workstations
-  hosts: workstations
-  gather_facts: false
-  roles:
-    - common
-    - { role: settings/hostname }
-    - commonwkstn
-
-# role: standalone (workgroup, no AD). Deliberately NOT GOAD's `common` role: it
-# opens RDP only on the firewall's "Domain" profile, which a workgroup host never
-# has, and forces domain DNS. A workgroup host only needs its hostname plus RDP
-# reachable from the lab supernet (i.e. only via the WireGuard bastion — the SG
-# still admits nothing from the internet, invariant #1).
-- name: PurpleForge | ad-topology | configure standalone (workgroup) servers
-  hosts: standalone_servers
-  gather_facts: false
-  roles:
-    - { role: settings/hostname }
   tasks:
+    - name: Set Windows hostname
+      ansible.windows.win_hostname:
+        name: "{{ hostname }}"
+      register: _pf_hostname
+
+    - name: Reboot after hostname change
+      ansible.windows.win_reboot:
+        reboot_timeout: 600
+      when: _pf_hostname.reboot_required | default(false)
+
     - name: Enable Remote Desktop (NLA required)
       ansible.windows.win_regedit:
         path: "{{ item.path }}"
@@ -129,7 +27,7 @@
         - { path: 'HKLM:\System\CurrentControlSet\Control\Terminal Server', name: fDenyTSConnections, data: 0 }
         - { path: 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp', name: UserAuthentication, data: 1 }
 
-    - name: Allow RDP from the lab supernet only (all firewall profiles — a workgroup host has no Domain profile)
+    - name: Allow RDP from lab supernet
       community.windows.win_firewall_rule:
         name: "PurpleForge RDP from lab (TCP-In)"
         localport: 3389
@@ -140,3 +38,115 @@
         profiles: [domain, private, public]
         state: present
         enabled: true
+
+- name: PurpleForge | ad-topology | promote root domain controllers
+  hosts: domain_controllers
+  gather_facts: false
+  tasks:
+    - name: Rename local admin account to Administrator before forest creation (cloud)
+      when: pf_provider | default('aws') != 'proxmox'
+      ansible.windows.win_shell: |
+        if (Get-LocalUser -Name '{{ local_admin_username }}' -ErrorAction SilentlyContinue) {
+          Rename-LocalUser -Name '{{ local_admin_username }}' -NewName 'Administrator'
+        }
+      changed_when: false
+
+    - name: Ensure RID-500 Administrator has infra admin password (proxmox)
+      when: pf_provider | default('aws') == 'proxmox'
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $named = Get-LocalUser -Name 'Administrator' -ErrorAction SilentlyContinue
+        if ($named -and $named.SID.Value -notmatch '-500$') {
+          Rename-LocalUser -Name 'Administrator' -NewName '{{ local_admin_username }}'
+        }
+        $rid500 = Get-LocalUser | Where-Object { $_.SID.Value -match '-500$' }
+        if ($rid500 -and $rid500.Name -ne 'Administrator') {
+          Rename-LocalUser -Name $rid500.Name -NewName 'Administrator'
+        }
+        $sec = ConvertTo-SecureString '{{ pf_admin_password }}' -AsPlainText -Force
+        Set-LocalUser -Name 'Administrator' -Password $sec -PasswordNeverExpires $true
+        Enable-LocalUser -Name 'Administrator' -ErrorAction SilentlyContinue
+      changed_when: false
+
+    - name: Promote root Domain Controller
+      ansible.windows.win_domain:
+        dns_domain_name: "{{ domain_name }}"
+        domain_netbios_name: "{{ netbios_name }}"
+        safe_mode_password: "{{ domain_password }}"
+        install_dns: true
+      register: _pf_dc_promote
+
+    - name: Reboot after DC promotion
+      ansible.windows.win_reboot:
+        reboot_timeout: 900
+        post_reboot_delay: 30
+      when: _pf_dc_promote.reboot_required | default(false)
+
+    - name: Wait for Active Directory Web Services (ADWS)
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        Import-Module ActiveDirectory
+        Get-ADDomain | Out-Null
+      retries: 12
+      delay: 15
+      register: _pf_adws
+      until: _pf_adws.rc == 0
+      changed_when: false
+
+    - name: Configure DNS forwarder
+      when: dns_server_forwarder | default('') | length > 0
+      ansible.windows.win_shell: |
+        $fw = '{{ dns_server_forwarder }}'
+        $existing = (Get-DnsServerForwarder -ErrorAction SilentlyContinue).IPAddress.IPAddressToString
+        if ($existing -notcontains $fw) {
+          Add-DnsServerForwarder -IPAddress $fw -ErrorAction SilentlyContinue
+        }
+      changed_when: false
+
+- name: PurpleForge | ad-topology | promote additional DCs
+  hosts: domain_controllers_additional
+  gather_facts: false
+  tasks:
+    - name: Point DNS to root DC
+      ansible.windows.win_dns_client:
+        adapter_names: "*"
+        dns_servers: ["{{ dns_domain_ip }}"]
+
+    - name: Promote additional Domain Controller
+      ansible.windows.win_domain_controller:
+        dns_domain_name: "{{ domain_name }}"
+        domain_admin_user: "{{ domain_username }}"
+        domain_admin_password: "{{ domain_password }}"
+        safe_mode_password: "{{ domain_password }}"
+        state: domain_controller
+        install_dns: true
+      register: _pf_dc_add
+
+    - name: Reboot after additional DC promotion
+      ansible.windows.win_reboot:
+        reboot_timeout: 900
+        post_reboot_delay: 30
+      when: _pf_dc_add.reboot_required | default(false)
+
+- name: PurpleForge | ad-topology | join member servers and workstations
+  hosts: member_servers:workstations
+  gather_facts: false
+  tasks:
+    - name: Point DNS to domain controller
+      ansible.windows.win_dns_client:
+        adapter_names: "*"
+        dns_servers: ["{{ dns_domain_ip }}"]
+
+    - name: Join Active Directory domain
+      ansible.windows.win_domain_membership:
+        dns_domain_name: "{{ member_domain | default(domain_name) }}"
+        domain_admin_user: "{{ domain_username }}"
+        domain_admin_password: "{{ domain_password }}"
+        state: domain
+      register: _pf_join
+
+    - name: Reboot after domain join
+      ansible.windows.win_reboot:
+        reboot_timeout: 600
+        post_reboot_delay: 15
+      when: _pf_join.reboot_required | default(false)
