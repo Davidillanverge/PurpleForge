@@ -246,7 +246,8 @@ def load_lab_report(repo_root: Path, lab_name: str, provider: str | None = None)
     return LabReport(
         lab_dir=_rel(lab_dir, repo_root),
         report=_first_report_doc(lab_dir, repo_root),
-        validation=_validation_doc(lab_dir, repo_root),
+        # Validation results are integrated directly into Section 10 of lab-report.md.
+        validation=None,
         inventory=None,
         live=_live(lab_dir, repo_root, provider),
     )

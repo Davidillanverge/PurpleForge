@@ -22,15 +22,40 @@ monitor_initial_deploy:
 
 validate_laboratory:
   description: >
-    Execute 3-level live validation for `{lab_id}` (`{spec_rel}`), phase `{phase}`:
-    1. Run `validation_probe` on `{spec_rel}` (phase `{phase}`) to collect deterministic
-       infrastructure, configuration, and scenario evidence.
-    2. For any `unable_to_verify` or complex multi-stage check, run targeted read-only
-       verification commands via `bash` (never mutating infrastructure).
-    3. Return a complete `ValidationReport` with concrete evidence confirming whether each
-       vulnerability is properly configured and exploitable, and whether attack chains and
-       flags are reachable.
+    Execute thorough 3-level live validation for `{lab_id}` (`{spec_rel}`), phase `{phase}`
+    over the active WireGuard tunnel. Port checks alone are NEVER sufficient.
+
+    MANDATORY steps (execute ALL 3 levels via `validation_probe` and read-only `bash` commands):
+    1. **Baseline & Spec Inspection**:
+       - Read `generated/{lab_id}/spec.yml` and `generated/{lab_id}/ansible/inventory/group_vars/all/secrets.yml`
+         (or run `validation_probe` on `{spec_rel}` for phase `{phase}`) to get the exact list of
+         machines, IPs, services, AD OUs/groups/users/passwords/SPNs/ACLs, hardening controls,
+         vulnerabilities, and flags.
+    2. **Level 1 — Infrastructure & Services**:
+       - Verify every host IP is reachable over WireGuard and every required service/port is listening
+         (ADWS/LDAP 389, Kerberos 88, SMB 445, WinRM 5986, HTTP/IIS 80/443, SSH 22, Elastic Agent, Caldera).
+    3. **Level 2 — Configuration, AD & Hardening Verification**:
+       - Verify Active Directory domain promotion, domain join (`PartOfDomain=True` on member servers),
+         all declared OUs, groups, group memberships, SPNs, and ACLs (e.g. via `netexec`, `ldapsearch`,
+         `impacket`, or WinRM PowerShell read-only queries).
+       - Test authentication for declared AD users & service accounts using their derived/explicit passwords
+         and verify consistency with any leaked config files (`web.config`, `.env`, etc.).
+       - Verify defensive controls (SMB signing, LDAP signing, LSA protection, Defender) and flag files.
+    4. **Level 3 — Live Exploitability Proof**:
+       - Actively verify every declared vulnerability and attack-chain stage is technically exploitable
+         (e.g., `curl` against exposed web endpoints/leaked files, `impacket-GetUserSPNs` / `netexec --kerberoasting`
+         for Kerberoastable SPNs, ACL/DACL verification, WinRM/SSH login with harvested credentials,
+         and flag accessibility).
+       - Never mutate infrastructure or leave artifacts behind (read-only verification only).
+
+    STRICT SCORING RULES:
+    - NEVER report `overall_status: "passed"` unless Level 1, Level 2, AND Level 3 checks were
+      actually executed with concrete command output confirming every machine, user/password,
+      service, and vulnerability works.
+    - If ANY service is missing (e.g., IIS not listening), password mismatches, or vulnerability
+      cannot be exploited, mark that check `failed` and set `overall_status` to `failed` or
+      `partially_satisfied` with the exact evidence excerpt.
   expected_output: >
-    A structured ValidationReport JSON with infrastructure, configuration, scenario,
-    per-vulnerability, and per-stage results grounded in real evidence.
+    A structured ValidationReport JSON with concrete command-grounded infrastructure,
+    configuration, scenario/exploitability, per-vulnerability, and per-stage results.
   agent: lab_validator

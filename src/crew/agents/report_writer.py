@@ -444,26 +444,68 @@ def _render_lab_guide_markdown(
                 lines.append(f"- **Targets**: {', '.join(f'`{t}`' for t in v.targets)} · **MITRE**: {', '.join(f'`{t}`' for t in v.mitre_attack) or '—'}")
                 lines.append(f"- **Mitigation**: {v.mitigate.summary}")
                 lines.append("")
+        else:
+            lines.append("*No vulnerabilities or attack chains are declared in `spec.yml`.*")
+            lines.append("")
     else:
         lines.append("*No attack chains or vulnerabilities loaded.*")
         lines.append("")
 
-    # ------------------------------------------------------------------ 10. Validation Status / Diagnosis
-    if evidence.get("validation_report") or evidence.get("monitor_diagnosis") or evidence.get("error") or gaps:
-        lines.append("## 10. Validation Status / Diagnosis")
+    # ------------------------------------------------------------------ 10. Validation Results & Diagnosis
+    vr = evidence.get("validation_report") or evidence.get("final_validation")
+    if vr is None and parsed is not None:
+        # Auto-load persisted validation-final.json when rendering standalone
+        pass
+    diag = evidence.get("monitor_diagnosis")
+    has_diag = isinstance(diag, dict) and diag.get("failure_category") not in (None, "", "none")
+    if vr or has_diag or evidence.get("error") or gaps:
+        lines.append("## 10. Validation Results")
         lines.append("")
         if evidence.get("error"):
             lines.append(f"- **Recorded error**: `{evidence['error']}`")
-        if evidence.get("monitor_diagnosis"):
-            diag = evidence["monitor_diagnosis"]
-            if isinstance(diag, dict):
-                lines.append(f"- **Failure category**: `{diag.get('failure_category')}` · **Root cause**: {diag.get('root_cause')}")
-                if diag.get("suggested_fix"):
-                    lines.append(f"- **Suggested fix**: {diag['suggested_fix']}")
-        if evidence.get("validation_report"):
-            vr = evidence["validation_report"]
-            if isinstance(vr, dict):
-                lines.append(f"- **Overall validation**: `{vr.get('overall_status')}` — {vr.get('summary', '')}")
+        if has_diag and isinstance(diag, dict):
+            lines.append(f"- **Failure category**: `{diag.get('failure_category')}` · **Root cause**: {diag.get('root_cause')}")
+            if diag.get("suggested_fix"):
+                lines.append(f"- **Suggested fix**: {diag['suggested_fix']}")
+        if isinstance(vr, dict):
+            lines.append(f"- **Overall status**: `{vr.get('overall_status', 'unknown')}` — {vr.get('summary', '')}")
+            lines.append("")
+            infra_probes = vr.get("infrastructure") or []
+            if infra_probes:
+                lines.append("### Infrastructure & Service Probes")
+                lines.append("| Probe | Target | Driver | Status | Summary |")
+                lines.append("| :--- | :--- | :--- | :--- | :--- |")
+                for pr in infra_probes:
+                    if isinstance(pr, dict):
+                        lines.append(
+                            f"| `{pr.get('probe_id', '—')}` | `{pr.get('target', '—')}` | `{pr.get('driver', '—')}` "
+                            f"| `{pr.get('status', '—')}` | {str(pr.get('summary', '')).replace('|', '/')} |"
+                        )
+                lines.append("")
+            vuln_res = vr.get("vulnerabilities") or []
+            if vuln_res:
+                lines.append("### Vulnerability Configuration & Exploitability")
+                lines.append("| Vulnerability | Config | Exploitability (Scenario) | Overall |")
+                lines.append("| :--- | :--- | :--- | :--- |")
+                for vres in vuln_res:
+                    if isinstance(vres, dict):
+                        lines.append(
+                            f"| `{vres.get('vulnerability_id', '—')}` | `{vres.get('config_status', '—')}` "
+                            f"| `{vres.get('scenario_status', '—')}` | `{vres.get('overall_status', '—')}` |"
+                        )
+                lines.append("")
+            stage_res = vr.get("stages") or []
+            if stage_res:
+                lines.append("### Attack Chain Stages")
+                lines.append("| Chain | Stage | Status | Detail |")
+                lines.append("| :--- | :--- | :--- | :--- |")
+                for st in stage_res:
+                    if isinstance(st, dict):
+                        lines.append(
+                            f"| `{st.get('chain_id', '—')}` | `{st.get('stage_id', '—')}` "
+                            f"| `{st.get('status', '—')}` | {str(st.get('detail', '')).replace('|', '/')} |"
+                        )
+                lines.append("")
         if gaps:
             lines.append("- **Pending / unverified evidence** (omitted, not invented): " + ", ".join(f"`{g}`" for g in sorted(set(gaps))))
         lines.append("")
@@ -507,7 +549,18 @@ def render_deterministic_report(
 ) -> ReportOutput:
     """Deterministic structured Lab Guide renderer strictly from real lab files & evidence."""
     parsed, secrets, profile, tf_outputs = _load_lab_context(repo_root, lab_id, evidence)
-    sources = sorted(k for k, v in evidence.items() if v is not None)
+    ev = dict(evidence)
+    if repo_root is not None and not ev.get("validation_report") and not ev.get("final_validation"):
+        lab_dir = Path(repo_root) / "generated" / lab_id
+        for fname in ("validation-final.json", "validation-post_deploy.json"):
+            vp = lab_dir / fname
+            if vp.is_file():
+                try:
+                    ev["validation_report"] = json.loads(vp.read_text(encoding="utf-8"))
+                    break
+                except (OSError, ValueError):
+                    pass
+    sources = sorted(k for k, v in ev.items() if v is not None)
     if parsed is not None:
         sources.append("spec.yml")
     if profile is not None:
@@ -515,7 +568,7 @@ def render_deterministic_report(
     if tf_outputs:
         sources.append("terraform-outputs.json")
 
-    markdown, gaps = _render_lab_guide_markdown(report_type, lab_id, evidence, parsed, secrets, profile, tf_outputs)
+    markdown, gaps = _render_lab_guide_markdown(report_type, lab_id, ev, parsed, secrets, profile, tf_outputs)
     lab_name = parsed.spec.metadata.name if parsed else lab_id
     title = f"Lab Guide — {lab_name} ({lab_id})"
 
