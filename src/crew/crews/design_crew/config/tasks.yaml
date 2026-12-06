@@ -10,6 +10,9 @@ design_infrastructure:
     - Windows and/or Linux virtual machines, OS distros, roles, resource hints.
     - Active Directory architecture (if applicable): domains, OUs, DCs, trusts,
       base users, groups, ACLs, and optional deterministic population parameters.
+      If the request specifies a theme or fictional/industry setting, choose a fitting
+      domain FQDN/NetBIOS (e.g., `empire.local`/`EMPIRE`, `hogwarts.local`/`HOGWARTS`)
+      and hostnames so `ctf_designer` can build themed OUs, groups, and users on top.
     - Base services, packages, applications, and infrastructure artifacts.
     - Defense/hardening baseline profile and deployment constraints.
 
@@ -30,12 +33,31 @@ design_ctf_scenario:
     Requirements:
     - Design coherent multi-stage attack chains (initial access -> pivot/lateral movement ->
       privilege escalation -> objective/flags), not isolated random bugs.
+    - **Thematic customization (IMPORTANT)**: If the original request specifies a theme,
+      universe, or industry setting (e.g., Star Wars, Harry Potter, Cyberpunk, Banking,
+      Healthcare, Space Station, etc.):
+      1. Set `theme` to the requested theme name.
+      2. Populate `themed_directory` with realistic, immersive themed Active Directory
+         objects matching the InfraDesign's domain FQDN:
+         - Custom `ous` (e.g. departments/factions — avoid colliding with built-in `CN=Users`,
+           never use `OU=Users,DC=...`, prefer e.g. `OU=Personnel,DC=...` or themed OU names).
+         - Custom `groups` (both organizational/background groups and privileged/delegation
+           groups used in the attack chain).
+         - Custom `users` (valid Windows sAMAccountName <= 20 chars, no spaces: include both
+           realistic themed background/decoy users AND themed service/privileged accounts
+           directly used in the vulnerabilities and attack chains, with appropriate
+           `password_policy`, `groups`, `spns`, `display_name`, and `description`).
+         - Optional `acls` if needed by the narrative.
+      3. Reference these exact themed users, groups, and OUs directly inside
+         `conceptual_vulnerabilities`, `attack_chains`, and `additional_artifacts` so the
+         exploitation path feels cohesive and authentic to the theme.
     - Describe each vulnerability conceptually in `conceptual_vulnerabilities` (targets,
       preconditions, expected_configuration, expected_validation, neutralized_by, mitigation_summary)
       without depending on any predefined vulnerability catalog.
     - List any missing users, groups, services, packages, or ports in `required_infra_additions`
       so architect_crew can incorporate them cleanly.
   expected_output: >
-    A structured CTFDesign JSON object with conceptual_vulnerabilities, ordered attack_chains,
-    flags/objectives, required_infra_additions, and validation_criteria.
+    A structured CTFDesign JSON object with theme, themed_directory (when themed),
+    conceptual_vulnerabilities, ordered attack_chains, flags/objectives,
+    required_infra_additions, and validation_criteria.
   agent: ctf_designer

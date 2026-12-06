@@ -17,6 +17,9 @@ from pydantic import BaseModel, Field
 
 from forge.models import (
     ActiveDirectorySpec,
+    ADAclSpec,
+    ADGroupSpec,
+    ADUserSpec,
     ArtifactSpec,
     AttackChainSpec,
     DefenseSpec,
@@ -61,12 +64,43 @@ class ConceptualVulnerability(BaseModel):
     mitigation_summary: str = ""
 
 
+class ThemedDirectoryAdditions(BaseModel):
+    """Custom themed OUs, groups, users, and ACLs designed by ``ctf_designer`` when a theme is requested."""
+
+    theme: str = ""
+    domain_fqdn: str = ""
+    ous: list[str] = Field(
+        default_factory=list,
+        description="Themed Organizational Units (e.g. 'OU=JediCouncil,DC=empire,DC=local'). Avoid built-in 'OU=Users'.",
+    )
+    groups: list[ADGroupSpec] = Field(
+        default_factory=list,
+        description="Themed AD groups (organizational, delegation, and attack-path groups).",
+    )
+    users: list[ADUserSpec] = Field(
+        default_factory=list,
+        description="Themed AD users and service accounts (both realistic background personas and attack-chain targets).",
+    )
+    acls: list[ADAclSpec] = Field(
+        default_factory=list,
+        description="Optional themed AD ACL entries.",
+    )
+
+
 class CTFDesign(BaseModel):
-    """Structured output of ``ctf_designer`` (coherent attack chains + conceptual vulnerabilities)."""
+    """Structured output of ``ctf_designer`` (coherent attack chains, themed directory personas, and conceptual vulnerabilities)."""
 
     scenario_name: str
     narrative: str
     difficulty: Literal["easy", "medium", "hard", "insane"] = "medium"
+    theme: str = Field(
+        default="",
+        description="Requested theme/setting (e.g. 'Star Wars', 'Hogwarts', 'Banking', 'Cyberpunk'), or empty if unthemed.",
+    )
+    themed_directory: ThemedDirectoryAdditions | None = Field(
+        default=None,
+        description="Custom themed OUs, groups, users, and ACLs created when a theme is requested; referenced in attack chains.",
+    )
     required_infra_additions: list[str] = Field(
         default_factory=list,
         description="Extra users, groups, services, packages, or ports spec_creator must merge into the lab.",

@@ -11,8 +11,9 @@ validate_design_compatibility:
     Checks to perform:
     1. Review the selected defense profile/baseline (`none`, `realistic`, `hardened`; `cis-l1`, `cis-l2`, `stig`, `baseline-controls`) and verify whether
        any control neutralizes a planned vulnerability.
-    2. Verify every target machine, OS family, segment, port, AD domain/user/group, and service
-       required by the attack chains exists (or is listed in `required_infra_additions`).
+    2. Verify every target machine, OS family, segment, port, AD domain/user/group/OU, and service
+       required by the attack chains exists in InfraDesign or in `ctf_design.themed_directory` /
+       `required_infra_additions`.
     3. Use `list_primitives` to confirm the proposed vulnerabilities can be synthesized from
        generic primitives.
     4. Return a structured `DesignValidationReport` with `compatible: true/false`, any
@@ -145,8 +146,14 @@ create_lab_specification:
     1. Keep `generated/{lab_id}/spec.yml` CONCISE (~150-260 lines). Do NOT embed huge inline scripts; use atomic primitives in `vulnerabilities[].steps`.
     2. Use single-quoted strings or escaped `\\` for Windows paths / `DOMAIN\\user`.
     3. Keep the spec 100% independent of Terraform, Ansible, and cloud providers.
-    4. Write `generated/{lab_id}/spec.yml` via `write_file` (or `edit_file` if repairing specific fields from `fix_context`).
-    5. Call `spec_schema_check` on `generated/{lab_id}/spec.yml` and fix EVERY reported error until it returns `schema_ok: true`.
+    4. **Themed Directory Merge (MANDATORY when `ctf_design.themed_directory` is present)**:
+       Set `metadata.theme` to `ctf_design.theme` and merge EVERY custom OU, group, user, and ACL
+       from `ctf_design.themed_directory` into `active_directory.domains[].ous` and
+       `active_directory.principals.{groups,users,acls}`. Ensure every themed user/group/OU
+       referenced by `attack_chains` or `conceptual_vulnerabilities` exists verbatim in
+       `active_directory.principals` (and never use `OU=Users,DC=...`; use themed OU names).
+    5. Write `generated/{lab_id}/spec.yml` via `write_file` (or `edit_file` if repairing specific fields from `fix_context`).
+    6. Call `spec_schema_check` on `generated/{lab_id}/spec.yml` and fix EVERY reported error until it returns `schema_ok: true`.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.
@@ -176,9 +183,12 @@ create_primitive_vulnerabilities:
        `mitigate: {summary: ...}`, `mitre_attack`, `implementation: {driver: "primitives", steps: [...]}`,
        `validation: {config_checks: [...], scenario_checks: [...]}`), author an ordered `steps:`
        list of `{primitive, target, params}`.
-    5. Only use `exec_script` with an explicit `justification` if no typed primitive covers
+    5. When writing primitive `params` (`set_ad_permission`, `configure_spn`, `add_group_member`,
+       `create_file`, etc.), use the EXACT themed usernames, group names, SPNs, and OUs already
+       defined in `generated/{lab_id}/spec.yml`'s `active_directory.principals`.
+    6. Only use `exec_script` with an explicit `justification` if no typed primitive covers
        the operation.
-    6. Update `generated/{lab_id}/spec.yml` keeping the entire file valid against `LabSpecV2`, then call `spec_schema_check` on `generated/{lab_id}/spec.yml` and fix any reported schema error before finishing.
+    7. Update `generated/{lab_id}/spec.yml` keeping the entire file valid against `LabSpecV2`, then call `spec_schema_check` on `generated/{lab_id}/spec.yml` and fix any reported schema error before finishing.
   expected_output: >
     A structured VulnCreationResult listing every synthesized vulnerability, the primitives
     used, and the updated spec_path.
