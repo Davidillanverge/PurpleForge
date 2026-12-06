@@ -1,21 +1,21 @@
 {% extends "base.html" %}
-{% block title %}proveedores{% endblock %}
+{% block title %}providers{% endblock %}
 {% block content %}
 <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
   <h1 class="prompt text-lg">providers --list</h1>
   <div class="flex gap-4 text-xs">
-    <a href="/settings/agents" class="text-cyan-300 hover:underline">→ asignar proveedor por agente</a>
-    <a href="/settings/integrations" class="text-cyan-300 hover:underline">→ integraciones (cloud, telemetría)</a>
+    <a href="/settings/agents" class="text-cyan-300 hover:underline">→ assign provider per agent</a>
+    <a href="/settings/integrations" class="text-cyan-300 hover:underline">→ integrations (cloud, telemetry)</a>
   </div>
 </div>
-<p class="mb-6 max-w-3xl text-term-dim">Configura aquí tus proveedores LLM, API keys, cerebro por defecto y suscripciones CLI.
-  Los agentes usan los proveedores habilitados por orden de prioridad, con failover automático.
-  Las API keys y tokens se cifran en reposo con <span class="text-term-fg">PF_SECRET_KEY</span> y nunca se vuelven a mostrar.</p>
+<p class="mb-6 max-w-3xl text-term-dim">Configure your LLM providers, API keys, default brain, and CLI subscriptions here.
+  Agents use enabled providers in priority order with automatic failover.
+  API keys and tokens are encrypted at rest with <span class="text-term-fg">PF_SECRET_KEY</span> and never shown again.</p>
 
 {% if not cipher_ready %}
 <div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
-  <p class="font-bold">⚠ PF_SECRET_KEY no está configurada en el servidor</p>
-  <p class="mt-1 text-xs">No se pueden guardar API keys cifradas hasta definir <code class="text-term-fg">PF_SECRET_KEY</code> en el entorno (≥ 32 caracteres aleatorios). Genera una clave con:</p>
+  <p class="font-bold">⚠ PF_SECRET_KEY is not configured on the server</p>
+  <p class="mt-1 text-xs">Encrypted API keys cannot be saved until <code class="text-term-fg">PF_SECRET_KEY</code> is set in the environment (≥ 32 random characters). Generate a key with:</p>
   <pre class="mt-2 overflow-x-auto rounded bg-black/40 px-3 py-1.5 text-xs text-term-fg">python3 -c "import secrets; print('PF_SECRET_KEY=' + secrets.token_urlsafe(48))"</pre>
 </div>
 {% endif %}
@@ -24,12 +24,12 @@
 <div class="mb-8 grid gap-6 lg:grid-cols-[1fr_25rem]">
   <section class="panel overflow-x-auto">
     <div class="panel-title flex items-center justify-between">
-      <span>proveedores LLM (base de datos)</span>
-      {% if providers %}<span class="normal-case tracking-normal text-green-300">● prioridad sobre .env</span>
-      {% else %}<span class="normal-case tracking-normal text-term-dim">○ sin configurar (usa .env si existe)</span>{% endif %}
+      <span>LLM providers (database)</span>
+      {% if providers %}<span class="normal-case tracking-normal text-green-300">● overrides .env</span>
+      {% else %}<span class="normal-case tracking-normal text-term-dim">○ not configured (uses .env if present)</span>{% endif %}
     </div>
     <table class="table">
-      <thead><tr><th>prio</th><th>nombre</th><th>tipo</th><th>modelo</th><th>endpoint</th><th>key</th><th></th></tr></thead>
+      <thead><tr><th>prio</th><th>name</th><th>type</th><th>model</th><th>endpoint</th><th>key</th><th></th></tr></thead>
       <tbody id="provider-rows">
         {% for p in providers %}
         <tr class="{{ '' if p.enabled else 'opacity-50' }}">
@@ -38,17 +38,17 @@
           <td>{{ p.kind.value }}</td>
           <td>{{ p.model }}</td>
           <td class="text-term-dim">{{ p.base_url or "default" }}</td>
-          <td>{% if p.has_api_key %}<span class="text-green-300">✓ cifrada</span>{% else %}<span class="text-term-dim">—</span>{% endif %}</td>
+          <td>{% if p.has_api_key %}<span class="text-green-300">✓ encrypted</span>{% else %}<span class="text-term-dim">—</span>{% endif %}</td>
           <td class="whitespace-nowrap text-right">
-            <a class="btn-ghost" href="/settings/providers?edit={{ p.name }}">editar</a>
+            <a class="btn-ghost" href="/settings/providers?edit={{ p.name }}">edit</a>
             <button class="btn-ghost" hx-post="/ui/providers/{{ p.name }}/toggle">{{ "off" if p.enabled else "on" }}</button>
             <button class="btn-ghost" hx-post="/ui/providers/{{ p.name }}/test" hx-target="#test-{{ p.name }}" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button>
-            <button class="btn-danger" hx-post="/ui/providers/{{ p.name }}/delete" hx-confirm="¿Borrar el proveedor {{ p.name }}?">borrar</button>
+            <button class="btn-danger" hx-post="/ui/providers/{{ p.name }}/delete" hx-confirm="Delete provider {{ p.name }}?">delete</button>
           </td>
         </tr>
         <tr><td colspan="7" id="test-{{ p.name }}" class="border-0 p-0"></td></tr>
         {% else %}
-        <tr><td colspan="7" class="py-6 text-center text-term-dim">Añade un proveedor en el panel de la derecha para empezar sin tocar <code>.env</code>.</td></tr>
+        <tr><td colspan="7" class="py-6 text-center text-term-dim">Add a provider on the right panel to get started without editing <code>.env</code>.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -56,18 +56,18 @@
 
   <section class="panel h-fit">
     <div class="panel-title flex items-center justify-between">
-      <span>{{ "editar: " ~ editing.name if editing else "añadir / actualizar" }}</span>
-      {% if editing %}<a href="/settings/providers" class="normal-case tracking-normal text-xs text-term-dim hover:text-term-fg">cancelar</a>{% endif %}
+      <span>{{ "edit: " ~ editing.name if editing else "add / update" }}</span>
+      {% if editing %}<a href="/settings/providers" class="normal-case tracking-normal text-xs text-term-dim hover:text-term-fg">cancel</a>{% endif %}
     </div>
     <form class="space-y-3 p-4" hx-post="/ui/providers">
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label class="label" for="pname">nombre</label>
+          <label class="label" for="pname">name</label>
           <input class="input" id="pname" name="name" required pattern="[a-z][a-z0-9_\-]{0,63}"
             value="{{ editing.name if editing else '' }}" placeholder="openai-main · claude · local">
         </div>
         <div>
-          <label class="label" for="kind">tipo</label>
+          <label class="label" for="kind">type</label>
           <select class="input" id="kind" name="kind">
             {% for k in kinds %}
             <option value="{{ k }}" {% if editing and editing.kind.value == k %}selected{% endif %}>{{ k }}</option>
@@ -76,14 +76,14 @@
         </div>
       </div>
       <div>
-        <label class="label" for="model">modelo</label>
+        <label class="label" for="model">model</label>
         <input class="input" id="model" name="model" required
           value="{{ editing.model if editing else '' }}"
           placeholder="gpt-4o · sonnet · gemini-flash-latest · qwen3:8b">
       </div>
       <div class="grid grid-cols-2 gap-3">
         <div>
-          <label class="label" for="priority">prioridad</label>
+          <label class="label" for="priority">priority</label>
           <input class="input" id="priority" name="priority" type="number" value="{{ editing.priority if editing else 100 }}">
         </div>
         <div>
@@ -93,36 +93,36 @@
         </div>
       </div>
       <div>
-        <label class="label" for="base_url">base url (opcional)</label>
+        <label class="label" for="base_url">base url (optional)</label>
         <input class="input" id="base_url" name="base_url"
           value="{{ editing.base_url or '' if editing else '' }}"
           placeholder="OpenRouter / Groq / vLLM / LM Studio / http://localhost:11434">
-        <p class="mt-1 text-[11px] text-term-dim">Con tipo <code class="text-term-fg">openai</code>, cualquier endpoint compatible con OpenAI funciona indicando su <code class="text-term-fg">base_url</code>.</p>
+        <p class="mt-1 text-[11px] text-term-dim">With type <code class="text-term-fg">openai</code>, any OpenAI-compatible endpoint works by setting its <code class="text-term-fg">base_url</code>.</p>
       </div>
       <div>
         <label class="label" for="api_key">api key</label>
         <input class="input" id="api_key" name="api_key" type="password" autocomplete="off"
-          placeholder="{{ 'vacío = conservar la key guardada' if editing and editing.has_api_key else 'sk-... / AIza... (opcional para ollama/local)' }}"
+          placeholder="{{ 'empty = keep saved key' if editing and editing.has_api_key else 'sk-... / AIza... (optional for ollama/local)' }}"
           {% if not cipher_ready %}disabled{% endif %}>
         {% if editing and editing.has_api_key %}
-        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear_api_key" value="yes"> borrar la key guardada</label>
+        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear_api_key" value="yes"> clear saved key</label>
         {% endif %}
       </div>
       <label class="flex items-center gap-2 text-xs">
-        <input type="checkbox" name="enabled" value="yes" {% if not editing or editing.enabled %}checked{% endif %}> habilitado
+        <input type="checkbox" name="enabled" value="yes" {% if not editing or editing.enabled %}checked{% endif %}> enabled
       </label>
       <div class="flex items-center gap-2">
-        <button class="btn-primary" type="submit">{{ "actualizar proveedor" if editing else "guardar proveedor" }}</button>
-        {% if editing %}<button class="btn-ghost" type="button" hx-post="/ui/providers/{{ editing.name }}/test" hx-target="#test-form" hx-disabled-elt="this">probar <span class="htmx-indicator">…</span></button>{% endif %}
+        <button class="btn-primary" type="submit">{{ "update provider" if editing else "save provider" }}</button>
+        {% if editing %}<button class="btn-ghost" type="button" hx-post="/ui/providers/{{ editing.name }}/test" hx-target="#test-form" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button>{% endif %}
       </div>
       <div id="test-form"></div>
-      <p class="text-[11px] text-term-dim">La key nunca se vuelve a mostrar: se guarda cifrada y solo la usa el servidor.</p>
+      <p class="text-[11px] text-term-dim">The key is never shown again: it is stored encrypted and used only by the server.</p>
     </form>
   </section>
 </div>
 
 {# ── Agent defaults & subscriptions ────────────────────────────────── #}
-<h2 class="mb-3 mt-2 text-xs uppercase tracking-wider text-term-dim">agentes y suscripciones</h2>
+<h2 class="mb-3 mt-2 text-xs uppercase tracking-wider text-term-dim">agents &amp; subscriptions</h2>
 <div class="pf-int-grid mb-8">
   {% for row in agent_rows %}
   {% set i = row.integration %}
@@ -131,9 +131,9 @@
       <span>{{ i.label }}</span>
       <span class="normal-case tracking-normal">
         {% if row.enabled %}<span class="text-green-300">● UI</span>
-        {% elif row.config is not none %}<span class="text-term-dim">○ deshabilitada (usa .env)</span>
+        {% elif row.config is not none %}<span class="text-term-dim">○ disabled (uses .env)</span>
         {% elif row.configured %}<span class="text-cyan-300">● .env</span>
-        {% else %}<span class="text-term-dim">○ sin configurar</span>{% endif %}
+        {% else %}<span class="text-term-dim">○ not configured</span>{% endif %}
       </span>
     </div>
     <form class="space-y-3 p-4" hx-post="/ui/integrations/{{ i.name }}" hx-encoding="multipart/form-data">
@@ -145,14 +145,14 @@
       <div>
         <label class="label flex items-center justify-between" for="{{ fid }}">
           <span>{{ f.label }} <code class="pf-int-env">{{ f.env }}</code></span>
-          {% if fs.source == "ui" %}<span class="pf-int-src pf-int-src-ui">✓ cifrado</span>
+          {% if fs.source == "ui" %}<span class="pf-int-src pf-int-src-ui">✓ encrypted</span>
           {% elif fs.source == "env" %}<span class="pf-int-src pf-int-src-env">.env</span>
           {% else %}<span class="pf-int-src">—</span>{% endif %}
         </label>
         <input class="input" id="{{ fid }}" name="s:{{ f.env }}" type="password" autocomplete="off"
-          placeholder="{{ 'vacío = conservar el guardado' if fs.source == 'ui' else (f.placeholder or '') }}" {% if not cipher_ready %}disabled{% endif %}>
+          placeholder="{{ 'empty = keep saved value' if fs.source == 'ui' else (f.placeholder or '') }}" {% if not cipher_ready %}disabled{% endif %}>
         {% if f.secret and fs.source == "ui" %}
-        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear:{{ f.env }}" value="yes"> borrar el guardado</label>
+        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear:{{ f.env }}" value="yes"> clear saved value</label>
         {% endif %}
         {% if f.help %}<p class="mt-1 text-[11px] text-term-dim">{{ f.help }}</p>{% endif %}
       </div>
@@ -171,11 +171,11 @@
       </div>
       {% endif %}
       {% endfor %}
-      <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="yes" {% if row.config is none or row.config.enabled %}checked{% endif %}> habilitada (sobrescribe .env)</label>
+      <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="yes" {% if row.config is none or row.config.enabled %}checked{% endif %}> enabled (overrides .env)</label>
       <div class="flex flex-wrap items-center gap-2 border-t border-term-line pt-3">
-        <button class="btn-primary" type="submit">guardar</button>
-        {% if i.test %}<button class="btn-ghost" type="button" hx-post="/ui/integrations/{{ i.name }}/test" hx-target="#test-{{ i.name }}" hx-disabled-elt="this">probar <span class="htmx-indicator">…</span></button>{% endif %}
-        {% if row.config is not none %}<button class="btn-danger ml-auto" type="button" hx-post="/ui/integrations/{{ i.name }}/delete" hx-confirm="¿Borrar lo guardado de {{ i.label }}? (vuelve a .env)">borrar</button>{% endif %}
+        <button class="btn-primary" type="submit">save</button>
+        {% if i.test %}<button class="btn-ghost" type="button" hx-post="/ui/integrations/{{ i.name }}/test" hx-target="#test-{{ i.name }}" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button>{% endif %}
+        {% if row.config is not none %}<button class="btn-danger ml-auto" type="button" hx-post="/ui/integrations/{{ i.name }}/delete" hx-confirm="Delete saved settings for {{ i.label }}? (reverts to .env)">delete</button>{% endif %}
       </div>
       <div id="test-{{ i.name }}"></div>
     </form>
@@ -186,13 +186,13 @@
 {# ── .env fallback ──────────────────────────────────────────────────── #}
 <section class="panel overflow-x-auto">
   <div class="panel-title flex items-center justify-between">
-    <span>respaldo desde el entorno (.env / PF_LLM_*)</span>
-    {% if providers %}<span class="normal-case tracking-normal text-term-dim">○ inactivos: se usan los configurados en la UI</span>
-    {% else %}<span class="normal-case tracking-normal text-cyan-300">● en uso como fallback</span>{% endif %}
+    <span>environment fallback (.env / PF_LLM_*)</span>
+    {% if providers %}<span class="normal-case tracking-normal text-term-dim">○ inactive: UI-configured providers take precedence</span>
+    {% else %}<span class="normal-case tracking-normal text-cyan-300">● active as fallback</span>{% endif %}
   </div>
-  {% if env_error %}<div class="px-4 py-3 text-red-200">✗ configuración inválida: {{ env_error }}</div>{% endif %}
+  {% if env_error %}<div class="px-4 py-3 text-red-200">✗ invalid configuration: {{ env_error }}</div>{% endif %}
   <table class="table">
-    <thead><tr><th>orden</th><th>proveedor</th><th>modelo</th><th>endpoint</th><th>key</th><th></th></tr></thead>
+    <thead><tr><th>order</th><th>provider</th><th>model</th><th>endpoint</th><th>key</th><th></th></tr></thead>
     <tbody>
       {% for p in env_rows %}
       <tr>
@@ -200,12 +200,12 @@
         <td class="text-term-fg">{{ p.name }}</td>
         <td>{{ p.model }}</td>
         <td class="text-term-dim">{{ p.endpoint or "default" }}</td>
-        <td>{% if p.key_set is none %}<span class="text-term-dim">n/a</span>{% elif p.key_set %}<span class="text-green-300">✓ en .env</span>{% else %}<span class="text-red-300">✗ falta (se omite)</span>{% endif %}</td>
+        <td>{% if p.key_set is none %}<span class="text-term-dim">n/a</span>{% elif p.key_set %}<span class="text-green-300">✓ in .env</span>{% else %}<span class="text-red-300">✗ missing (skipped)</span>{% endif %}</td>
         <td class="text-right"><button class="btn-ghost" hx-post="/ui/providers/env/{{ p.name }}/test" hx-target="#test-env-{{ p.name }}" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button></td>
       </tr>
       <tr><td colspan="6" id="test-env-{{ p.name }}" class="border-0 p-0"></td></tr>
       {% else %}
-      <tr><td colspan="6" class="py-6 text-center text-term-dim">ninguno en PF_LLM_PROVIDERS</td></tr>
+      <tr><td colspan="6" class="py-6 text-center text-term-dim">none in PF_LLM_PROVIDERS</td></tr>
       {% endfor %}
     </tbody>
   </table>

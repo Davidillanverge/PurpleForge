@@ -1,37 +1,37 @@
 {% extends "base.html" %}
-{% block title %}agentes{% endblock %}
+{% block title %}agents{% endblock %}
 {% block content %}
 <div class="mb-2 flex flex-wrap items-baseline justify-between gap-2">
   <h1 class="prompt text-lg">agents --providers</h1>
-  <a href="/settings/providers" class="text-xs text-cyan-300 hover:underline">→ gestionar proveedores LLM</a>
+  <a href="/settings/providers" class="text-xs text-cyan-300 hover:underline">→ manage LLM providers</a>
 </div>
 <p class="mb-6 max-w-3xl text-term-dim">
-  Asigna un proveedor LLM y opcionalmente un modelo específico a cada agente de CrewAI. Si no se asigna ninguno, el agente usa el pool global; si el modelo se deja vacío, usa el modelo por defecto del proveedor seleccionado.
+  Assign an LLM provider and optionally a specific model to each CrewAI agent. If none is assigned, the agent uses the global pool; if the model is left empty, it uses the selected provider's default model.
 </p>
 
 {% if not provider_names %}
 <div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
-  <p class="font-bold">No hay proveedores LLM configurados</p>
-  <p class="text-xs text-amber-200/80">Añade al menos un proveedor en <a href="/settings/providers" class="underline">proveedores</a> antes de asignar uno a un agente.</p>
+  <p class="font-bold">No LLM providers configured</p>
+  <p class="text-xs text-amber-200/80">Add at least one provider in <a href="/settings/providers" class="underline">providers</a> before assigning one to an agent.</p>
 </div>
 {% endif %}
 
 <form hx-post="/ui/agents/providers" hx-swap="none">
   <section class="panel overflow-x-auto">
     <div class="panel-title flex flex-wrap items-center justify-between gap-2">
-      <span>agentes CrewAI → proveedor y modelo</span>
+      <span>CrewAI agents → provider &amp; model</span>
       <button class="pf-btn-primary pf-btn-xs" type="submit" hx-disabled-elt="this">
-        ✔ Guardar todos los cambios <span class="htmx-indicator">…</span>
+        ✔ Save all changes <span class="htmx-indicator">…</span>
       </button>
     </div>
     <table class="table">
       <thead>
         <tr>
-          <th>agente</th>
-          <th>fase</th>
-          <th>descripción</th>
-          <th>proveedor</th>
-          <th>modelo (opcional)</th>
+          <th>agent</th>
+          <th>phase</th>
+          <th>description</th>
+          <th>provider</th>
+          <th>model (optional)</th>
         </tr>
       </thead>
       <tbody>
@@ -44,8 +44,8 @@
           </td>
           <td class="max-w-md text-xs text-term-dim">{{ a.description }}</td>
           <td>
-            <select class="input pf-agent-select" name="provider:{{ a.name }}" aria-label="proveedor para {{ a.name }}">
-              <option value=""{% if not current %} selected{% endif %}>(pool global)</option>
+            <select class="input pf-agent-select" name="provider:{{ a.name }}" aria-label="provider for {{ a.name }}">
+              <option value=""{% if not current %} selected{% endif %}>(global pool)</option>
               {% for p in providers %}
               <option value="{{ p.name }}"{% if current and current.provider_name == p.name %} selected{% endif %}>{{ p.name }} ({{ p.kind.value }})</option>
               {% endfor %}
@@ -53,7 +53,7 @@
           </td>
           <td>
             <input class="input pf-agent-model" name="model:{{ a.name }}" value="{{ current.model if current and current.model else '' }}"
-                   placeholder="(modelo por defecto del proveedor)" aria-label="modelo para {{ a.name }}">
+                   placeholder="(provider default model)" aria-label="model for {{ a.name }}">
           </td>
         </tr>
         {% endfor %}
@@ -61,10 +61,10 @@
     </table>
     <div class="flex flex-wrap items-center justify-between gap-3 border-t border-term-line px-4 py-3">
       <span class="text-[11px] text-term-dim">
-        Deja el proveedor en <b>(pool global)</b> para quitar la asignación de un agente. Si dejas el modelo vacío, usará el modelo por defecto del proveedor.
+        Leave the provider on <b>(global pool)</b> to clear an agent's assignment. If you leave the model empty, it will use the provider's default model.
       </span>
       <button class="pf-btn-primary" type="submit" hx-disabled-elt="this">
-        ✔ Guardar todos los cambios <span class="htmx-indicator">…</span>
+        ✔ Save all changes <span class="htmx-indicator">…</span>
       </button>
     </div>
   </section>

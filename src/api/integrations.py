@@ -85,7 +85,7 @@ class Integration:
 
 def _req(env: Mapping[str, str], *names: str) -> str | None:
     missing = [n for n in names if not env.get(n)]
-    return f"falta {', '.join(missing)}" if missing else None
+    return f"missing {', '.join(missing)}" if missing else None
 
 
 def _true(value: str | None) -> bool:
@@ -98,15 +98,15 @@ async def _http(method: str, url: str, *, verify: bool = True, **kw: Any) -> htt
 
 
 def _neterr(exc: Exception) -> CheckResult:
-    return CheckResult(False, f"sin conexión: {type(exc).__name__}: {exc}"[:400])
+    return CheckResult(False, f"connection failed: {type(exc).__name__}: {exc}"[:400])
 
 
 async def check_aws(env: Mapping[str, str]) -> CheckResult:
     if not (env.get("AWS_ACCESS_KEY_ID") or env.get("AWS_PROFILE")):
-        return CheckResult(False, "falta AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY (o AWS_PROFILE)")
+        return CheckResult(False, "missing AWS_ACCESS_KEY_ID/AWS_SECRET_ACCESS_KEY (or AWS_PROFILE)")
     aws = shutil.which("aws")
     if aws is None:
-        return CheckResult(False, "el AWS CLI no está en el PATH de este host (deploy.sh también lo necesita)")
+        return CheckResult(False, "AWS CLI is not on this host's PATH (deploy.sh needs it too)")
     child = {k: v for k, v in os.environ.items() if not k.startswith("AWS_")} | {
         k: v for k, v in env.items() if k.startswith("AWS_") and v
     }
@@ -121,13 +121,13 @@ async def check_aws(env: Mapping[str, str]) -> CheckResult:
         proc.kill()
         return CheckResult(False, "aws sts get-caller-identity: timeout")
     text = out.decode(errors="replace").strip()
-    return CheckResult(proc.returncode == 0, (f"identidad: {text}" if proc.returncode == 0 else text)[:400])
+    return CheckResult(proc.returncode == 0, (f"identity: {text}" if proc.returncode == 0 else text)[:400])
 
 
 async def check_azure(env: Mapping[str, str]) -> CheckResult:
     if not env.get("ARM_CLIENT_ID"):
         return CheckResult(
-            False, "sin service principal: deploy.sh usará el login de `az` del host (no comprobable desde aquí)"
+            False, "no service principal: deploy.sh will use the host's `az` login (not checkable from here)"
         )
     if err := _req(env, "ARM_TENANT_ID", "ARM_CLIENT_SECRET", "ARM_SUBSCRIPTION_ID"):
         return CheckResult(False, err)
@@ -144,7 +144,7 @@ async def check_azure(env: Mapping[str, str]) -> CheckResult:
         )
         if tok.status_code != 200:
             detail = tok.json().get("error_description", tok.text) if tok.content else tok.reason_phrase
-            return CheckResult(False, f"login del service principal rechazado: {str(detail).splitlines()[0]}"[:400])
+            return CheckResult(False, f"service principal login rejected: {str(detail).splitlines()[0]}"[:400])
         sub = await _http(
             "GET",
             f"https://management.azure.com/subscriptions/{env['ARM_SUBSCRIPTION_ID']}?api-version=2022-12-01",
@@ -153,8 +153,8 @@ async def check_azure(env: Mapping[str, str]) -> CheckResult:
     except (httpx.HTTPError, ValueError, KeyError) as exc:
         return _neterr(exc)
     if sub.status_code != 200:
-        return CheckResult(False, f"login OK, pero la suscripción no es accesible (HTTP {sub.status_code})")
-    return CheckResult(True, f"suscripción: {sub.json().get('displayName', env['ARM_SUBSCRIPTION_ID'])}")
+        return CheckResult(False, f"login OK, but subscription is not accessible (HTTP {sub.status_code})")
+    return CheckResult(True, f"subscription: {sub.json().get('displayName', env['ARM_SUBSCRIPTION_ID'])}")
 
 
 async def check_proxmox(env: Mapping[str, str]) -> CheckResult:
@@ -169,12 +169,12 @@ async def check_proxmox(env: Mapping[str, str]) -> CheckResult:
             headers={"Authorization": f"PVEAPIToken={env['PROXMOX_VE_API_TOKEN']}"},
         )
     except httpx.HTTPError as exc:
-        hint = " (¿cert self-signed? marca 'insecure')" if "CERTIFICATE" in str(exc).upper() else ""
+        hint = " (self-signed cert? check 'insecure')" if "CERTIFICATE" in str(exc).upper() else ""
         return CheckResult(False, _neterr(exc).message + hint)
     if r.status_code == 401:
-        return CheckResult(False, "token rechazado (HTTP 401): formato user@realm!tokenid=uuid")
+        return CheckResult(False, "token rejected (HTTP 401): format user@realm!tokenid=uuid")
     if r.status_code != 200:
-        return CheckResult(False, f"HTTP {r.status_code} de {url}")
+        return CheckResult(False, f"HTTP {r.status_code} from {url}")
     return CheckResult(True, f"Proxmox VE {r.json().get('data', {}).get('version', '?')}")
 
 
@@ -191,7 +191,7 @@ async def check_elastic(env: Mapping[str, str]) -> CheckResult:
     except ValueError:
         status = "?"
     ok = r.status_code == 200 and str(status).upper() == "HEALTHY"
-    return CheckResult(ok, f"Fleet Server: HTTP {r.status_code}, status {status} (el token se valida al enrolar)")
+    return CheckResult(ok, f"Fleet Server: HTTP {r.status_code}, status {status} (token is validated on enroll)")
 
 
 async def check_cloudflare(env: Mapping[str, str]) -> CheckResult:
@@ -203,21 +203,21 @@ async def check_cloudflare(env: Mapping[str, str]) -> CheckResult:
     except httpx.HTTPError as exc:
         return _neterr(exc)
     if r.status_code != 200:
-        return CheckResult(False, f"team '{team}' no encontrado (HTTP {r.status_code})")
-    return CheckResult(True, f"team '{team}' existe (el service token se valida al enrolar WARP)")
+        return CheckResult(False, f"team '{team}' not found (HTTP {r.status_code})")
+    return CheckResult(True, f"team '{team}' exists (service token is validated on WARP enroll)")
 
 
 async def check_mde(env: Mapping[str, str]) -> CheckResult:
     path = env.get("MDE_WIN_ONBOARDING_PATH")
     if not path:
-        return CheckResult(False, "falta el script de onboarding (súbelo o define MDE_WIN_ONBOARDING_PATH)")
+        return CheckResult(False, "missing onboarding script (upload it or set MDE_WIN_ONBOARDING_PATH)")
     p = Path(path)
     if not p.is_file():
-        return CheckResult(False, f"{path} no es un fichero legible")
+        return CheckResult(False, f"{path} is not a readable file")
     text = p.read_text(encoding="utf-8", errors="replace")
     if "OnboardingInfo" not in text and "Advanced Threat Protection" not in text:
-        return CheckResult(False, "no parece un script de onboarding de Defender (no contiene OnboardingInfo)")
-    return CheckResult(True, f"script de onboarding válido ({len(text)} bytes)")
+        return CheckResult(False, "does not look like a Defender onboarding script (missing OnboardingInfo)")
+    return CheckResult(True, f"valid onboarding script ({len(text)} bytes)")
 
 
 async def check_caldera(env: Mapping[str, str]) -> CheckResult:
@@ -228,19 +228,19 @@ async def check_caldera(env: Mapping[str, str]) -> CheckResult:
         if env.get("PF_CALDERA_API_KEY"):
             r = await _http("GET", f"{base}/api/v2/health", headers={"KEY": env["PF_CALDERA_API_KEY"]})
             if r.status_code == 200:
-                return CheckResult(True, f"Caldera {r.json().get('version', '?')} (API key válida)")
-            return CheckResult(False, f"/api/v2/health: HTTP {r.status_code} (¿API key?)")
+                return CheckResult(True, f"Caldera {r.json().get('version', '?')} (valid API key)")
+            return CheckResult(False, f"/api/v2/health: HTTP {r.status_code} (API key?)")
         r = await _http("GET", base + "/")
     except (httpx.HTTPError, ValueError) as exc:
         return _neterr(exc)
-    note = " — ojo: los hosts del lab lo alcanzan por el túnel, no por esta URL" if "127.0.0.1" in base else ""
-    return CheckResult(r.status_code < 500, f"servidor responde (HTTP {r.status_code}){note}")
+    note = " — note: lab hosts reach it over the tunnel, not via this URL" if "127.0.0.1" in base else ""
+    return CheckResult(r.status_code < 500, f"server responded (HTTP {r.status_code}){note}")
 
 
 async def check_claude_cli(env: Mapping[str, str]) -> CheckResult:
     claude = shutil.which(env.get("PF_CLAUDE_BIN") or "claude")
     if claude is None:
-        return CheckResult(False, "`claude` (Claude Code CLI) no está instalado o no está en el PATH")
+        return CheckResult(False, "`claude` (Claude Code CLI) is not installed or not on PATH")
     try:
         proc = await asyncio.create_subprocess_exec(
             claude, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
@@ -248,14 +248,14 @@ async def check_claude_cli(env: Mapping[str, str]) -> CheckResult:
         out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
         version = out.decode(errors="replace").strip()[:200]
     except (OSError, asyncio.TimeoutError) as exc:
-        return CheckResult(False, f"error al ejecutar `claude --version`: {exc}")
-    return CheckResult(True, f"Claude Code CLI disponible: {version}")
+        return CheckResult(False, f"failed to run `claude --version`: {exc}")
+    return CheckResult(True, f"Claude Code CLI available: {version}")
 
 
 async def check_copilot_cli(env: Mapping[str, str]) -> CheckResult:
     copilot = shutil.which(env.get("PF_COPILOT_BIN") or "copilot")
     if copilot is None:
-        return CheckResult(False, "`copilot` (GitHub Copilot CLI) no está instalado o no está en el PATH")
+        return CheckResult(False, "`copilot` (GitHub Copilot CLI) is not installed or not on PATH")
     try:
         proc = await asyncio.create_subprocess_exec(
             copilot, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
@@ -263,8 +263,8 @@ async def check_copilot_cli(env: Mapping[str, str]) -> CheckResult:
         out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
         version = out.decode(errors="replace").strip()[:200]
     except (OSError, asyncio.TimeoutError) as exc:
-        return CheckResult(False, f"error al ejecutar `copilot --version`: {exc}")
-    return CheckResult(True, f"GitHub Copilot CLI disponible: {version}")
+        return CheckResult(False, f"failed to run `copilot --version`: {exc}")
+    return CheckResult(True, f"GitHub Copilot CLI available: {version}")
 
 
 # --------------------------------------------------------------------------- catalog
@@ -274,13 +274,13 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "aws",
         "AWS",
         "infra",
-        "Terraform apply + backend S3/DynamoDB. Claves explícitas o un perfil del CLI de este host.",
+        "Terraform apply + S3/DynamoDB backend. Explicit keys or a CLI profile on this host.",
         (
             Field("AWS_ACCESS_KEY_ID", "access key id", secret=True, placeholder="AKIA…"),
             Field("AWS_SECRET_ACCESS_KEY", "secret access key", secret=True),
-            Field("AWS_SESSION_TOKEN", "session token", secret=True, help="solo con credenciales temporales (STS/SSO)"),
-            Field("AWS_REGION", "región", placeholder="eu-west-1"),
-            Field("AWS_PROFILE", "perfil", placeholder="(alternativa a las claves)", help="ignorado si hay claves"),
+            Field("AWS_SESSION_TOKEN", "session token", secret=True, help="only for temporary credentials (STS/SSO)"),
+            Field("AWS_REGION", "region", placeholder="eu-west-1"),
+            Field("AWS_PROFILE", "profile", placeholder="(alternative to keys)", help="ignored when keys are set"),
         ),
         runbook="docs/runbooks/AWS-DEPLOY-RUNBOOK.md",
         test=check_aws,
@@ -289,13 +289,13 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "azure",
         "Azure",
         "infra",
-        "Service principal para Terraform (sin `az login`). Vacío = el login de `az` del host.",
+        "Service principal for Terraform (without `az login`). Empty = host's `az` login.",
         (
             Field("ARM_TENANT_ID", "tenant id", placeholder="00000000-…"),
             Field("ARM_SUBSCRIPTION_ID", "subscription id", placeholder="00000000-…"),
             Field("ARM_CLIENT_ID", "client (app) id", placeholder="00000000-…"),
             Field("ARM_CLIENT_SECRET", "client secret", secret=True),
-            Field("PF_TFSTATE_RG", "RG del estado TF", placeholder="(default del harness)"),
+            Field("PF_TFSTATE_RG", "TF state RG", placeholder="(harness default)"),
         ),
         runbook="docs/runbooks/AZURE-DEPLOY-RUNBOOK.md",
         test=check_azure,
@@ -304,18 +304,18 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "proxmox",
         "Proxmox VE",
         "infra",
-        "API token del provider bpg/proxmox + SSH al nodo (subida de snippets cloud-init).",
+        "bpg/proxmox provider API token + SSH to node (cloud-init snippet upload).",
         (
             Field("PROXMOX_VE_ENDPOINT", "endpoint", placeholder="https://pve.example:8006/"),
             Field("PROXMOX_VE_API_TOKEN", "API token", secret=True, placeholder="user@pve!tokenid=uuid"),
-            Field("PROXMOX_VE_INSECURE", "cert self-signed (insecure)", kind="bool"),
-            Field("PROXMOX_VE_SSH_USERNAME", "usuario SSH", placeholder="root"),
+            Field("PROXMOX_VE_INSECURE", "self-signed cert (insecure)", kind="bool"),
+            Field("PROXMOX_VE_SSH_USERNAME", "SSH username", placeholder="root"),
             Field(
                 "PROXMOX_VE_SSH_PRIVATE_KEY",
-                "clave privada SSH",
+                "SSH private key",
                 secret=True,
                 kind="textarea",
-                help="vacío = ssh-agent del host",
+                help="empty = host ssh-agent",
             ),
         ),
         runbook="docs/runbooks/PROXMOX-DEPLOY-RUNBOOK.md",
@@ -325,12 +325,12 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "elastic",
         "Elastic (Fleet)",
         "detect",
-        "telemetry.edr/siem: elastic — enrolamiento de Elastic Agent vía Fleet.",
+        "telemetry.edr/siem: elastic — Elastic Agent enrollment via Fleet.",
         (
             Field("PF_FLEET_URL", "Fleet Server URL", placeholder="https://fleet.example:8220"),
             Field("PF_FLEET_ENROLLMENT_TOKEN", "enrollment token", secret=True),
-            Field("PF_ELASTIC_AGENT_VERSION", "versión del agente", placeholder="9.5.4"),
-            Field("PF_FLEET_INSECURE", "CA self-signed (insecure)", kind="bool"),
+            Field("PF_ELASTIC_AGENT_VERSION", "agent version", placeholder="9.5.4"),
+            Field("PF_FLEET_INSECURE", "self-signed CA (insecure)", kind="bool"),
         ),
         runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
         test=check_elastic,
@@ -339,9 +339,9 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "cloudflare",
         "Cloudflare WARP",
         "detect",
-        "telemetry: cloudflare — enrolamiento de WARP con service token de Zero Trust.",
+        "telemetry: cloudflare — WARP enrollment with Zero Trust service token.",
         (
-            Field("PF_CLOUDFLARE_TEAM", "team", placeholder="mi-team (de mi-team.cloudflareaccess.com)"),
+            Field("PF_CLOUDFLARE_TEAM", "team", placeholder="my-team (from my-team.cloudflareaccess.com)"),
             Field("PF_CLOUDFLARE_ENROLL_CLIENT_ID", "client id", placeholder="….access"),
             Field("PF_CLOUDFLARE_ENROLL_CLIENT_SECRET", "client secret", secret=True),
         ),
@@ -352,12 +352,12 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "mde",
         "Microsoft Defender for Endpoint",
         "detect",
-        "telemetry.edr: microsoft-defender — script de onboarding local de Windows de TU tenant "
-        "(Settings › Endpoints › Onboarding › Windows Server › Local Script). Une los hosts a tu organización real.",
+        "telemetry.edr: microsoft-defender — local Windows onboarding script from YOUR tenant "
+        "(Settings › Endpoints › Onboarding › Windows Server › Local Script). Joins hosts to your real organization.",
         (
             Field(
                 "MDE_WIN_ONBOARDING_SCRIPT",
-                "script de onboarding (.cmd)",
+                "onboarding script (.cmd)",
                 secret=True,
                 kind="file",
                 path_env="MDE_WIN_ONBOARDING_PATH",
@@ -371,23 +371,23 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "caldera",
         "MITRE Caldera",
         "bas",
-        "bas: — servidor Caldera para el beacon sandcat (cloud, o la IP del túnel WireGuard si es Kali local).",
+        "bas: — Caldera server for the sandcat beacon (cloud, or the WireGuard tunnel IP if local Kali).",
         (
-            Field("PF_CALDERA_SERVER", "servidor", placeholder="http://10.11.0.2:8888"),
-            Field("PF_CALDERA_GROUP", "grupo", placeholder="red"),
-            Field("PF_CALDERA_API_KEY", "API key", secret=True, help="solo si la descarga está autenticada"),
+            Field("PF_CALDERA_SERVER", "server", placeholder="http://10.11.0.2:8888"),
+            Field("PF_CALDERA_GROUP", "group", placeholder="red"),
+            Field("PF_CALDERA_API_KEY", "API key", secret=True, help="only if downloads require authentication"),
         ),
         runbook="docs/runbooks/BAS-DEPLOY-RUNBOOK.md",
         test=check_caldera,
     ),
     Integration(
         "general",
-        "Overrides de despliegue",
+        "Deployment overrides",
         "general",
-        "Sobrescriben región/tamaño del spec sin editarlo (invariante: el spec sigue siendo la fuente).",
+        "Override region/size from the spec without editing it (invariant: the spec remains the source of truth).",
         (
-            Field("PF_REGION", "región", placeholder="(la del spec)"),
-            Field("PF_VM_SIZE", "SKU / tipo de VM", placeholder="(auto-sizing: el más barato)"),
+            Field("PF_REGION", "region", placeholder="(from spec)"),
+            Field("PF_VM_SIZE", "SKU / VM size", placeholder="(auto-sizing: cheapest)"),
         ),
     ),
 )
@@ -395,55 +395,55 @@ INTEGRATIONS: tuple[Integration, ...] = (
 AGENT_INTEGRATIONS: tuple[Integration, ...] = (
     Integration(
         "agent_defaults",
-        "Agentes — valores por defecto",
+        "Agents — defaults",
         "agents",
-        "Cerebro predeterminado para las ejecuciones y tiempo máximo de espera de aprobaciones humanas.",
+        "Default brain for runs and maximum wait time for human approvals.",
         (
             Field(
                 "PF_AGENT_BRAIN",
-                "cerebro por defecto",
+                "default brain",
                 placeholder="crewai",
-                help="valores válidos: crewai | claude-subscription | copilot-subscription",
+                help="valid values: crewai | claude-subscription | copilot-subscription",
             ),
             Field(
                 "PF_APPROVAL_TIMEOUT_SECONDS",
-                "timeout de aprobaciones (s)",
+                "approval timeout (s)",
                 placeholder="3600",
-                help="tiempo hasta que una aprobación pendiente caduca (denegada por defecto)",
+                help="time until a pending approval expires (denied by default)",
             ),
         ),
     ),
     Integration(
         "claude_cli",
-        "Claude Code (suscripción)",
+        "Claude Code (subscription)",
         "agents",
-        "Token OAuth (`claude setup-token`) y modelo para ejecutar agentes con tu suscripción Pro/Max sin API key.",
+        "OAuth token (`claude setup-token`) and model to run agents with your Pro/Max subscription without an API key.",
         (
             Field(
                 "CLAUDE_CODE_OAUTH_TOKEN",
                 "OAuth token",
                 secret=True,
-                help="generado con `claude setup-token`; vacío = sesión local de `claude`",
+                help="generated with `claude setup-token`; empty = local `claude` session",
             ),
-            Field("PF_CLAUDE_MODEL", "modelo", placeholder="sonnet"),
-            Field("PF_CLAUDE_WALL_SECONDS", "límite de tiempo (s)", placeholder="7200"),
+            Field("PF_CLAUDE_MODEL", "model", placeholder="sonnet"),
+            Field("PF_CLAUDE_WALL_SECONDS", "time limit (s)", placeholder="7200"),
         ),
         test=check_claude_cli,
     ),
     Integration(
         "copilot_cli",
-        "GitHub Copilot (suscripción)",
+        "GitHub Copilot (subscription)",
         "agents",
-        "Token de GitHub y modelo para ejecutar agentes con tu asiento de GitHub Copilot CLI.",
+        "GitHub token and model to run agents with your GitHub Copilot CLI seat.",
         (
             Field(
                 "COPILOT_GITHUB_TOKEN",
                 "GitHub token",
                 secret=True,
-                help="OAuth o fine-grained PAT; vacío = sesión local de `copilot login`",
+                help="OAuth or fine-grained PAT; empty = local `copilot login` session",
             ),
-            Field("PF_COPILOT_MODEL", "modelo", placeholder="claude-sonnet-4.6"),
-            Field("PF_COPILOT_WALL_SECONDS", "límite de tiempo (s)", placeholder="7200"),
+            Field("PF_COPILOT_MODEL", "model", placeholder="claude-sonnet-4.6"),
+            Field("PF_COPILOT_WALL_SECONDS", "time limit (s)", placeholder="7200"),
         ),
         test=check_copilot_cli,
     ),
@@ -451,8 +451,8 @@ AGENT_INTEGRATIONS: tuple[Integration, ...] = (
 
 BY_NAME: dict[str, Integration] = {i.name: i for i in (*INTEGRATIONS, *AGENT_INTEGRATIONS)}
 GROUP_LABELS = {
-    "infra": "infraestructura",
-    "detect": "DETECT (telemetría)",
+    "infra": "infrastructure",
+    "detect": "DETECT (telemetry)",
     "bas": "BAS",
     "general": "general",
 }
@@ -478,18 +478,18 @@ def check_value(f: Field, value: str) -> str:
     """Single-line fields must stay single-line: they end up in shell env / .pf-proxmox-env."""
     value = value.strip() if f.kind != "textarea" else value.strip("\r\n ") + ("\n" if value.strip() else "")
     if f.kind in ("text", "bool") and ("\n" in value or "\r" in value or "\x00" in value):
-        raise IntegrationInputError(f"{f.label}: no puede contener saltos de línea")
+        raise IntegrationInputError(f"{f.label}: cannot contain line breaks")
     if "\x00" in value:
-        raise IntegrationInputError(f"{f.label}: contiene bytes nulos")
+        raise IntegrationInputError(f"{f.label}: contains null bytes")
     if value and f.env == "PF_AGENT_BRAIN" and value not in ("crewai", "claude-subscription", "copilot-subscription"):
-        raise IntegrationInputError(f"{f.label}: debe ser crewai, claude-subscription o copilot-subscription")
+        raise IntegrationInputError(f"{f.label}: must be crewai, claude-subscription, or copilot-subscription")
     if value and f.env in ("PF_APPROVAL_TIMEOUT_SECONDS", "PF_CLAUDE_WALL_SECONDS", "PF_COPILOT_WALL_SECONDS"):
         try:
             num = float(value)
         except ValueError:
-            raise IntegrationInputError(f"{f.label}: debe ser un número positivo") from None
+            raise IntegrationInputError(f"{f.label}: must be a positive number") from None
         if num <= 0:
-            raise IntegrationInputError(f"{f.label}: debe ser mayor que 0")
+            raise IntegrationInputError(f"{f.label}: must be greater than 0")
     return value
 
 
@@ -715,7 +715,7 @@ async def run_test(session: AsyncSession, tenant: str, name: str, cipher: Secret
     """Test with the EFFECTIVE values (what a deploy would get: UI over .env)."""
     integ = get(name)
     if integ.test is None:
-        return CheckResult(True, "nada que probar: son overrides de despliegue")
+        return CheckResult(True, "nothing to test: these are deployment overrides")
     cfg = await repo.get_integration_config(session, tenant, name)
     overlay = config_env(integ, cfg, cipher, tenant) if cfg is not None and cfg.enabled else {}
     env = apply(os.environ, overlay)
@@ -749,12 +749,12 @@ async def save(
     known = {f.env: f for f in integ.fields}
     for env in [*values, *secrets, *clear_secrets]:
         if env not in known:
-            raise IntegrationInputError(f"{env}: no es un campo de {integ.label}")
+            raise IntegrationInputError(f"{env}: not a field of {integ.label}")
     clean_values: dict[str, str] = {}
     for env, raw in values.items():
         f = known[env]
         if f.secret:
-            raise IntegrationInputError(f"{env} es un secreto: va en 'secrets'")
+            raise IntegrationInputError(f"{env} is a secret: belongs in 'secrets'")
         v = check_value(f, raw or "")
         if f.kind == "bool":
             v = "true" if _true(v) else ""
@@ -764,14 +764,14 @@ async def save(
     for env, raw in secrets.items():
         f = known[env]
         if not f.secret:
-            raise IntegrationInputError(f"{env} no es un secreto: va en 'values'")
+            raise IntegrationInputError(f"{env} is not a secret: belongs in 'values'")
         if not raw:
             continue
         if f.kind == "file" and len(raw.encode("utf-8")) > MAX_FILE_BYTES:
-            raise IntegrationInputError(f"{f.label}: el fichero supera {MAX_FILE_BYTES // 1024} KB")
+            raise IntegrationInputError(f"{f.label}: file exceeds {MAX_FILE_BYTES // 1024} KB")
         clean_secrets[env] = check_value(f, raw) if f.kind != "file" else raw
     if clean_secrets and cipher is None:
-        raise IntegrationInputError("configura PF_SECRET_KEY en el servidor antes de guardar secretos")
+        raise IntegrationInputError("configure PF_SECRET_KEY on the server before saving secrets")
     return await repo.upsert_integration_config(
         session,
         tenant,

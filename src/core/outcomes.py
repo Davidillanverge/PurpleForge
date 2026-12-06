@@ -158,7 +158,7 @@ def validate_outcome(events: Sequence[EventLike], lab_dir: Path | None = None, s
     return Outcome(
         LabState.DEPLOYED,
         f"validation incomplete — {summary.describe()}",
-        error=f"validación incompleta: {summary.describe()}",
+        error=f"validation incomplete: {summary.describe()}",
     )
 
 

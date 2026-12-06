@@ -167,7 +167,7 @@ async def login(
     request: Request, settings: SettingsDep, token: Annotated[str, Form()], next: Annotated[str, Form()] = "/"
 ):
     if user_for_token(token, settings) is None:
-        return render(request, "login.html", None, status_code=401, next=_safe_next(next), error="token inválido")
+        return render(request, "login.html", None, status_code=401, next=_safe_next(next), error="invalid token")
     response = RedirectResponse(_safe_next(next), status_code=303)
     start_session(response, token, secure=request.url.scheme == "https")
     return response
@@ -333,15 +333,15 @@ async def start_lab_creation(
         return flash_response("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()))
     provider = cloud.strip().lower()
     if provider not in ("aws", "azure", "proxmox"):
-        return flash_response("infraestructura cloud inválida (elige aws, azure o proxmox)")
+        return flash_response("invalid cloud provider (choose aws, azure, or proxmox)")
     budget_val: float | None = None
     if budget_alert_usd.strip():
         try:
             budget_val = float(budget_alert_usd.strip())
             if budget_val <= 0:
-                return flash_response("el presupuesto de alerta debe ser mayor que 0")
+                return flash_response("budget alert must be greater than 0")
         except ValueError:
-            return flash_response("presupuesto inválido")
+            return flash_response("invalid budget")
 
     lab = await services.create_lab(
         session,
@@ -397,11 +397,11 @@ async def resume_lab_creation(
 
     phase = start_from_phase.strip().lower()
     if phase not in BUILD_PHASES:
-        return flash_response(f"fase desconocida: {phase}")
+        return flash_response(f"unknown phase: {phase}")
     lab = await repo.get_lab(session, principal.tenant, lab_id)
     avail = resumable_phases(settings.repo_root, lab.name, lab_state=lab.state.value)
     if not avail.get(phase):
-        return flash_response(f"no hay checkpoint guardado para reanudar desde la fase '{phase}'")
+        return flash_response(f"no saved checkpoint to resume from phase '{phase}'")
 
     # On an already deployed/validated lab, dispatch validation/reporting to their dedicated agents
     if lab.state in (LabState.DEPLOYED, LabState.VALIDATED):
@@ -412,7 +412,7 @@ async def resume_lab_creation(
             run = await runner.start(principal, "report-writer", lab_id=lab.id, instructions="current_state")
             return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
         return flash_response(
-            f"el lab está en estado '{lab.state.value}': solo puedes reanudar Validación o Reporting (o usar Modificación en caliente)"
+            f"lab is in state '{lab.state.value}': you can only resume Validation or Reporting (or use Hot Modification)"
         )
 
     ck = load_build_checkpoint(settings.repo_root, lab.name) or {}
@@ -579,7 +579,7 @@ async def start_lab_modify(
     instructions: Annotated[str, Form()] = "",
 ) -> Response:
     if not instructions.strip():
-        return flash_response("describe los cambios que quieres aplicar al laboratorio")
+        return flash_response("describe the changes you want to apply to the lab")
     run = await runner.start(
         principal,
         "lab-manager",
@@ -628,8 +628,8 @@ async def check_lab(
         "partials/forge_result.html",
         principal,
         outcome=outcome,
-        title_ok="✓ check OK — el spec es válido (no se ha escrito nada)",
-        title_fail="✗ check: el spec tiene errores",
+        title_ok="✓ check OK — spec is valid (nothing was written)",
+        title_fail="✗ check: spec has errors",
     )
 
 
@@ -643,8 +643,8 @@ async def generate_lab(
         "partials/forge_result.html",
         principal,
         outcome=outcome,
-        title_ok=f"✓ generado en {outcome.out_dir} ({len(outcome.files)} ficheros)",
-        title_fail="✗ forge generate falló",
+        title_ok=f"✓ generated in {outcome.out_dir} ({len(outcome.files)} files)",
+        title_fail="✗ forge generate failed",
     )
 
 
@@ -658,7 +658,7 @@ async def approve_lab(
     reason: Annotated[str, Form()] = "",
 ):
     if authorized != "yes":
-        return flash_response("marca la confirmación de uso autorizado (invariante #6) para aprobar")
+        return flash_response("check the authorized-use confirmation (invariant #6) to approve")
     note = "authorized-use confirmed (#6)" + (f" — {reason.strip()}" if reason.strip() else "")
     await services.user_transition(session, principal, lab_id, LabState.APPROVED, reason=note)
     return render(
@@ -721,11 +721,11 @@ async def forge_action(
 ) -> Response:
     """No-AI lab operation (validate/deploy/stop/start/teardown) → its live run console."""
     if action not in FORGE_ACTIONS:
-        return flash_response(f"acción desconocida: {action}")
+        return flash_response(f"unknown action: {action}")
     if action == "teardown":
         lab = await repo.get_lab(session, principal.tenant, lab_id)
         if confirm_name.strip() != lab.name:
-            return flash_response(f"escribe el nombre del lab ({lab.name}) para confirmar la destrucción")
+            return flash_response(f"type the lab name ({lab.name}) to confirm teardown")
     run = await jobs.start(principal, lab_id, action)
     return hx_redirect(f"/runs/{run.id}")
 
@@ -820,10 +820,10 @@ async def cancel_run(run_id: uuid.UUID, request: Request, principal: UIPrincipal
         )
     if current.source == "forge":
         return flash_response(
-            "las operaciones forge sin IA no se cancelan a medias (dejarían infraestructura en un estado desconocido)"
+            "no-AI forge operations cannot be cancelled mid-run (they would leave infrastructure in an unknown state)"
         )
     if not await runner.cancel(run_id, tenant=principal.tenant):
-        return flash_response("el run ya no está activo")
+        return flash_response("run is no longer active")
     async with request.app.state.sessionmaker() as s:
         run = await repo.get_run(s, principal.tenant, run_id)
     return render(request, "partials/run_header.html", principal, run=run, active=False)
@@ -868,7 +868,7 @@ async def console_stream(
                 + "</div>"
             )
             if isinstance(item, StreamEnd):
-                tail = '<div id="console-tail" hx-swap-oob="true" class="border-t border-term-line px-4 py-2 text-xs text-term-dim">run terminado</div>'
+                tail = '<div id="console-tail" hx-swap-oob="true" class="border-t border-term-line px-4 py-2 text-xs text-term-dim">run finished</div>'
                 yield format_sse(data=header + tail)
                 yield format_sse(event="end", data="end")
                 return
@@ -936,7 +936,7 @@ async def decide(
     comment: Annotated[str, Form()] = "",
 ):
     if approved not in ("true", "false"):
-        return flash_response("decisión inválida")
+        return flash_response("invalid decision")
     approval = await runner.decide(principal, approval_id, approved=approved == "true", comment=comment.strip() or None)
     return render(request, "partials/approval_card.html", principal, a=approval, lab_names={})
 
@@ -984,19 +984,19 @@ async def save_provider(
     from api.routes.providers import PROVIDER_NAME
 
     if not PROVIDER_NAME.match(name):
-        return flash_response("nombre de proveedor inválido ([a-z][a-z0-9_-]*)")
+        return flash_response("invalid provider name ([a-z][a-z0-9_-]*)")
     cipher = request.app.state.cipher
     kwargs: dict[str, Any] = {}
     if clear_api_key == "yes":
         kwargs["api_key"] = None
     elif api_key:
         if cipher is None:
-            return flash_response("configura PF_SECRET_KEY en el servidor antes de guardar una API key")
+            return flash_response("configure PF_SECRET_KEY on the server before saving an API key")
         kwargs["api_key"] = api_key
     try:
         timeout = float(timeout_seconds) if timeout_seconds.strip() else None
     except ValueError:
-        return flash_response("timeout inválido")
+        return flash_response("invalid timeout")
     await repo.upsert_provider_config(
         session,
         principal.tenant,
@@ -1024,7 +1024,7 @@ async def toggle_provider(name: str, session: SessionDep, principal: UIPrincipal
     try:
         cfg = await repo.get_provider_config(session, principal.tenant, name)
     except repo.NotFound:
-        return flash_response(f"proveedor {name!r} no encontrado")
+        return flash_response(f"provider {name!r} not found")
     await repo.upsert_provider_config(
         session,
         principal.tenant,
@@ -1043,7 +1043,7 @@ async def toggle_provider(name: str, session: SessionDep, principal: UIPrincipal
 @router.post("/ui/providers/{name}/delete")
 async def delete_provider(name: str, session: SessionDep, principal: UIPrincipal) -> Response:
     if not await repo.delete_provider_config(session, principal.tenant, name):
-        return flash_response(f"proveedor {name!r} no encontrado")
+        return flash_response(f"provider {name!r} not found")
     return hx_redirect("/settings/providers")
 
 
@@ -1094,9 +1094,9 @@ async def save_all_agent_providers(
         prov = str(form.get(f"provider:{agent.name}") or "").strip()
         mod = str(form.get(f"model:{agent.name}") or "").strip() or None
         if prov and prov not in valid:
-            return flash_response(f"{agent.name}: proveedor {prov!r} no existe o no está habilitado")
+            return flash_response(f"{agent.name}: provider {prov!r} does not exist or is not enabled")
         if mod and not prov:
-            return flash_response(f"{agent.name}: selecciona un proveedor antes de especificar un modelo")
+            return flash_response(f"{agent.name}: select a provider before specifying a model")
         parsed.append((agent.name, prov, mod))
 
     for agent_name, prov, mod in parsed:
@@ -1121,19 +1121,19 @@ async def save_agent_provider(
     from core.agents_catalog import CREW_AGENTS_BY_NAME
 
     if agent_name not in CREW_AGENTS_BY_NAME:
-        return flash_response(f"agente desconocido: {agent_name}")
+        return flash_response(f"unknown agent: {agent_name}")
     provider_name = provider_name.strip()
     model_val = model.strip() or None
     if provider_name:
         cfg = await repo.list_provider_configs(session, principal.tenant, enabled_only=True)
         valid = {p.name for p in cfg}
         if provider_name not in valid:
-            return flash_response(f"proveedor {provider_name!r} no existe o no está habilitado")
+            return flash_response(f"provider {provider_name!r} does not exist or is not enabled")
         await repo.upsert_agent_provider_mapping(
             session, principal.tenant, agent_name=agent_name, provider_name=provider_name, model=model_val
         )
     elif model_val:
-        return flash_response("selecciona un proveedor antes de especificar un modelo para este agente")
+        return flash_response("select a provider before specifying a model for this agent")
     else:
         await repo.delete_agent_provider_mapping(session, principal.tenant, agent_name)
     return hx_redirect("/settings/agents")
@@ -1170,7 +1170,7 @@ async def save_integration(name: str, request: Request, session: SessionDep, pri
     uploaded file), ``clear:<ENV>`` to drop a stored secret, ``enabled``."""
     integ = integrations.BY_NAME.get(name)
     if integ is None:
-        return flash_response(f"integración desconocida: {name}")
+        return flash_response(f"unknown integration: {name}")
     form = await request.form()
     values: dict[str, str] = {}
     secrets: dict[str, str] = {}
@@ -1181,7 +1181,7 @@ async def save_integration(name: str, request: Request, session: SessionDep, pri
             if hasattr(raw, "read"):  # UploadFile
                 data = await raw.read(integrations.MAX_FILE_BYTES + 1)  # type: ignore[union-attr]
                 if len(data) > integrations.MAX_FILE_BYTES:
-                    return flash_response(f"{f.label}: el fichero supera {integrations.MAX_FILE_BYTES // 1024} KB")
+                    return flash_response(f"{f.label}: file exceeds {integrations.MAX_FILE_BYTES // 1024} KB")
                 text = data.decode("utf-8", errors="replace") if data else ""
             else:
                 text = str(raw or "")
@@ -1211,7 +1211,7 @@ async def save_integration(name: str, request: Request, session: SessionDep, pri
 @router.post("/ui/integrations/{name}/test", response_class=HTMLResponse)
 async def test_integration(name: str, request: Request, session: SessionDep, principal: UIPrincipal):
     if name not in integrations.BY_NAME:
-        return flash_response(f"integración desconocida: {name}")
+        return flash_response(f"unknown integration: {name}")
     result = await integrations.run_test(session, principal.tenant, name, request.app.state.cipher)
     return render(request, "partials/integration_test.html", principal, result=result)
 
@@ -1219,7 +1219,7 @@ async def test_integration(name: str, request: Request, session: SessionDep, pri
 @router.post("/ui/integrations/{name}/delete")
 async def delete_integration(name: str, session: SessionDep, principal: UIPrincipal) -> Response:
     if not await repo.delete_integration_config(session, principal.tenant, name):
-        return flash_response(f"{name}: no hay nada guardado")
+        return flash_response(f"{name}: nothing saved")
     integ = integrations.BY_NAME.get(name)
     redirect = "/settings/providers" if integ and integ.group == "agents" else "/settings/integrations"
     return hx_redirect(redirect)

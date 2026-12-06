@@ -17,7 +17,7 @@ def _one_line(text: str, limit: int = 240) -> str:
 
 def _trim(text: str, limit: int = 3500) -> str:
     s = text.strip()
-    return s if len(s) <= limit else s[: limit - 15] + "\n… (truncado)"
+    return s if len(s) <= limit else s[: limit - 15] + "\n… (truncated)"
 
 
 def _format_task_detail(task_output: Any) -> str:
@@ -55,11 +55,11 @@ def make_step_callback(
                 header = f"↳ tool `{tool}`({_one_line(tool_input, 160)})"
                 detail_parts: list[str] = []
                 if thought:
-                    detail_parts.append(f"Razonamiento:\n{_trim(str(thought), 1000)}")
+                    detail_parts.append(f"Reasoning:\n{_trim(str(thought), 1000)}")
                 if tool_input:
-                    detail_parts.append(f"Entrada ({tool}):\n{_trim(tool_input, 1000)}")
+                    detail_parts.append(f"Input ({tool}):\n{_trim(tool_input, 1000)}")
                 if result:
-                    detail_parts.append(f"Resultado:\n{_trim(str(result), 2000)}")
+                    detail_parts.append(f"Result:\n{_trim(str(result), 2000)}")
                 emitter.emit_sync(
                     EventType.ASSISTANT_MESSAGE,
                     loop=event_loop,
@@ -76,7 +76,7 @@ def make_step_callback(
                 emitter.emit_sync(
                     EventType.ASSISTANT_MESSAGE,
                     loop=event_loop,
-                    content=f"✓ resultado de paso: {_one_line(out_str, 220)}",
+                    content=f"✓ step output: {_one_line(out_str, 220)}",
                     detail=_trim(out_str, 3000) if len(out_str) > 220 else None,
                     phase=phase,
                     phase_status="running",
@@ -132,7 +132,7 @@ def make_task_callback(
             emitter.emit_sync(
                 EventType.ASSISTANT_MESSAGE,
                 loop=event_loop,
-                content=f"✔ tarea completada: {name}",
+                content=f"✔ task completed: {name}",
                 detail=detail or None,
                 phase=phase,
                 phase_status="running",

@@ -40,7 +40,7 @@ def _usage_of(u: dict[str, Any]) -> tuple[int, int]:
 
 class ClaudeSubscriptionBrain(CliBrain):
     name = BRAIN
-    label = "Claude (tu suscripción)"
+    label = "Claude (your subscription)"
     provider_label = PROVIDER_LABEL
 
     @classmethod

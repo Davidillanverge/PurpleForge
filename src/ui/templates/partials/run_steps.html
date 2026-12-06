@@ -4,9 +4,9 @@
 {% for st in steps %}
 <section class="panel mb-4 {{ 'border-green-600/60' if st.ok else ('border-red-600/60' if st.finished else 'border-term-line') }}">
   <div class="panel-title flex flex-wrap items-center gap-2">
-    <span>pasos — <span class="normal-case tracking-normal text-term-fg">{{ st.command }}</span></span>
+    <span>steps — <span class="normal-case tracking-normal text-term-fg">{{ st.command }}</span></span>
     <span class="ml-auto normal-case tracking-normal">
-      {% if not st.finished %}<span class="text-cyan-300 animate-pulse">● en curso</span>
+      {% if not st.finished %}<span class="text-cyan-300 animate-pulse">● running</span>
       {% elif st.ok %}<span class="text-green-300">✔ exit 0</span>
       {% else %}<span class="text-red-300">✗ exit {{ st.exit_code if st.exit_code is not none else "—" }}</span>{% endif %}
     </span>
@@ -20,7 +20,7 @@
         {% elif p.status == "failed" %}<span class="text-red-300">✗</span>
         {% else %}<span class="text-cyan-300 animate-pulse">●</span>{% endif %}
         <span class="{{ 'text-term-fg' if p.status != 'done' else 'text-term-dim' }}">{{ p.title }}</span>
-        {% if p.tasks %}<span class="text-term-dim">· {{ p.plays }} plays · {{ p.tasks }} tareas</span>{% endif %}
+        {% if p.tasks %}<span class="text-term-dim">· {{ p.plays }} plays · {{ p.tasks }} tasks</span>{% endif %}
       </li>
       {% if loop.last and p.status == "running" and (st.current_play or st.current_task) %}
       <li class="pl-4 text-term-dim">
@@ -31,7 +31,7 @@
       {% endfor %}
     </ol>
     {% elif not st.finished %}
-    <div class="text-term-dim">esperando la primera fase…</div>
+    <div class="text-term-dim">waiting for the first phase…</div>
     {% endif %}
 
     {% if st.recap %}
@@ -51,7 +51,7 @@
     </div>
     {% endif %}
     {% if st.warnings %}
-    <details><summary class="cursor-pointer text-amber-300">⚠ {{ st.warnings|length }} aviso{{ "" if st.warnings|length == 1 else "s" }}</summary>
+    <details><summary class="cursor-pointer text-amber-300">⚠ {{ st.warnings|length }} warning{{ "" if st.warnings|length == 1 else "s" }}</summary>
       {% for w in st.warnings[-20:] %}<div class="text-amber-200">{{ w }}</div>{% endfor %}</details>
     {% endif %}
     {% if not st.finished and st.last_lines %}

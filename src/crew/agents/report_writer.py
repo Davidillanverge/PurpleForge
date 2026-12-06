@@ -5,15 +5,15 @@ the lab's real ``spec.yml``, seed-derived secrets, ``deployment-profile.json``,
 ``terraform-outputs.json``, and execution/validation evidence.
 
 Required guide sections (always present):
-1. Resumen del laboratorio
-2. Conexión con el laboratorio (paso a paso)
-3. Arquitectura de red
-4. Infraestructura: máquinas, servicios y cuentas locales
-5. Cuentas de dominio, grupos, OUs y ACLs (con contraseñas)
-6. Defensas y controles
-7. Herramientas de BAS
-8. Herramientas Blue Team
-9. Guía de explotación (walkthrough, mitigación y flags)
+1. Lab Summary
+2. Connecting to the Lab (step by step)
+3. Network Architecture
+4. Infrastructure: Machines, Services & Local Accounts
+5. Domain Accounts, Groups, OUs & ACLs (with passwords)
+6. Defenses & Controls
+7. BAS Tools (Breach & Attack Simulation)
+8. Blue Team Tools (Telemetry, SIEM & Detection)
+9. Exploitation Guide (walkthrough, mitigation & flags)
 """
 
 from __future__ import annotations
@@ -32,15 +32,15 @@ from forge.secrets import derive_secrets
 from forge.spec import load_spec
 
 REQUIRED_SECTIONS = (
-    "1. Resumen del laboratorio",
-    "2. Conexión con el laboratorio",
-    "3. Arquitectura de red",
-    "4. Infraestructura: máquinas, servicios y cuentas locales",
-    "5. Cuentas de dominio, grupos, OUs y ACLs",
-    "6. Defensas y controles",
-    "7. Herramientas de BAS",
-    "8. Herramientas Blue Team",
-    "9. Guía de explotación",
+    "1. Lab Summary",
+    "2. Connecting to the Lab",
+    "3. Network Architecture",
+    "4. Infrastructure: Machines, Services & Local Accounts",
+    "5. Domain Accounts, Groups, OUs & ACLs",
+    "6. Defenses & Controls",
+    "7. BAS Tools (Breach & Attack Simulation)",
+    "8. Blue Team Tools (Telemetry, SIEM & Detection)",
+    "9. Exploitation Guide",
 )
 
 
@@ -111,57 +111,57 @@ def _render_lab_guide_markdown(
     bastion_pub = _extract_bastion_public_ip(tf_outputs)
     gaps: list[str] = [k for k, v in sorted(evidence.items()) if v is None]
     if parsed is None:
-        gaps.append("spec.yml (no encontrado en generated/<lab_id>/spec.yml)")
+        gaps.append("spec.yml (not found at generated/<lab_id>/spec.yml)")
 
     lab_name = spec.metadata.name if spec else lab_id
-    title = f"Guía del Laboratorio — {lab_name} (`{lab_id}`)"
+    title = f"Lab Guide — {lab_name} (`{lab_id}`)"
     lines: list[str] = [f"# {title}", ""]
 
-    # ------------------------------------------------------------------ 1. Resumen
-    lines.append("## 1. Resumen del laboratorio")
+    # ------------------------------------------------------------------ 1. Summary
+    lines.append("## 1. Lab Summary")
     lines.append("")
     lines.append(f"- **Lab ID**: `{lab_id}`")
-    lines.append(f"- **Nombre**: {lab_name}")
+    lines.append(f"- **Name**: {lab_name}")
     if spec and spec.metadata.description:
-        lines.append(f"- **Descripción**: {spec.metadata.description}")
+        lines.append(f"- **Description**: {spec.metadata.description}")
     if spec:
-        lines.append(f"- **Dificultad**: `{spec.metadata.difficulty}` · **Semilla (`seed`)**: `{spec.metadata.seed}`")
+        lines.append(f"- **Difficulty**: `{spec.metadata.difficulty}` · **Seed (`seed`)**: `{spec.metadata.seed}`")
         lines.append(f"- **Spec Hash**: `{parsed.spec_hash[:16]}...`")
     if profile:
         lines.append(
-            f"- **Proveedor / Región**: `{profile.provider}` / `{profile.region}` · "
-            f"**Auto-shutdown**: `{profile.auto_shutdown}` · **Alerta presupuesto**: `${profile.budget_alert_usd:.0f}`"
+            f"- **Provider / Region**: `{profile.provider}` / `{profile.region}` · "
+            f"**Auto-shutdown**: `{profile.auto_shutdown}` · **Budget alert**: `${profile.budget_alert_usd:.0f}`"
         )
     else:
-        lines.append("- **Proveedor / Región**: *pendiente de despliegue (`deployment-profile.json` no generado)*")
+        lines.append("- **Provider / Region**: *pending deployment (`deployment-profile.json` not generated)*")
     status = evidence.get("status") or ("deployed" if bastion_pub else "designed")
-    lines.append(f"- **Estado del run**: `{status}` (`{report_type}`)")
+    lines.append(f"- **Run status**: `{status}` (`{report_type}`)")
     if spec:
         total_flags = sum(len(c.flags) for c in spec.attack_chains)
         lines.append(
-            f"- **Alcance**: {len(spec.machines)} máquina(s), {len(spec.vulnerabilities)} vulnerabilidad(es), "
-            f"{len(spec.attack_chains)} cadena(s) de ataque, {total_flags} flag(s)."
+            f"- **Scope**: {len(spec.machines)} machine(s), {len(spec.vulnerabilities)} vulnerability(ies), "
+            f"{len(spec.attack_chains)} attack chain(s), {total_flags} flag(s)."
         )
     lines.append("")
 
-    # ------------------------------------------------------------------ 2. Conexión
-    lines.append("## 2. Conexión con el laboratorio")
+    # ------------------------------------------------------------------ 2. Connection
+    lines.append("## 2. Connecting to the Lab")
     lines.append("")
-    lines.append("El laboratorio está aislado en modo **`vpn-only`** (ninguna VM interna tiene IP pública). Sigue estos pasos para conectarte:")
+    lines.append("The lab is isolated in **`vpn-only`** mode (no internal VM has a public IP). Follow these steps to connect:")
     lines.append("")
-    lines.append("### Paso 1 — Levantar el túnel WireGuard")
+    lines.append("### Step 1 — Bring up the WireGuard tunnel")
     lines.append("```bash")
     lines.append(f"cd generated/{lab_id}")
-    lines.append("./start.sh   # o si ya está arrancado: sudo wg-quick up ./wg-client.conf")
+    lines.append("./start.sh   # or if already running: sudo wg-quick up ./wg-client.conf")
     lines.append("```")
     if bastion_pub:
-        lines.append(f"- **IP pública del bastión WireGuard**: `{bastion_pub}:51820`")
+        lines.append(f"- **WireGuard bastion public IP**: `{bastion_pub}:51820`")
     else:
-        lines.append("- **IP pública del bastión**: disponible en `terraform-outputs.json` tras ejecutar `./deploy.sh`.")
+        lines.append("- **Bastion public IP**: available in `terraform-outputs.json` after running `./deploy.sh`.")
     if parsed:
-        lines.append(f"- **IP privada del bastión**: `{parsed.bastion_ip}` (subred de gestión `{parsed.management_cidr}`)")
+        lines.append(f"- **Bastion private IP**: `{parsed.bastion_ip}` (management subnet `{parsed.management_cidr}`)")
     lines.append("")
-    lines.append("### Paso 2 — Verificar conectividad hacia las máquinas internas")
+    lines.append("### Step 2 — Verify connectivity to internal machines")
     lines.append("```bash")
     if parsed:
         for m in parsed.spec.machines:
@@ -172,7 +172,7 @@ def _render_lab_guide_markdown(
         lines.append("cat connectivity.json")
     lines.append("```")
     lines.append("")
-    lines.append("### Paso 3 — Acceso administrativo a las máquinas")
+    lines.append("### Step 3 — Administrative access to machines")
     if parsed and sec:
         win_ms = [m for m in parsed.spec.machines if m.os.family == "windows"]
         lin_ms = [m for m in parsed.spec.machines if m.os.family == "linux"]
@@ -180,45 +180,45 @@ def _render_lab_guide_markdown(
             m0 = win_ms[0]
             ip0 = parsed.resolved_ips[m0.id]
             lines.append("```bash")
-            lines.append(f"# RDP a {m0.id} ({ip0}):")
+            lines.append(f"# RDP to {m0.id} ({ip0}):")
             lines.append(f"xfreerdp /v:{ip0} /u:Administrator /p:'{sec.get('admin_password', '')}' /cert:ignore")
-            lines.append(f"# WinRM HTTPS ({WINRM_PORT}) con cuenta de automatización:")
+            lines.append(f"# WinRM HTTPS ({WINRM_PORT}) with automation account:")
             lines.append(f"evil-winrm -i {ip0} -S -P {WINRM_PORT} -u {WINRM_AUTOMATION_USERNAME} -p '{sec.get('ansible_password', '')}'")
             lines.append("```")
         if lin_ms:
             m0 = lin_ms[0]
             ip0 = parsed.resolved_ips[m0.id]
             lines.append("```bash")
-            lines.append(f"# SSH a {m0.id} ({ip0}):")
+            lines.append(f"# SSH to {m0.id} ({ip0}):")
             lines.append(f"ssh {WINDOWS_ADMIN_USERNAME}@{ip0}   # password: {sec.get('linux_ssh_password', '')}")
             lines.append("```")
     lines.append("")
-    lines.append("### Paso 4 — Ciclo de vida (parar, restaurar, destruir)")
+    lines.append("### Step 4 — Lifecycle (stop, reset, destroy)")
     lines.append("```bash")
     lines.append(f"cd generated/{lab_id}")
-    lines.append("./stop.sh                  # Detener VMs para pausar coste")
-    lines.append("./reset.sh --snapshot      # Restaurar al estado limpio pre-ataque")
-    lines.append("./teardown.sh              # Destruir todo hasta coste-cero verificado")
+    lines.append("./stop.sh                  # Stop VMs to pause cost")
+    lines.append("./reset.sh --snapshot      # Restore clean pre-attack state")
+    lines.append("./teardown.sh              # Destroy everything to verified zero-cost")
     lines.append("```")
     lines.append("")
 
-    # ------------------------------------------------------------------ 3. Arquitectura de red
-    lines.append("## 3. Arquitectura de red")
+    # ------------------------------------------------------------------ 3. Network Architecture
+    lines.append("## 3. Network Architecture")
     lines.append("")
     if parsed:
         net = parsed.spec.network
-        lines.append(f"- **Aislamiento**: `{net.isolation}`")
-        lines.append(f"- **Supernet**: `{net.supernet}` · **Gestión (Bastión)**: `{parsed.management_cidr}` (`{parsed.bastion_ip}`)")
+        lines.append(f"- **Isolation**: `{net.isolation}`")
+        lines.append(f"- **Supernet**: `{net.supernet}` · **Management (Bastion)**: `{parsed.management_cidr}` (`{parsed.bastion_ip}`)")
         lines.append("")
-        lines.append("### Segmentos de red")
-        lines.append("| Segmento | CIDR | VLAN | Propósito |")
+        lines.append("### Network segments")
+        lines.append("| Segment | CIDR | VLAN | Purpose |")
         lines.append("| :--- | :--- | :--- | :--- |")
         for seg in net.segments:
             lines.append(f"| `{seg.id}` | `{seg.cidr}` | `{seg.vlan_id or '—'}` | {seg.purpose} |")
         lines.append("")
         if net.routing_rules:
-            lines.append("### Reglas de enrutamiento / firewall inter-segmento")
-            lines.append("| Origen | Destino | Protocolo | Puertos permitidos | Puertos denegados | Descripción |")
+            lines.append("### Inter-segment routing / firewall rules")
+            lines.append("| Source | Destination | Protocol | Allowed ports | Denied ports | Description |")
             lines.append("| :--- | :--- | :--- | :--- | :--- | :--- |")
             for r in net.routing_rules:
                 allow = ", ".join(str(p) for p in r.allowed_ports) or "—"
@@ -226,15 +226,15 @@ def _render_lab_guide_markdown(
                 lines.append(f"| `{r.from_segment}` | `{r.to_segment}` | `{r.protocol}` | `{allow}` | `{deny}` | {r.description or '—'} |")
             lines.append("")
     else:
-        lines.append("*No hay spec cargado para detallar la red.*")
+        lines.append("*No spec loaded to detail the network.*")
         lines.append("")
 
-    # ------------------------------------------------------------------ 4. Infraestructura
-    lines.append("## 4. Infraestructura: máquinas, servicios y cuentas locales")
+    # ------------------------------------------------------------------ 4. Infrastructure
+    lines.append("## 4. Infrastructure: Machines, Services & Local Accounts")
     lines.append("")
     if parsed:
-        lines.append("### Máquinas")
-        lines.append("| Máquina | IP | SO | Rol | Segmento | Dominio | Servicios (puertos) |")
+        lines.append("### Machines")
+        lines.append("| Machine | IP | OS | Role | Segment | Domain | Services (ports) |")
         lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
         for m in parsed.spec.machines:
             svcs = ", ".join(
@@ -245,12 +245,12 @@ def _render_lab_guide_markdown(
             )
         lines.append("")
         if sec:
-            lines.append("### Credenciales de administración / automatización")
-            lines.append("| Cuenta | Uso | Contraseña |")
+            lines.append("### Administration / automation credentials")
+            lines.append("| Account | Usage | Password |")
             lines.append("| :--- | :--- | :--- |")
-            lines.append(f"| `Administrator` | Administrador Windows / Dominio | `{sec.get('admin_password', '')}` |")
-            lines.append(f"| `{WINRM_AUTOMATION_USERNAME}` | Cuenta WinRM de Ansible | `{sec.get('ansible_password', '')}` |")
-            lines.append(f"| `{WINDOWS_ADMIN_USERNAME}` | Cuenta SSH Linux | `{sec.get('linux_ssh_password', '')}` |")
+            lines.append(f"| `Administrator` | Windows / Domain Administrator | `{sec.get('admin_password', '')}` |")
+            lines.append(f"| `{WINRM_AUTOMATION_USERNAME}` | Ansible WinRM Account | `{sec.get('ansible_password', '')}` |")
+            lines.append(f"| `{WINDOWS_ADMIN_USERNAME}` | Linux SSH Account | `{sec.get('linux_ssh_password', '')}` |")
             lines.append("")
         local_rows = []
         for m in parsed.spec.machines:
@@ -261,37 +261,37 @@ def _render_lab_guide_markdown(
                 grps = ", ".join(u.groups) or "—"
                 local_rows.append(f"| `{m.id}` | `{u.username}` | `{pw}` | `{u.password_policy}` | {grps} |")
         if local_rows:
-            lines.append("### Cuentas locales por máquina")
-            lines.append("| Máquina | Usuario | Contraseña | Política | Grupos |")
+            lines.append("### Local accounts per machine")
+            lines.append("| Machine | Username | Password | Policy | Groups |")
             lines.append("| :--- | :--- | :--- | :--- | :--- |")
             lines.extend(local_rows)
             lines.append("")
     else:
-        lines.append("*No hay máquinas registradas en el spec.*")
+        lines.append("*No machines recorded in the spec.*")
         lines.append("")
 
     # ------------------------------------------------------------------ 5. Active Directory
-    lines.append("## 5. Cuentas de dominio, grupos, OUs y ACLs")
+    lines.append("## 5. Domain Accounts, Groups, OUs & ACLs")
     lines.append("")
     if parsed and parsed.spec.active_directory:
         ad = parsed.spec.active_directory
         for d in ad.domains:
-            trust_str = f"{d.trust.type} ({d.trust.direction}) → `{d.trust.target}`" if d.trust else "Ninguno"
-            lines.append(f"### Dominio `{d.fqdn}` (NetBIOS: `{d.netbios}` · Nivel funcional: `{d.functional_level}` · Trust: {trust_str})")
+            trust_str = f"{d.trust.type} ({d.trust.direction}) → `{d.trust.target}`" if d.trust else "None"
+            lines.append(f"### Domain `{d.fqdn}` (NetBIOS: `{d.netbios}` · Functional level: `{d.functional_level}` · Trust: {trust_str})")
             if d.ous:
                 lines.append("- **OUs**: " + ", ".join(f"`{ou}`" for ou in d.ous))
             lines.append("")
         if ad.principals.groups:
-            lines.append("### Grupos de dominio")
-            lines.append("| Grupo | Dominio | OU | Miembros | Descripción |")
+            lines.append("### Domain groups")
+            lines.append("| Group | Domain | OU | Members | Description |")
             lines.append("| :--- | :--- | :--- | :--- | :--- |")
             for g in ad.principals.groups:
                 mems = ", ".join(f"`{x}`" for x in g.members) or "—"
                 lines.append(f"| `{g.name}` | `{g.domain}` | `{g.ou or '—'}` | {mems} | {g.description or '—'} |")
             lines.append("")
         if ad.principals.users:
-            lines.append("### Usuarios de dominio (con contraseñas)")
-            lines.append("| Usuario | Contraseña | Política | Grupos | SPNs | Flags AD | OU |")
+            lines.append("### Domain users (with passwords)")
+            lines.append("| Username | Password | Policy | Groups | SPNs | AD Flags | OU |")
             lines.append("| :--- | :--- | :--- | :--- | :--- | :--- | :--- |")
             for u in ad.principals.users:
                 pw = sec.get("ad_users", {}).get(f"{u.domain}\\{u.username}", "—")
@@ -308,36 +308,36 @@ def _render_lab_guide_markdown(
                 )
             lines.append("")
         if ad.principals.acls:
-            lines.append("### ACLs declaradas")
-            lines.append("| Principal | Destino | Permisos |")
+            lines.append("### Declared ACLs")
+            lines.append("| Principal | Target | Rights |")
             lines.append("| :--- | :--- | :--- |")
             for a in ad.principals.acls:
                 lines.append(f"| `{a.principal}` | `{a.target}` | `{', '.join(a.rights)}` |")
             lines.append("")
     else:
-        lines.append("*Este laboratorio no incluye Active Directory (entorno workgroup / Linux).*")
+        lines.append("*This lab does not include Active Directory (workgroup / Linux environment).*")
         lines.append("")
 
-    # ------------------------------------------------------------------ 6. Defensas y Controles
-    lines.append("## 6. Defensas y controles")
+    # ------------------------------------------------------------------ 6. Defenses & Controls
+    lines.append("## 6. Defenses & Controls")
     lines.append("")
     if parsed:
         d = parsed.spec.defense
         recon = parsed.reconciliation
-        lines.append(f"- **Perfil defensivo**: `{d.profile}` · **Baseline**: `{d.hardening.baseline}` · **Política de conflictos**: `{d.on_conflict}`")
+        lines.append(f"- **Defensive profile**: `{d.profile}` · **Baseline**: `{d.hardening.baseline}` · **Conflict policy**: `{d.on_conflict}`")
         lines.append("")
         if recon.resolved_controls:
-            lines.append("### Controles efectivos (`pf_controls`)")
+            lines.append("### Effective controls (`pf_controls`)")
             scalar_controls = {k: v for k, v in sorted(recon.resolved_controls.items()) if not isinstance(v, dict)}
             nested_controls = {k: v for k, v in sorted(recon.resolved_controls.items()) if isinstance(v, dict)}
             if scalar_controls:
-                lines.append("| Control | Estado / Valor |")
+                lines.append("| Control | Status / Value |")
                 lines.append("| :--- | :--- |")
                 for k, v in scalar_controls.items():
                     lines.append(f"| `{k}` | `{v}` |")
                 lines.append("")
             for k, sub in nested_controls.items():
-                lines.append(f"#### Política detallada: `{k}`")
+                lines.append(f"#### Detailed policy: `{k}`")
                 for sub_k, sub_v in sub.items():
                     if isinstance(sub_v, dict):
                         pairs = ", ".join(f"`{ik}={iv}`" for ik, iv in sub_v.items())
@@ -346,78 +346,78 @@ def _render_lab_guide_markdown(
                         lines.append(f"- **{sub_k}**: `{sub_v}`")
                 lines.append("")
         if recon.excluded_controls:
-            lines.append("### Controles excluidos por reconciliación (para preservar vulnerabilidades)")
+            lines.append("### Controls excluded by reconciliation (to preserve vulnerabilities)")
             for c in recon.excluded_controls:
-                lines.append(f"- `{c.control}` (por `{c.vulnerability_id}`): {c.detail}")
+                lines.append(f"- `{c.control}` (for `{c.vulnerability_id}`): {c.detail}")
             lines.append("")
         if d.edr:
-            lines.append("### EDR configurado")
+            lines.append("### Configured EDR")
             for e in d.edr:
                 settings_str = ", ".join(f"`{sk}={sv}`" for sk, sv in (e.settings or {}).items()) if isinstance(e.settings, dict) else f"`{e.settings}`"
-                lines.append(f"- **`{e.product}`**: modo `{e.mode}`, objetivos `{e.targets}`" + (f" — {settings_str}" if settings_str else ""))
+                lines.append(f"- **`{e.product}`**: mode `{e.mode}`, targets `{e.targets}`" + (f" — {settings_str}" if settings_str else ""))
             lines.append("")
         if d.deception:
             lines.append(f"### Deception: `{d.deception}`")
             lines.append("")
     else:
-        lines.append("*Sin información de defensas.*")
+        lines.append("*No defense information available.*")
         lines.append("")
 
-    # ------------------------------------------------------------------ 7. Herramientas de BAS
-    lines.append("## 7. Herramientas de BAS (Breach & Attack Simulation)")
+    # ------------------------------------------------------------------ 7. BAS Tools
+    lines.append("## 7. BAS Tools (Breach & Attack Simulation)")
     lines.append("")
     bas = (profile.bas or {}) if profile else {}
     caldera = bas.get("caldera") if isinstance(bas.get("caldera"), dict) else None
     if caldera and caldera.get("enabled", True):
-        lines.append("- **MITRE Caldera (agente Sandcat)**: **HABILITADO** (`08-bas.yml`)")
-        lines.append(f"  - Configuración: `{json.dumps(caldera)}`")
-        lines.append("  - Los agentes Sandcat se despliegan automáticamente en los hosts Windows del lab y reportan al servidor Caldera configurado en `PF_CALDERA_SERVER`.")
+        lines.append("- **MITRE Caldera (Sandcat agent)**: **ENABLED** (`08-bas.yml`)")
+        lines.append(f"  - Configuration: `{json.dumps(caldera)}`")
+        lines.append("  - Sandcat agents are deployed automatically on the lab's Windows hosts and report to the Caldera server configured in `PF_CALDERA_SERVER`.")
     else:
-        lines.append("- **MITRE Caldera**: *No habilitado en `deployment-profile.json`.*")
-        lines.append("  - Para activarlo, añade `\"bas\": {\"caldera\": {\"enabled\": true}}` en el perfil de despliegue y define `PF_CALDERA_SERVER` y `PF_CALDERA_GROUP`.")
+        lines.append("- **MITRE Caldera**: *Not enabled in `deployment-profile.json`.*")
+        lines.append("  - To enable it, add `\"bas\": {\"caldera\": {\"enabled\": true}}` in the deployment profile and set `PF_CALDERA_SERVER` and `PF_CALDERA_GROUP`.")
     lines.append("")
 
-    # ------------------------------------------------------------------ 8. Herramientas Blue Team
-    lines.append("## 8. Herramientas Blue Team (Telemetría, SIEM y Detección)")
+    # ------------------------------------------------------------------ 8. Blue Team Tools
+    lines.append("## 8. Blue Team Tools (Telemetry, SIEM & Detection)")
     lines.append("")
     tel = (profile.telemetry or {}) if profile else {}
     if tel:
         for k, v in sorted(tel.items()):
             lines.append(f"- **{k.upper()}**: `{json.dumps(v)}`")
     else:
-        lines.append("- **Telemetría externa (Elastic SIEM / MDE / Cloudflare WARP)**: *No habilitada en `deployment-profile.json`.*")
-    lines.append("- **Auditoría nativa Windows (`pf_controls`)**: activada para eventos de `Logon/Logoff` (4624/4625/4769), `Account Management` (4720/4728/4738), `Policy Change` (4719) y `Process Creation` (4688).")
+        lines.append("- **External telemetry (Elastic SIEM / MDE / Cloudflare WARP)**: *Not enabled in `deployment-profile.json`.*")
+    lines.append("- **Native Windows auditing (`pf_controls`)**: enabled for `Logon/Logoff` (4624/4625/4769), `Account Management` (4720/4728/4738), `Policy Change` (4719), and `Process Creation` (4688) events.")
     if parsed:
         mitres = sorted({t for v in parsed.spec.vulnerabilities for t in v.mitre_attack})
         if mitres:
-            lines.append(f"- **Técnicas MITRE ATT&CK a monitorizar en este lab**: {', '.join(f'`{t}`' for t in mitres)}")
+            lines.append(f"- **MITRE ATT&CK techniques to monitor in this lab**: {', '.join(f'`{t}`' for t in mitres)}")
     lines.append("")
 
-    # ------------------------------------------------------------------ 9. Guía de explotación
-    lines.append("## 9. Guía de explotación")
+    # ------------------------------------------------------------------ 9. Exploitation Guide
+    lines.append("## 9. Exploitation Guide")
     lines.append("")
     if parsed:
         vulns_by_id = {v.id: v for v in parsed.spec.vulnerabilities}
         if parsed.spec.attack_chains:
             for ch in parsed.spec.attack_chains:
-                lines.append(f"### Cadena: {ch.name} (`{ch.id}` · dificultad `{ch.difficulty}`)")
-                lines.append(f"- **Acceso inicial**: {ch.initial_access}")
-                lines.append(f"- **Objetivo**: {ch.objective}")
+                lines.append(f"### Chain: {ch.name} (`{ch.id}` · difficulty `{ch.difficulty}`)")
+                lines.append(f"- **Initial access**: {ch.initial_access}")
+                lines.append(f"- **Objective**: {ch.objective}")
                 lines.append("")
                 for st in sorted(ch.stages, key=lambda x: x.order):
                     v = vulns_by_id.get(st.vulnerability_ref)
-                    lines.append(f"#### Etapa {st.order}: {st.title} (`{st.vulnerability_ref}`)")
+                    lines.append(f"#### Stage {st.order}: {st.title} (`{st.vulnerability_ref}`)")
                     if st.description:
                         lines.append(st.description)
                     if st.preconditions:
-                        lines.append("- **Precondiciones**: " + "; ".join(st.preconditions))
+                        lines.append("- **Preconditions**: " + "; ".join(st.preconditions))
                     if st.grants:
-                        lines.append("- **Obtiene**: " + "; ".join(st.grants))
+                        lines.append("- **Grants**: " + "; ".join(st.grants))
                     if v:
                         mitre = ", ".join(f"`{t}`" for t in v.mitre_attack) or "—"
-                        lines.append(f"- **Severidad**: `{v.severity}` · **MITRE ATT&CK**: {mitre} · **Objetivo(s)**: {', '.join(f'`{t}`' for t in v.targets)}")
+                        lines.append(f"- **Severity**: `{v.severity}` · **MITRE ATT&CK**: {mitre} · **Target(s)**: {', '.join(f'`{t}`' for t in v.targets)}")
                         if v.steps:
-                            lines.append("- **Configuración vulnerable inyectada**:")
+                            lines.append("- **Injected vulnerable configuration**:")
                             for idx, step in enumerate(v.steps, 1):
                                 if step.description:
                                     desc = step.description
@@ -428,11 +428,11 @@ def _render_lab_guide_markdown(
                                     )
                                     desc = f"`{step.primitive}` ({params_fmt})"
                                 lines.append(f"  {idx}. {desc}")
-                        lines.append(f"- **Mitigación recomendada**: {v.mitigate.summary}")
+                        lines.append(f"- **Recommended mitigation**: {v.mitigate.summary}")
                     lines.append("")
                 if ch.flags:
-                    lines.append("#### Flags de la cadena")
-                    lines.append("| Flag | Máquina | Ruta | Etapa | Valor |")
+                    lines.append("#### Chain flags")
+                    lines.append("| Flag | Machine | Path | Stage | Value |")
                     lines.append("| :--- | :--- | :--- | :--- | :--- |")
                     for fl in ch.flags:
                         val = sec.get("flags", {}).get(fl.id, "—")
@@ -441,31 +441,31 @@ def _render_lab_guide_markdown(
         elif parsed.spec.vulnerabilities:
             for v in parsed.spec.vulnerabilities:
                 lines.append(f"### `{v.id}` — {v.name} (`{v.severity}`)")
-                lines.append(f"- **Objetivos**: {', '.join(f'`{t}`' for t in v.targets)} · **MITRE**: {', '.join(f'`{t}`' for t in v.mitre_attack) or '—'}")
-                lines.append(f"- **Mitigación**: {v.mitigate.summary}")
+                lines.append(f"- **Targets**: {', '.join(f'`{t}`' for t in v.targets)} · **MITRE**: {', '.join(f'`{t}`' for t in v.mitre_attack) or '—'}")
+                lines.append(f"- **Mitigation**: {v.mitigate.summary}")
                 lines.append("")
     else:
-        lines.append("*No hay cadenas de ataque ni vulnerabilidades cargadas.*")
+        lines.append("*No attack chains or vulnerabilities loaded.*")
         lines.append("")
 
-    # ------------------------------------------------------------------ 10. Evidencia / Diagnóstico (si aplica)
+    # ------------------------------------------------------------------ 10. Validation Status / Diagnosis
     if evidence.get("validation_report") or evidence.get("monitor_diagnosis") or evidence.get("error") or gaps:
-        lines.append("## 10. Estado de validación / Diagnóstico")
+        lines.append("## 10. Validation Status / Diagnosis")
         lines.append("")
         if evidence.get("error"):
-            lines.append(f"- **Error registrado**: `{evidence['error']}`")
+            lines.append(f"- **Recorded error**: `{evidence['error']}`")
         if evidence.get("monitor_diagnosis"):
             diag = evidence["monitor_diagnosis"]
             if isinstance(diag, dict):
-                lines.append(f"- **Categoría de fallo**: `{diag.get('failure_category')}` · **Causa raíz**: {diag.get('root_cause')}")
+                lines.append(f"- **Failure category**: `{diag.get('failure_category')}` · **Root cause**: {diag.get('root_cause')}")
                 if diag.get("suggested_fix"):
-                    lines.append(f"- **Fix sugerido**: {diag['suggested_fix']}")
+                    lines.append(f"- **Suggested fix**: {diag['suggested_fix']}")
         if evidence.get("validation_report"):
             vr = evidence["validation_report"]
             if isinstance(vr, dict):
-                lines.append(f"- **Validación global**: `{vr.get('overall_status')}` — {vr.get('summary', '')}")
+                lines.append(f"- **Overall validation**: `{vr.get('overall_status')}` — {vr.get('summary', '')}")
         if gaps:
-            lines.append("- **Evidencia pendiente / no verificada** (omitted, not invented): " + ", ".join(f"`{g}`" for g in sorted(set(gaps))))
+            lines.append("- **Pending / unverified evidence** (omitted, not invented): " + ", ".join(f"`{g}`" for g in sorted(set(gaps))))
         lines.append("")
 
     return "\n".join(lines), gaps
@@ -481,7 +481,7 @@ def build_report_writer_agent(
     return Agent(
         role="PurpleForge Lab Guide & Report Writer",
         goal=(
-            "Produce a comprehensive, well-structured Spanish Markdown laboratory guide strictly "
+            "Produce a comprehensive, well-structured English Markdown laboratory guide strictly "
             "grounded in real PurpleForge specifications, derived credentials, state snapshots, "
             "and validation/execution evidence. Never fabricate missing results."
         ),
@@ -517,7 +517,7 @@ def render_deterministic_report(
 
     markdown, gaps = _render_lab_guide_markdown(report_type, lab_id, evidence, parsed, secrets, profile, tf_outputs)
     lab_name = parsed.spec.metadata.name if parsed else lab_id
-    title = f"Guía del Laboratorio — {lab_name} ({lab_id})"
+    title = f"Lab Guide — {lab_name} ({lab_id})"
 
     return ReportOutput(
         report_type=report_type,
@@ -531,8 +531,8 @@ def render_deterministic_report(
 
 
 def _splice_section_9(baseline_md: str, raw_sec9: str) -> str | None:
-    """Replace only '## 9. Guía de explotación' inside the deterministic baseline."""
-    marker9 = "## 9. Guía de explotación"
+    """Replace only '## 9. Exploitation Guide' inside the deterministic baseline."""
+    marker9 = "## 9. Exploitation Guide"
     idx9 = baseline_md.find(marker9)
     if idx9 == -1:
         return None
@@ -584,12 +584,12 @@ def run_report_writer(
     if not use_llm or llm is None:
         return baseline
 
-    # Single-shot, tool-free agent that ONLY enriches section 9 (Guía de explotación)
+    # Single-shot, tool-free agent that ONLY enriches section 9 (Exploitation Guide)
     # so sections 1-8 and 10 stay 100% deterministic, verbatim, and fast (~15s).
     agent = Agent(
         role="PurpleForge Exploitation Guide Writer",
         goal=(
-            "Write a detailed, actionable Spanish '## 9. Guía de explotación' section "
+            "Write a detailed, actionable English '## 9. Exploitation Guide' section "
             "with concrete pentesting commands strictly matching the real IPs, hostnames, "
             "domain, accounts, SPNs, vulnerabilities, and flags in the provided lab context."
         ),
@@ -606,24 +606,24 @@ def run_report_writer(
     )
     task = Task(
         description=(
-            f"Reescribe y enriquece ÚNICAMENTE la sección `## 9. Guía de explotación` en español "
-            f"para el laboratorio `{lab_id}`.\n\n"
-            "REGLAS ESTRICTAS:\n"
-            "- Devuelve SOLO el contenido Markdown de `## 9. Guía de explotación` (empezando por "
-            "`## 9. Guía de explotación`), SIN texto introductorio ni resumen final y SIN repetir "
-            "las secciones 1-8 ni la 10.\n"
-            "- Conserva TODAS las etapas de cada cadena de ataque, los objetivos, las mitigaciones "
-            "y la tabla final de flags con sus valores EXACTOS verbatim.\n"
-            "- Para cada etapa, añade bloques ```bash``` con comandos concretos y realistas "
-            "(ej. `curl`, `impacket-GetUserSPNs`, `bloodyAD`, `evil-winrm`, `hashcat`, `netexec`, "
-            "`impacket-secretsdump`) usando las IPs, hostnames, dominio, usuarios, contraseñas y SPNs "
-            "reales del contexto.\n"
-            "- NO inventes máquinas, cuentas, credenciales ni flags que no aparezcan en el contexto.\n\n"
-            f"Contexto real del laboratorio (ÚNICA fuente de verdad):\n```markdown\n{baseline.markdown[:18_000]}\n```"
+            f"Rewrite and enrich ONLY the `## 9. Exploitation Guide` section in English "
+            f"for lab `{lab_id}`.\n\n"
+            "STRICT RULES:\n"
+            "- Return ONLY the Markdown content of `## 9. Exploitation Guide` (starting with "
+            "`## 9. Exploitation Guide`), with NO introductory text, NO closing summary, and WITHOUT repeating "
+            "sections 1-8 or 10.\n"
+            "- Preserve ALL stages of every attack chain, objectives, mitigations, "
+            "and the final flags table with their EXACT verbatim values.\n"
+            "- For each stage, add ```bash``` blocks with concrete, realistic commands "
+            "(e.g., `curl`, `impacket-GetUserSPNs`, `bloodyAD`, `evil-winrm`, `hashcat`, `netexec`, "
+            "`impacket-secretsdump`) using the real IPs, hostnames, domain, users, passwords, and SPNs "
+            "from the provided context.\n"
+            "- Do NOT invent machines, accounts, credentials, or flags that do not appear in the context.\n\n"
+            f"Real lab context (SOLE source of truth):\n```markdown\n{baseline.markdown[:18_000]}\n```"
         ),
         expected_output=(
-            "Markdown limpio empezando exactamente por '## 9. Guía de explotación' con la guía "
-            "paso a paso, comandos bash reales, mitigaciones y la tabla de flags exacta."
+            "Clean Markdown starting verbatim with '## 9. Exploitation Guide' containing the "
+            "step-by-step walkthrough, real bash commands, mitigations, and the exact flags table."
         ),
         agent=agent,
     )

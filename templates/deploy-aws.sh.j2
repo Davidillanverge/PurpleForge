@@ -195,15 +195,15 @@ tf_apply() {
   local t0; t0="$(date +%s)"
   # First attempt at high concurrency; retries drop to PF_TF_RETRY_PARALLELISM.
   while true; do
-    echo "  [$(_pf_ts)] [FASE Terraform] apply intento $((tries+1))/$max (parallelism=$par)..."
+    echo "  [$(_pf_ts)] [PHASE Terraform] apply attempt $((tries+1))/$max (parallelism=$par)..."
     if terraform -chdir="$TF_DIR" apply -auto-approve -input=false -parallelism="$par"; then
-      echo "  [$(_pf_ts)] [FASE Terraform] apply completado en $(( $(date +%s) - t0 ))s"
+      echo "  [$(_pf_ts)] [PHASE Terraform] apply completed in $(( $(date +%s) - t0 ))s"
       return 0
     fi
     tries=$((tries+1))
     par="$PF_TF_RETRY_PARALLELISM"   # retries: low concurrency is what cures API lag/locks
-    [ "$tries" -ge "$max" ] && die "terraform apply falló tras $tries intentos ($(( $(date +%s) - t0 ))s) — revisa el error arriba"
-    warn "terraform apply falló (intento $tries/$max, $(( $(date +%s) - t0 ))s) — reintentando en 15s (parallelism=$par)"
+    [ "$tries" -ge "$max" ] && die "terraform apply failed after $tries attempts ($(( $(date +%s) - t0 ))s) — check the error above"
+    warn "terraform apply failed (attempt $tries/$max, $(( $(date +%s) - t0 ))s) — retrying in 15s (parallelism=$par)"
     sleep 15
   done
 }
@@ -333,17 +333,17 @@ run_site() {
   local t_site; t_site="$(date +%s)"
   while true; do
     local t_att; t_att="$(date +%s)"
-    log "6.$((tries+1)) Ansible site.yml — intento $((tries+1))/$max"
+    log "6.$((tries+1)) Ansible site.yml — attempt $((tries+1))/$max"
     if pf_ansible ansible-playbook -i inventory/hosts.yml playbooks/site.yml $TELEMETRY_EV; then
-      echo "  [$(_pf_ts)] [FASE Ansible] site.yml completado en intento $((tries+1))/$max ($(( $(date +%s) - t_site ))s total)"
+      echo "  [$(_pf_ts)] [PHASE Ansible] site.yml completed on attempt $((tries+1))/$max ($(( $(date +%s) - t_site ))s total)"
       break
     fi
     local rc=$?
     tries=$((tries+1))
     local att_s=$(( $(date +%s) - t_att ))
-    [ "$tries" -ge "$max" ] && die "site.yml falló tras $tries intentos (exit=$rc, último intento ${att_s}s, total $(( $(date +%s) - t_site ))s) — revisa la tarea fatal arriba"
-    warn "site.yml falló (intento $tries/$max, exit=$rc, duración ${att_s}s) — reintentando en 15s (idempotente)"
-    docker exec pf-ansible true >/dev/null 2>&1 || { warn "pf-ansible container no responde — recreándolo antes del siguiente intento"; ansible_up; }
+    [ "$tries" -ge "$max" ] && die "site.yml failed after $tries attempts (exit=$rc, last attempt ${att_s}s, total $(( $(date +%s) - t_site ))s) — check the fatal task above"
+    warn "site.yml failed (attempt $tries/$max, exit=$rc, duration ${att_s}s) — retrying in 15s (idempotent)"
+    docker exec pf-ansible true >/dev/null 2>&1 || { warn "pf-ansible container unresponsive — recreating it before next attempt"; ansible_up; }
     sleep 15
   done
   echo "  provisioning complete"

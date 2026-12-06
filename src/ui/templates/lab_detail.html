@@ -9,9 +9,9 @@
     <div id="compile-output"></div>
 
     <section class="panel">
-      <div class="panel-title">runs de agentes</div>
+      <div class="panel-title">agent runs</div>
       <table class="table">
-        <thead><tr><th>run</th><th>agente</th><th>estado</th><th>turnos / tokens</th><th>creado</th></tr></thead>
+        <thead><tr><th>run</th><th>agent</th><th>status</th><th>turns / tokens</th><th>created</th></tr></thead>
         <tbody>
           {% for run in runs %}
           {% set run_href = '/labs/' ~ lab.id ~ '/modify?run=' ~ run.id if run.agent == 'lab-manager' else ('/labs/' ~ lab.id ~ '/create?run=' ~ run.id if run.agent in ('lab-creator', 'lab-designer') else '/runs/' ~ run.id) %}
@@ -23,7 +23,7 @@
             <td class="text-term-dim" title="{{ run.created_at|dt }}">{{ run.created_at|ago }} · {{ run.created_by or "—" }}</td>
           </tr>
           {% else %}
-          <tr><td colspan="5" class="py-6 text-center text-term-dim">ningún run todavía</td></tr>
+          <tr><td colspan="5" class="py-6 text-center text-term-dim">no runs yet</td></tr>
           {% endfor %}
         </tbody>
       </table>
@@ -31,7 +31,7 @@
   </div>
 
   <section class="panel h-fit">
-    <div class="panel-title">timeline de estados</div>
+    <div class="panel-title">state timeline</div>
     <ol id="lab-timeline" class="p-4">{% include "partials/timeline.html" %}</ol>
   </section>
 </div>

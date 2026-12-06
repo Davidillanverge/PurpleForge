@@ -706,7 +706,7 @@ def _prepare_creator(ctx: AgentContext) -> PreparedRun:
     async def execute(run_id: str) -> AgentResult:
         return await _run_flow_async(flow_fn, ctx, "lab-creator", run_id)
 
-    phase_tag = f" [desde {start_from_phase}]" if start_from_phase != "design" else ""
+    phase_tag = f" [from {start_from_phase}]" if start_from_phase != "design" else ""
     return PreparedRun(
         task=f"create lab {name} ({profile.provider}/{profile.region}){phase_tag}",
         execute=execute,
@@ -799,7 +799,7 @@ async def _creator_outcome(ctx: OutcomeContext) -> Outcome:
 
 CREATOR = AgentSpec(
     name="lab-creator",
-    description="End-to-end 5-phase lab creation: Diseño → Arquitectura → Despliegue (confirmación) → Validación (confirmación) → Reporting",
+    description="End-to-end 5-phase lab creation: Design → Architecture → Deployment (confirmation) → Validation (confirmation) → Reporting",
     prepare=_prepare_creator,
     allowed_states=frozenset(
         {LabState.DRAFT, LabState.DESIGNED, LabState.COMPILED, LabState.READY, LabState.APPROVED, LabState.DESTROYED}

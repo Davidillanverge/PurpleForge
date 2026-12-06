@@ -74,7 +74,7 @@ def _sum_tokens(node: Any) -> tuple[int, int]:
 
 class CopilotSubscriptionBrain(CliBrain):
     name = BRAIN
-    label = "GitHub Copilot (tu suscripción)"
+    label = "GitHub Copilot (your subscription)"
     provider_label = PROVIDER_LABEL
 
     @classmethod

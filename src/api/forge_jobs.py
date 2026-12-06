@@ -55,7 +55,7 @@ from db.states import LabState
 log = logging.getLogger(__name__)
 
 SOURCE = "forge"
-PROVIDER_LABEL = "forge (sin IA)"
+PROVIDER_LABEL = "forge (no AI)"
 _ANSI = re.compile(r"\x1b\[[0-9;?]*[A-Za-z]")
 #: deploy.sh can take well over an hour on a big lab (Windows promotions, CIS roles)
 DEFAULT_TIMEOUT = 4 * 3600.0
@@ -92,7 +92,7 @@ ACTIONS: dict[str, ForgeAction] = {
     for a in (
         ForgeAction(
             name="validate",
-            label="validar",
+            label="validate",
             allowed_states=frozenset({A.DEPLOYED, A.VALIDATED}),
             running_state=A.VALIDATING,
             orphan_state=A.DEPLOYED,
@@ -104,7 +104,7 @@ ACTIONS: dict[str, ForgeAction] = {
         ),
         ForgeAction(
             name="deploy",
-            label="desplegar",
+            label="deploy",
             allowed_states=frozenset({A.APPROVED}),
             running_state=A.DEPLOYING,
             orphan_state=A.FAILED,  # infra state unknown → treat as possibly billable
@@ -114,7 +114,7 @@ ACTIONS: dict[str, ForgeAction] = {
         ),
         ForgeAction(
             name="stop",
-            label="parar",
+            label="stop",
             allowed_states=frozenset({A.DEPLOYED, A.VALIDATED}),
             running_state=A.STOPPING,
             orphan_state=A.DEPLOYED,
@@ -125,7 +125,7 @@ ACTIONS: dict[str, ForgeAction] = {
         ),
         ForgeAction(
             name="start",
-            label="encender",
+            label="start",
             allowed_states=frozenset({A.STOPPED}),
             running_state=A.STARTING,
             orphan_state=A.STOPPED,
@@ -136,7 +136,7 @@ ACTIONS: dict[str, ForgeAction] = {
         ),
         ForgeAction(
             name="teardown",
-            label="destruir",
+            label="teardown",
             allowed_states=frozenset({A.DEPLOYED, A.VALIDATED, A.STOPPED, A.FAILED}),
             running_state=A.DESTROYING,
             orphan_state=A.FAILED,
@@ -205,7 +205,7 @@ class ForgeJobs:
                 s,
                 principal.tenant,
                 agent=f"forge-{action.name}",
-                task=f"forge {action.name} {spec_path} (sin IA, lanzado desde la UI)",
+                task=f"forge {action.name} {spec_path} (no AI, launched from UI)",
                 lab_id=lab.id,
                 created_by=principal.actor,
                 worker_id=self.worker_id,
@@ -278,7 +278,7 @@ class ForgeJobs:
                         id=call_id,
                         approved=True,
                         by=principal.actor,
-                        comment="lanzado desde la UI sin IA (el clic confirmado es la aprobación)",
+                        comment="launched from UI without AI (confirmed click is the approval)",
                     )
                 code = await self._run_forge(rec, call_id, sub, args, timeout=action.timeout, overlay=overlay)
                 if code != 0:

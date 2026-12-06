@@ -1,18 +1,18 @@
-{# 5-phase lab creation stepper: Diseño → Arquitectura → Despliegue → Validación → Reporting #}
+{# 5-phase lab creation stepper: Design → Architecture → Deploy → Validation → Reporting #}
 <section class="panel"
   {% if lab and run and active %}hx-get="/ui/partials/labs/{{ lab.id }}/creation-phases?run_id={{ run.id }}" hx-trigger="every 2s" hx-target="#creation-phases" hx-swap="innerHTML"{% endif %}>
   <div class="panel-title flex flex-wrap items-center justify-between gap-2">
-    <span>estado de creación (5 fases)</span>
+    <span>creation status (5 phases)</span>
     {% if run %}
     <span class="normal-case tracking-normal">
       <span class="badge {{ run.status|state_class }}">{{ run.status.value }}</span>
     </span>
     {% else %}
-    <span class="normal-case tracking-normal text-term-dim">listo para iniciar</span>
+    <span class="normal-case tracking-normal text-term-dim">ready to start</span>
     {% endif %}
   </div>
 
-  <ol class="pf-steps pf-steps-5" aria-label="fases de creación del laboratorio">
+  <ol class="pf-steps pf-steps-5" aria-label="lab creation phases">
     {% for p in phases %}
     {% set dot_icon = {"done": "✔", "failed": "✗", "running": "●", "waiting_approval": "⚠", "skipped": "↷", "pending": loop.index}[p.status] %}
     <li class="pf-step pf-step-{{ p.status }}" {% if p.status in ("running", "waiting_approval", "failed") %}aria-current="step"{% endif %}>
@@ -29,7 +29,7 @@
       <div class="pf-phase-status pf-phase-status-{{ cur.status }}">
         <span class="font-bold uppercase tracking-wider">{{ cur.label }}</span>
         {% if cur.status == "waiting_approval" %}
-          — esperando confirmación humana abajo
+          — waiting for human confirmation below
         {% elif cur.detail %}
           — {{ cur.detail }}
         {% endif %}
@@ -37,23 +37,23 @@
     {% elif run and not active %}
       <div class="pf-phase-status {{ 'pf-phase-status-done' if run.status.value == 'completed' else 'pf-phase-status-failed' }}">
         {% if run.status.value == "completed" %}
-          ✔ Proceso de creación finalizado.
+          ✔ Creation process completed.
         {% else %}
-          ✗ Proceso terminado con estado {{ run.status.value }}{% if run.error %}: {{ run.error }}{% endif %}
+          ✗ Process ended with status {{ run.status.value }}{% if run.error %}: {{ run.error }}{% endif %}
         {% endif %}
       </div>
     {% else %}
       <div class="text-term-dim">
-        El flujo ejecutará Diseño → Arquitectura → Despliegue (con confirmación) → Validación (con confirmación) → Reporting.
+        The workflow will run Design → Architecture → Deploy (with confirmation) → Validation (with confirmation) → Reporting.
       </div>
     {% endif %}
 
     {% if lab and not active %}
     <div class="pf-plan-box mt-2">
       <div class="mb-2 flex flex-wrap items-center justify-between gap-2">
-        <span class="text-[11px] uppercase tracking-wider text-term-dim">Reanudar / reiniciar desde una fase (checkpoints guardados)</span>
+        <span class="text-[11px] uppercase tracking-wider text-term-dim">Resume / restart from a phase (saved checkpoints)</span>
         {% if checkpoint and checkpoint.get("completed_phases") %}
-        <span class="text-[11px] text-green-300">✔ guardadas: {{ checkpoint.completed_phases|join(", ") }}</span>
+        <span class="text-[11px] text-green-300">✔ saved: {{ checkpoint.completed_phases|join(", ") }}</span>
         {% endif %}
       </div>
       <div class="flex flex-wrap items-center gap-2">
@@ -62,7 +62,7 @@
         <form hx-post="/ui/labs/{{ lab.id }}/create/resume" hx-swap="none">
           <input type="hidden" name="start_from_phase" value="{{ p.key }}">
           <button class="{{ 'pf-btn-secondary pf-btn-xs' if can_resume else 'pf-btn-secondary pf-btn-xs' }}" type="submit"
-                  {% if not can_resume %}disabled title="Completa la fase anterior para desbloquear este punto de reanudación"{% else %}title="Ejecutar desde {{ p.label }} usando el checkpoint guardado"{% endif %}
+                  {% if not can_resume %}disabled title="Complete the previous phase to unlock this resume point"{% else %}title="Run from {{ p.label }} using the saved checkpoint"{% endif %}
                   hx-disabled-elt="this">
             ↻ {{ p.label }}
           </button>
@@ -75,15 +75,15 @@
     {% if lab and not active %}
     <div class="flex flex-wrap items-center gap-2 pt-2">
       {% if has_report %}
-      <a href="/labs/{{ lab.id }}/report" class="pf-btn-primary">📋 abrir reporte</a>
+      <a href="/labs/{{ lab.id }}/report" class="pf-btn-primary">📋 open report</a>
       {% endif %}
       {% if lab.state.value in ("deployed", "validated") %}
-      <a href="/labs/{{ lab.id }}/modify" class="pf-btn-modify">⚡ modificación en caliente</a>
+      <a href="/labs/{{ lab.id }}/modify" class="pf-btn-modify">⚡ hot modification</a>
       {% endif %}
-      <a href="/" class="pf-btn-secondary">← volver a labs</a>
+      <a href="/" class="pf-btn-secondary">← back to labs</a>
       {% if lab.state not in INFRA_STATES %}
       <button class="pf-btn-danger ml-auto pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/delete"
-              hx-confirm="¿Borrar el registro del lab {{ lab.name }}? (no toca specs/ ni generated/)">✗ borrar registro</button>
+              hx-confirm="Delete lab record {{ lab.name }}? (does not touch specs/ or generated/)">✗ delete record</button>
       {% endif %}
     </div>
     {% endif %}

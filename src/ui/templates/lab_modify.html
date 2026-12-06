@@ -1,23 +1,23 @@
 {% extends "base.html" %}
-{% block title %}modificar · {{ lab.name }}{% endblock %}
+{% block title %}modify · {{ lab.name }}{% endblock %}
 {% block content %}
 <div class="mb-4 flex flex-wrap items-center justify-between gap-2 text-xs text-term-dim">
   <div>
     <a href="/">labs</a> /
     <a href="/labs/{{ lab.id }}/create">{{ lab.name }}</a> /
-    modificación en caliente
+    hot modification
   </div>
   <div class="flex items-center gap-2">
-    <a href="/labs/{{ lab.id }}/create" class="pf-btn-secondary pf-btn-xs">ver fases</a>
-    <a href="/" class="pf-btn-secondary pf-btn-xs">← volver a labs</a>
+    <a href="/labs/{{ lab.id }}/create" class="pf-btn-secondary pf-btn-xs">view phases</a>
+    <a href="/" class="pf-btn-secondary pf-btn-xs">← back to labs</a>
   </div>
 </div>
 
 <div class="mb-6 flex flex-wrap items-center justify-between gap-3">
   <div>
-    <h1 class="prompt text-lg text-term-fg">modificación en caliente: {{ lab.name }}</h1>
+    <h1 class="prompt text-lg text-term-fg">hot modification: {{ lab.name }}</h1>
     <p class="mt-0.5 text-xs text-term-dim">
-      Describe los cambios → revisa y aprueba el plan de acción → ejecución incremental con logs en vivo
+      Describe changes → review &amp; approve action plan → incremental execution with live logs
     </p>
   </div>
   <div class="flex items-center gap-2">
@@ -28,35 +28,35 @@
 
 {% if not can_modify and not active %}
 <div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-xs text-amber-200">
-  ⚠ La modificación en caliente solo está disponible cuando el laboratorio está <b>desplegado</b> o <b>validado</b>
-  (estado actual: <b>{{ lab.state|state_label }}</b>).
+  ⚠ Hot modification is only available when the lab is <b>deployed</b> or <b>validated</b>
+  (current state: <b>{{ lab.state|state_label }}</b>).
 </div>
 {% endif %}
 
-{# 1. Formulario para solicitar los cambios #}
+{# 1. Form to request changes #}
 {% if can_modify and not active %}
 <section class="panel mb-6">
-  <div class="panel-title">solicitar cambios en caliente</div>
+  <div class="panel-title">request hot changes</div>
   <form class="space-y-3 p-4" hx-post="/ui/labs/{{ lab.id }}/modify">
     <div>
-      <label class="label" for="instructions">describe los cambios que quieres desarrollar *</label>
+      <label class="label" for="instructions">describe the changes you want to make *</label>
       <textarea class="input" id="instructions" name="instructions" rows="4" required
-                placeholder="Ej: Añadir una vulnerabilidad de Kerberoasting en una cuenta de servicio nueva en DC01, habilitar un servicio HTTP vulnerable en WS01 o ajustar controles defensivos…"></textarea>
+                placeholder="e.g. Add a Kerberoasting vulnerability on a new service account in DC01, enable a vulnerable HTTP service on WS01, or adjust defensive controls…"></textarea>
       <p class="mt-1 text-[11px] text-term-dim">
-        El agente <b>lab-manager</b> analizará el estado real vs deseado, comprobará conflictos y generará un <b>Plan de Acción</b> que deberás aprobar antes de aplicar cualquier cambio.
+        The <b>lab-manager</b> agent will analyze actual vs desired state, check for conflicts, and generate an <b>Action Plan</b> for you to approve before applying any change.
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-3">
       <button class="pf-btn-primary" type="submit" hx-disabled-elt="this">
-        ⚡ Generar plan de acción <span class="htmx-indicator">…</span>
+        ⚡ Generate action plan <span class="htmx-indicator">…</span>
       </button>
-      <span class="text-xs text-term-dim">Usa el modelo configurado en <a href="/settings/agents" class="underline">agentes</a>.</span>
+      <span class="text-xs text-term-dim">Uses the model configured in <a href="/settings/agents" class="underline">agents</a>.</span>
     </div>
   </form>
 </section>
 {% endif %}
 
-{# 2. Plan de acción pendiente / decidido para aprobar los cambios #}
+{# 2. Pending / decided action plan for approving changes #}
 {% if run %}
 <div id="run-approvals" class="mb-6">
   {% if active %}
@@ -70,12 +70,12 @@
   {% endif %}
 </div>
 
-{# 3. Consola de logs de la modificación en vivo #}
+{# 3. Live modification log console #}
 <div id="run-header" class="mb-4">{% include "partials/run_header.html" %}</div>
 <section class="panel mb-6">
   <div class="panel-title flex items-center justify-between">
-    <span>logs de modificación — {{ run.agent }}</span>
-    <span class="normal-case tracking-normal">{{ "● live" if active else "○ finalizado" }}</span>
+    <span>modification logs — {{ run.agent }}</span>
+    <span class="normal-case tracking-normal">{{ "● live" if active else "○ finished" }}</span>
   </div>
   <div id="console-log" class="max-h-[60vh] overflow-y-auto bg-term-bg p-4 text-[13px] leading-relaxed">
     {% for ev in events %}{% include "partials/event.html" %}{% endfor %}
@@ -84,16 +84,16 @@
     {% endif %}
   </div>
   <div id="console-tail" class="border-t border-term-line px-4 py-2 text-xs text-term-dim {{ 'cursor' if active else '' }}">
-    {{ "analizando y aplicando modificación en caliente…" if active else "modificación finalizada" }}
+    {{ "analyzing and applying hot modification…" if active else "modification finished" }}
   </div>
 </section>
 {% endif %}
 
 {% if mod_runs and mod_runs|length > 1 %}
 <section class="panel">
-  <div class="panel-title">historial de modificaciones en caliente</div>
+  <div class="panel-title">hot modification history</div>
   <table class="table">
-    <thead><tr><th>run</th><th>tarea</th><th>estado</th><th>fecha</th></tr></thead>
+    <thead><tr><th>run</th><th>task</th><th>status</th><th>date</th></tr></thead>
     <tbody>
       {% for r in mod_runs %}
       <tr class="hover:bg-term-line/30">

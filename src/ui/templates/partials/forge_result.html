@@ -11,9 +11,9 @@
     {% endfor %}
     {% if outcome.files %}
     <details open>
-      <summary class="cursor-pointer text-term-fg">ficheros generados ({{ outcome.files|length }})</summary>
+      <summary class="cursor-pointer text-term-fg">generated files ({{ outcome.files|length }})</summary>
       <pre class="mt-2 max-h-96 overflow-auto rounded bg-term-bg p-3 text-xs text-term-dim">{{ outcome.files|join("\n") }}</pre>
-      <p class="mt-2 text-xs text-amber-200">⚠ {{ outcome.out_dir }} contiene secretos del lab (derivados del seed): está en .gitignore, no lo compartas.</p>
+      <p class="mt-2 text-xs text-amber-200">⚠ {{ outcome.out_dir }} contains lab secrets (derived from the seed): it is in .gitignore, do not share it.</p>
     </details>
     {% endif %}
   </div>

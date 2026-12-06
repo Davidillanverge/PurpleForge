@@ -106,10 +106,10 @@ async def test_mde_script_is_materialized_privately(client):
     ("name", "values", "secrets", "error"),
     [
         ("nope", {}, {}, "unknown integration"),
-        ("aws", {"PF_FLEET_URL": "x"}, {}, "no es un campo"),
-        ("aws", {"AWS_REGION": "eu-west-1\nrm -rf /"}, {}, "saltos de línea"),
-        ("aws", {"AWS_SECRET_ACCESS_KEY": "x"}, {}, "es un secreto"),
-        ("aws", {}, {"AWS_REGION": "x"}, "no es un secreto"),
+        ("aws", {"PF_FLEET_URL": "x"}, {}, "not a field"),
+        ("aws", {"AWS_REGION": "eu-west-1\nrm -rf /"}, {}, "line breaks"),
+        ("aws", {"AWS_SECRET_ACCESS_KEY": "x"}, {}, "is a secret"),
+        ("aws", {}, {"AWS_REGION": "x"}, "is not a secret"),
     ],
 )
 async def test_save_rejects_bad_input(client, name, values, secrets, error):
@@ -221,7 +221,7 @@ async def test_ui_page_save_upload_and_delete(ui, monkeypatch):
     )
     assert r.headers["HX-Redirect"].startswith("/settings/integrations")
     page = (await ui.get("/settings/integrations")).text
-    assert "AZ-SECRET-VALUE" not in page and "✓ cifrado" in page and 'value="sub-1"' in page
+    assert "AZ-SECRET-VALUE" not in page and "✓ encrypted" in page and 'value="sub-1"' in page
 
     script = b'@echo off\nreg add ... /v OnboardingInfo /t REG_SZ /d "{}"\n'
     r = await ui.post(
@@ -232,10 +232,10 @@ async def test_ui_page_save_upload_and_delete(ui, monkeypatch):
     )
     assert "HX-Redirect" in r.headers, r.text
     r = await ui.post("/ui/integrations/mde/test", headers=hx(ui))
-    assert "✓" in r.text and "onboarding válido" in r.text
+    assert "✓" in r.text and "valid onboarding" in r.text
 
     r = await ui.post("/ui/integrations/aws", data={"v:AWS_REGION": "eu\nwest"}, headers=hx(ui))
-    assert "saltos de línea" in r.text and r.headers.get("HX-Retarget") == "#flash"
+    assert "line breaks" in r.text and r.headers.get("HX-Retarget") == "#flash"
 
     await ui.post("/ui/integrations/azure/delete", headers=hx(ui))
     assert 'value="sub-1"' not in (await ui.get("/settings/integrations")).text
@@ -268,7 +268,7 @@ async def test_check_proxmox_sends_the_token_and_reads_the_version(monkeypatch):
     _mock_http(monkeypatch, lambda req: httpx.Response(401))
     res = await integrations.check_proxmox({"PROXMOX_VE_ENDPOINT": "https://pve:8006", "PROXMOX_VE_API_TOKEN": "x"})
     assert not res.ok and "401" in res.message
-    assert "falta" in (await integrations.check_proxmox({})).message
+    assert "missing" in (await integrations.check_proxmox({})).message
 
 
 async def test_check_elastic_and_caldera(monkeypatch):

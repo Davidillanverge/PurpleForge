@@ -17,36 +17,36 @@ S = LabState
 
 #: plain-language state names (the raw value stays visible as a tooltip)
 STATE_LABELS: dict[LabState, str] = {
-    S.DRAFT: "borrador",
-    S.DESIGNING: "diseñando…",
-    S.DESIGNED: "diseñado",
-    S.COMPILED: "guardrail sin pasar",
-    S.READY: "listo para aprobar",
-    S.APPROVED: "aprobado",
-    S.DEPLOYING: "desplegando…",
-    S.DEPLOYED: "desplegado",
-    S.VALIDATING: "validando…",
-    S.VALIDATED: "validado",
-    S.MODIFYING: "modificando…",
-    S.STOPPING: "parando…",
-    S.STOPPED: "parado",
-    S.STARTING: "encendiendo…",
-    S.DESTROYING: "destruyendo…",
-    S.DESTROYED: "destruido",
-    S.FAILED: "fallido",
+    S.DRAFT: "draft",
+    S.DESIGNING: "designing…",
+    S.DESIGNED: "designed",
+    S.COMPILED: "guardrail not passed",
+    S.READY: "ready to approve",
+    S.APPROVED: "approved",
+    S.DEPLOYING: "deploying…",
+    S.DEPLOYED: "deployed",
+    S.VALIDATING: "validating…",
+    S.VALIDATED: "validated",
+    S.MODIFYING: "modifying…",
+    S.STOPPING: "stopping…",
+    S.STOPPED: "stopped",
+    S.STARTING: "starting…",
+    S.DESTROYING: "destroying…",
+    S.DESTROYED: "destroyed",
+    S.FAILED: "failed",
 }
 
 #: an operation (agent or no-AI forge run) owns the lab: no actions, show progress
 BUSY_STATES = frozenset({S.DESIGNING, S.DEPLOYING, S.VALIDATING, S.MODIFYING, S.STOPPING, S.STARTING, S.DESTROYING})
 
 STAGES: list[tuple[str, str]] = [
-    ("design", "Diseño"),
-    ("compile", "Compilado"),
-    ("approve", "Aprobado"),
-    ("deploy", "Desplegado"),
-    ("validate", "Validado"),
-    ("operate", "En uso"),
-    ("destroy", "Destruido"),
+    ("design", "Design"),
+    ("compile", "Compiled"),
+    ("approve", "Approved"),
+    ("deploy", "Deployed"),
+    ("validate", "Validated"),
+    ("operate", "In use"),
+    ("destroy", "Destroyed"),
 ]
 _IDX = {key: i for i, (key, _) in enumerate(STAGES)}
 
@@ -117,10 +117,10 @@ def stages(state: LabState, transitions: Sequence[Any] = ()) -> list[Stage]:
         out.append(Stage(key, label, st))
     if state in (S.STOPPED, S.STOPPING, S.STARTING, S.MODIFYING):
         out[_IDX["operate"]].label = {
-            S.STOPPED: "Parado",
-            S.STOPPING: "Parando",
-            S.STARTING: "Encendiendo",
-            S.MODIFYING: "Modificando",
+            S.STOPPED: "Stopped",
+            S.STOPPING: "Stopping",
+            S.STARTING: "Starting",
+            S.MODIFYING: "Modifying",
         }[state]
     return out
 
@@ -132,104 +132,104 @@ def next_step(state: LabState, *, has_spec: bool, has_report: bool, validation_o
     if state is S.DRAFT:
         return NextStep(
             "design",
-            "Diseña el lab",
-            "Describe el lab que quieres y el agente lab-designer escribirá su spec "
-            "(o asocia un specs/<nombre>.yml existente al crear el lab).",
+            "Design the lab",
+            "Describe the lab you want and the lab-designer agent will write its spec "
+            "(or attach an existing specs/<name>.yml when creating the lab).",
         )
     if state in BUSY_STATES:
         return NextStep(
             "busy",
             {
-                S.DESIGNING: "El agente está escribiendo el spec",
-                S.DEPLOYING: "Desplegando el lab",
-                S.VALIDATING: "Validando las vulnerabilidades",
-                S.MODIFYING: "Aplicando cambios incrementales al lab",
-                S.STOPPING: "Parando las VMs",
-                S.STARTING: "Encendiendo el lab",
-                S.DESTROYING: "Destruyendo el lab",
+                S.DESIGNING: "Agent is writing the spec",
+                S.DEPLOYING: "Deploying the lab",
+                S.VALIDATING: "Validating vulnerabilities",
+                S.MODIFYING: "Applying incremental changes to the lab",
+                S.STOPPING: "Stopping VMs",
+                S.STARTING: "Starting the lab",
+                S.DESTROYING: "Destroying the lab",
             }[state],
-            "Hay una operación en curso; el resto de acciones vuelve cuando termine.",
+            "An operation is in progress; other actions will return once it finishes.",
             secondary=rep if state is not S.DESIGNING else [],
         )
     if state is S.DESIGNED:
         return NextStep(
             "compile",
-            "Compila y comprueba el lab",
-            "forge generate valida el LabSpec v2, calcula IPs, artefactos y la reconciliación hardening⟷vulns; "
-            "el guardrail comprueba aislamiento, purple, reconciliación y ciclo de vida. No toca ningún cloud.",
+            "Compile and check the lab",
+            "forge generate validates LabSpec v2, computes IPs, artifacts, and hardening⟷vulns reconciliation; "
+            "the guardrail checks isolation, purple, reconciliation, and lifecycle. Does not touch any cloud.",
             secondary=["check", "redesign_agent"],
         )
     if state is S.COMPILED:
         return NextStep(
             "compile",
-            "El guardrail no ha pasado",
-            "El spec compila pero incumple algún invariante. Corrige el spec (a mano o con el agente) "
-            "y vuelve a compilar; los detalles salen al compilar.",
+            "Guardrail did not pass",
+            "The spec compiles but violates an invariant. Fix the spec (manually or with the agent) "
+            "and compile again; details appear when compiling.",
             secondary=["check", "redesign_agent"],
         )
     if state is S.READY:
         return NextStep(
             "approve",
-            "Revisa y aprueba el despliegue",
-            "El guardrail ha pasado. Revisa coste, aislamiento y reconciliación (abajo) y confirma "
-            "que es un lab aislado de uso autorizado.",
+            "Review and approve deployment",
+            "Guardrail passed. Review cost, isolation, and reconciliation (below) and confirm "
+            "this is an isolated lab for authorized use.",
             secondary=["redesign_agent"],
         )
     if state is S.APPROVED:
         return NextStep(
             "deploy",
-            "Despliega el lab",
-            "forge generate + forge deploy: Terraform, túnel WireGuard, Ansible (AD → población → hardening → "
-            "vulns → EDR) y snapshot limpio. Crea infraestructura con coste; suele tardar 20–90 min.",
+            "Deploy the lab",
+            "forge generate + forge deploy: Terraform, WireGuard tunnel, Ansible (AD → population → hardening → "
+            "vulns → EDR), and clean snapshot. Creates billable infrastructure; typically takes 20–90 min.",
             secondary=["deploy_agent"],
         )
     if state is S.DEPLOYED:
         if validation_ok is False:
             return NextStep(
                 "validate",
-                "La validación no confirmó todas las vulns",
-                "El lab solo queda validado cuando cada vuln está confirmada aplicada y explotable. Revisa el "
-                "resumen y el reporte: las que requieren comprobación manual tienen su comando en el reporte; "
-                "el agente IA puede intentarlas por ti. Vuelve a validar tras corregir.",
+                "Validation did not confirm all vulns",
+                "The lab is only marked validated when every vuln is confirmed applied and exploitable. Check the "
+                "summary and report: those requiring manual checks include their command in the report; "
+                "the AI agent can try them for you. Re-validate after fixing.",
                 secondary=[*rep, "validate_agent", "stop"],
             )
         return NextStep(
             "validate",
-            "Valida el lab",
-            "forge validate --run comprueba, por el túnel, que cada vuln está aplicada y es explotable. "
-            "El lab queda validado solo si se confirman todas.",
+            "Validate the lab",
+            "forge validate --run checks over the tunnel that each vuln is applied and exploitable. "
+            "The lab is marked validated only if all are confirmed.",
             secondary=[*rep, "stop", "validate_agent"],
         )
     if state is S.VALIDATED:
         return NextStep(
             "report" if has_report else "operate",
-            "El lab está listo para usar",
-            "Consulta en el reporte hosts, accesos, credenciales, usuarios y defensa. "
-            "Para ahorrar, páralo cuando no lo uses.",
+            "Lab is ready to use",
+            "Check the report for hosts, access, credentials, users, and defense stack. "
+            "Stop it when not in use to save costs.",
             secondary=["validate", "stop", "validate_agent"] if has_report else ["validate", "stop"],
         )
     if state is S.STOPPED:
         return NextStep(
             "start",
-            "Enciende el lab",
-            "Arranca las VMs, levanta el túnel y comprueba conectividad (sin terraform apply). "
-            "Parado solo cuesta el almacenamiento.",
+            "Start the lab",
+            "Boots the VMs, brings up the tunnel, and checks connectivity (without terraform apply). "
+            "While stopped it only incurs storage costs.",
             secondary=rep,
         )
     if state is S.FAILED:
         return NextStep(
             "teardown",
-            "La operación falló: deja el lab a coste cero",
-            "Puede haber recursos cloud facturando. La única salida es destruirlo (forge teardown verifica "
-            "coste cero); después podrás redesplegarlo desde cero.",
+            "Operation failed: bring the lab to zero cost",
+            "Cloud resources may still be accruing charges. The only way out is to tear it down (forge teardown verifies "
+            "zero cost); afterwards you can redeploy from scratch.",
             secondary=rep,
         )
     if state is S.DESTROYED:
         return NextStep(
             "redeploy",
-            "Lab destruido (coste cero)",
-            "Para volver a desplegarlo: preparar redespliegue (recompila + guardrail) → aprobar → desplegar. "
-            "Mismo spec y mismo seed ⇒ el mismo lab, contraseñas incluidas.",
+            "Lab destroyed (zero cost)",
+            "To deploy it again: prepare redeploy (recompile + guardrail) → approve → deploy. "
+            "Same spec and same seed ⇒ the exact same lab, passwords included.",
             secondary=["redesign_agent"] if has_spec else [],
         )
     return NextStep("none", STATE_LABELS.get(state, state.value), "")
@@ -238,23 +238,23 @@ def next_step(state: LabState, *, has_spec: bool, has_report: bool, validation_o
 def short_next(state: LabState) -> str:
     """One-line "what's next" for the dashboard."""
     return {
-        S.DRAFT: "diseñar el spec",
-        S.DESIGNING: "esperar al agente",
-        S.DESIGNED: "compilar",
-        S.COMPILED: "corregir el spec",
-        S.READY: "aprobar despliegue",
-        S.APPROVED: "desplegar",
-        S.DEPLOYING: "en curso…",
-        S.DEPLOYED: "validar",
-        S.VALIDATING: "en curso…",
-        S.VALIDATED: "usar · parar",
-        S.MODIFYING: "en curso…",
-        S.STOPPING: "en curso…",
-        S.STOPPED: "encender",
-        S.STARTING: "en curso…",
-        S.DESTROYING: "en curso…",
-        S.DESTROYED: "redesplegar",
-        S.FAILED: "destruir (coste cero)",
+        S.DRAFT: "design the spec",
+        S.DESIGNING: "wait for agent",
+        S.DESIGNED: "compile",
+        S.COMPILED: "fix the spec",
+        S.READY: "approve deployment",
+        S.APPROVED: "deploy",
+        S.DEPLOYING: "in progress…",
+        S.DEPLOYED: "validate",
+        S.VALIDATING: "in progress…",
+        S.VALIDATED: "use · stop",
+        S.MODIFYING: "in progress…",
+        S.STOPPING: "in progress…",
+        S.STOPPED: "start",
+        S.STARTING: "in progress…",
+        S.DESTROYING: "in progress…",
+        S.DESTROYED: "redeploy",
+        S.FAILED: "teardown (zero cost)",
     }[state]
 
 
@@ -267,10 +267,10 @@ def can_generate(state: LabState) -> bool:
 # --------------------------------------------------------------------------- 5-phase lab creation
 
 CREATION_PHASES: list[tuple[str, str]] = [
-    ("design", "Diseño"),
-    ("architecture", "Arquitectura"),
-    ("deploy", "Despliegue"),
-    ("validation", "Validación"),
+    ("design", "Design"),
+    ("architecture", "Architecture"),
+    ("deploy", "Deployment"),
+    ("validation", "Validation"),
     ("reporting", "Reporting"),
 ]
 
@@ -284,7 +284,7 @@ class CreationPhase:
 
 
 def creation_phases(events: Sequence[Any], *, run_status: str | None = None) -> list[CreationPhase]:
-    """Build the 5-phase creation progress (Diseño → Arquitectura → Despliegue → Validación → Reporting)
+    """Build the 5-phase creation progress (Design → Architecture → Deployment → Validation → Reporting)
     from a ``lab-creator`` run's persisted events."""
     by_key: dict[str, CreationPhase] = {
         key: CreationPhase(key=key, label=label, status="pending") for key, label in CREATION_PHASES
@@ -308,14 +308,14 @@ def creation_phases(events: Sequence[Any], *, run_status: str | None = None) -> 
             if tool == "phase_deploy":
                 any_seen = True
                 by_key["deploy"].status = "waiting_approval"
-                by_key["deploy"].detail = str(d.get("reason") or "Esperando confirmación para desplegar")
+                by_key["deploy"].detail = str(d.get("reason") or "Waiting for confirmation to deploy")
             elif tool == "phase_validation":
                 any_seen = True
                 by_key["validation"].status = "waiting_approval"
-                by_key["validation"].detail = str(d.get("reason") or "Esperando confirmación para validar")
+                by_key["validation"].detail = str(d.get("reason") or "Waiting for confirmation to validate")
     if not any_seen and run_status in ("queued", "running"):
         by_key["design"].status = "running"
-        by_key["design"].detail = "Iniciando proceso de creación…"
+        by_key["design"].detail = "Starting creation process…"
     return [by_key[key] for key, _ in CREATION_PHASES]
 
 

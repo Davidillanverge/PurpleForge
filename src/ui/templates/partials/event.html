@@ -15,12 +15,12 @@
   <span class="mr-2 select-none text-[11px] text-term-dim/60">{{ ev.ts|dt|truncate(20, true, "")|replace("Z", "") }} #{{ ev.seq }}</span>
 
   {% if t == "run_started" %}
-    <span class="text-term-purple">▶ run iniciado</span>
+    <span class="text-term-purple">▶ run started</span>
     <span class="text-term-dim">
       {% if d.get("provider") or d.get("model") %}· {{ d.get("provider") or "crewai" }}{% if d.get("model") %}/{{ d.get("model") }}{% endif %}{% endif %}
       {% if d.get("tools") %} · tools: {{ d.get("tools")|join(", ") }}{% endif %}
     </span>
-    <details class="mt-1"><summary class="cursor-pointer text-xs text-term-dim">tarea</summary><pre class="mt-1 text-term-dim">{{ d.get("task", "") }}</pre></details>
+    <details class="mt-1"><summary class="cursor-pointer text-xs text-term-dim">task</summary><pre class="mt-1 text-term-dim">{{ d.get("task", "") }}</pre></details>
 
   {% elif t == "assistant_message" %}
     <span class="text-term-purple">{{ d.get("phase") or "assistant" }} ›</span>
@@ -40,7 +40,7 @@
     {% if d.get("content") %}<pre class="mt-1 whitespace-pre-wrap text-term-fg">{{ d.get("content") }}</pre>{% endif %}
     {% if d.get("detail") %}
     <details class="mt-1">
-      <summary class="cursor-pointer text-xs text-cyan-300/80 hover:text-cyan-200">ver detalle / resultado ({{ d.get("detail")|length }} chars)</summary>
+      <summary class="cursor-pointer text-xs text-cyan-300/80 hover:text-cyan-200">view detail / result ({{ d.get("detail")|length }} chars)</summary>
       <pre class="mt-1 max-h-96 overflow-auto whitespace-pre-wrap rounded bg-term-panel p-2.5 text-xs text-term-fg/90">{{ d.get("detail") }}</pre>
     </details>
     {% endif %}
@@ -58,7 +58,7 @@
     <span class="text-[11px] text-term-dim">{% if d.data and d.data.exit_code is not none %}exit {{ d.data.exit_code }} · {% endif %}{{ d.duration_ms }}ms</span>
     {% set lines = (d.content or "").count("\n") %}
     <details {% if lines < 12 or d.is_error %}open{% endif %} class="mt-1">
-      <summary class="cursor-pointer text-xs text-term-dim">{{ lines + 1 }} líneas</summary>
+      <summary class="cursor-pointer text-xs text-term-dim">{{ lines + 1 }} lines</summary>
       <pre class="mt-1 max-h-80 overflow-auto rounded bg-term-panel p-2 text-xs {{ 'text-red-200' if d.is_error else 'text-term-fg/90' }}">{{ d.content }}</pre>
     </details>
 
@@ -70,29 +70,29 @@
     <pre class="whitespace-pre-wrap text-xs {{ 'text-red-300' if is_err else ('text-amber-300' if is_warn else ('text-cyan-300 font-semibold' if is_phase else 'text-term-fg/90')) }}">{{ txt }}</pre>
 
   {% elif t == "approval_requested" %}
-    <span class="text-amber-300">⚠ APROBACIÓN REQUERIDA</span> <span class="text-amber-100">{{ d.get("reason", "") }}</span>
+    <span class="text-amber-300">⚠ APPROVAL REQUIRED</span> <span class="text-amber-100">{{ d.get("reason", "") }}</span>
     <pre class="mt-1 text-xs text-term-dim">{{ d.get("name") or d.get("tool_name") or "" }} {{ (d.get("arguments") or {})|pretty_json }}</pre>
-    <div class="text-xs text-amber-200">→ decide en el panel de aprobación de arriba o en <a href="/approvals">/approvals</a></div>
+    <div class="text-xs text-amber-200">→ decide in the approval panel above or at <a href="/approvals">/approvals</a></div>
 
   {% elif t == "approval_resolved" %}
-    <span class="{{ 'text-green-300' if d.approved else 'text-red-300' }}">{{ "✔ aprobado" if d.approved else "✗ denegado" }}</span>
-    <span class="text-term-dim">por {{ d.by or "—" }}{% if d.comment %} — {{ d.comment }}{% endif %}</span>
+    <span class="{{ 'text-green-300' if d.approved else 'text-red-300' }}">{{ "✔ approved" if d.approved else "✗ denied" }}</span>
+    <span class="text-term-dim">by {{ d.by or "—" }}{% if d.comment %} — {{ d.comment }}{% endif %}</span>
 
   {% elif t == "provider_failover" %}
-    <span class="text-orange-300">⇄ failover</span> {{ d.from_provider }} → {{ d.to_provider or "(ninguno)" }} <span class="text-term-dim">{{ d.error }}</span>
+    <span class="text-orange-300">⇄ failover</span> {{ d.from_provider }} → {{ d.to_provider or "(none)" }} <span class="text-term-dim">{{ d.error }}</span>
 
   {% elif t == "budget_exceeded" %}
-    <span class="text-orange-300">■ presupuesto agotado</span> {{ d.reason }}
+    <span class="text-orange-300">■ budget exceeded</span> {{ d.reason }}
 
   {% elif t == "run_completed" %}
-    <span class="text-green-300">✔ run completado</span>
+    <span class="text-green-300">✔ run completed</span>
     {# the final answer is already the last assistant message right above #}
 
   {% elif t == "run_failed" %}
-    <span class="text-red-300">✗ run fallido</span> {{ d.error }}
+    <span class="text-red-300">✗ run failed</span> {{ d.error }}
 
   {% elif t == "run_cancelled" %}
-    <span class="text-zinc-300">■ run cancelado</span>
+    <span class="text-zinc-300">■ run cancelled</span>
 
   {% else %}
     <span class="text-term-dim">{{ t }}</span> <pre class="text-xs text-term-dim">{{ d|pretty_json }}</pre>

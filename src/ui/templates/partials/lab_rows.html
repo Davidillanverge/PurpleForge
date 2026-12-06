@@ -18,49 +18,49 @@
     <div class="pf-row-actions">
       {% if act.deploy %}
       <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/deploy" hx-disabled-elt="this"
-              hx-confirm="Desplegar {{ lab.name }}: ejecutará deploy.sh y creará infraestructura cloud real con coste. ¿Continuar?"
-              title="Desplegar laboratorio (forge deploy)">▶ Desplegar</button>
+              hx-confirm="Deploy {{ lab.name }}: runs deploy.sh and creates real cloud infrastructure with cost. Continue?"
+              title="Deploy lab (forge deploy)">▶ Deploy</button>
       {% elif act.start %}
       <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/start" hx-disabled-elt="this"
-              hx-confirm="¿Encender {{ lab.name }}? Ejecutará start.sh y volverá a facturar cómputo."
-              title="Encender laboratorio parado (forge start)">▶ Encender</button>
+              hx-confirm="Start {{ lab.name }}? Runs start.sh and resumes compute billing."
+              title="Start stopped lab (forge start)">▶ Start</button>
       {% else %}
       <button class="pf-btn-secondary pf-btn-xs" type="button" disabled
-              title="Disponible cuando el lab esté aprobado (desplegar) o parado (encender)">▶ Desplegar</button>
+              title="Available when the lab is approved (deploy) or stopped (start)">▶ Deploy</button>
       {% endif %}
 
       {% if act.stop %}
       <button class="pf-btn-secondary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/stop" hx-disabled-elt="this"
-              hx-confirm="¿Parar {{ lab.name }}? Ejecutará stop.sh (apagado ordenado conservando discos y estado)."
-              title="Parar laboratorio (forge stop)">■ Parar</button>
+              hx-confirm="Stop {{ lab.name }}? Runs stop.sh (clean shutdown preserving disks and state)."
+              title="Stop lab (forge stop)">■ Stop</button>
       {% else %}
       <button class="pf-btn-secondary pf-btn-xs" type="button" disabled
-              title="Disponible cuando el lab esté desplegado o validado">■ Parar</button>
+              title="Available when the lab is deployed or validated">■ Stop</button>
       {% endif %}
 
       {% if act.teardown %}
       <details class="pf-teardown-pop">
-        <summary class="pf-btn-danger pf-btn-xs" title="Destruir infraestructura a coste cero (forge teardown)">✗ Destruir</summary>
+        <summary class="pf-btn-danger pf-btn-xs" title="Destroy infrastructure to zero cost (forge teardown)">✗ Destroy</summary>
         <form class="pf-teardown-form" hx-post="/ui/labs/{{ lab.id }}/forge/teardown"
-              hx-confirm="Destruir {{ lab.name }}: borrará TODOS sus recursos cloud y verificará coste cero. No se puede deshacer.">
-          <label class="text-[11px] text-red-200">Escribe <b>{{ lab.name }}</b> para confirmar:</label>
+              hx-confirm="Destroy {{ lab.name }}: deletes ALL its cloud resources and verifies zero cost. This cannot be undone.">
+          <label class="text-[11px] text-red-200">Type <b>{{ lab.name }}</b> to confirm:</label>
           <div class="flex items-center gap-1.5">
             <input class="input pf-teardown-input" name="confirm_name" placeholder="{{ lab.name }}" autocomplete="off" required>
-            <button class="pf-btn-danger pf-btn-xs" type="submit">confirmar</button>
+            <button class="pf-btn-danger pf-btn-xs" type="submit">confirm</button>
           </div>
         </form>
       </details>
       {% else %}
       <button class="pf-btn-danger pf-btn-xs" type="button" disabled
-              title="Disponible cuando exista infraestructura desplegada o fallida">✗ Destruir</button>
+              title="Available when deployed or failed infrastructure exists">✗ Destroy</button>
       {% endif %}
 
       {% if act.modify %}
       <a href="/labs/{{ lab.id }}/modify" class="pf-btn-modify pf-btn-xs"
-         title="Modificación en caliente del laboratorio desplegado">⚡ Modificar</a>
+         title="Hot modification of the deployed lab">⚡ Modify</a>
       {% else %}
       <button class="pf-btn-secondary pf-btn-xs" type="button" disabled
-              title="Disponible cuando el lab esté desplegado o validado">⚡ Modificar</button>
+              title="Available when the lab is deployed or validated">⚡ Modify</button>
       {% endif %}
     </div>
   </td>
@@ -71,7 +71,7 @@
 {% else %}
 <tr>
   <td colspan="6" class="py-10 text-center text-term-dim">
-    Sin laboratorios todavía — <a href="/labs/new" class="text-term-purple hover:underline">crea tu primer laboratorio</a>
+    No labs yet — <a href="/labs/new" class="text-term-purple hover:underline">create your first lab</a>
   </td>
 </tr>
 {% endfor %}

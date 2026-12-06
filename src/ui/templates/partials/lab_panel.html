@@ -5,13 +5,13 @@
   {% if busy %}hx-get="/ui/partials/labs/{{ lab.id }}/panel" hx-trigger="every 3s" hx-target="#lab-panel"{% endif %}>
   <div class="flex flex-wrap items-center gap-3 border-b border-term-line px-4 py-3">
     <h1 class="text-lg text-term-fg">{{ lab.name }}</h1>
-    <span class="badge {{ lab.state|state_class }}" title="estado: {{ st }}">{% if lab.state in INFRA_STATES %}●{% endif %} {{ lab.state|state_label }}</span>
+    <span class="badge {{ lab.state|state_class }}" title="state: {{ st }}">{% if lab.state in INFRA_STATES %}●{% endif %} {{ lab.state|state_label }}</span>
     {% if lab.cloud %}<span class="badge border-term-line text-term-dim">{{ lab.cloud }}</span>{% endif %}
-    {% if lab.state in INFRA_STATES %}<span class="text-xs text-orange-300">● puede haber infraestructura viva (coste)</span>{% endif %}
+    {% if lab.state in INFRA_STATES %}<span class="text-xs text-orange-300">● live infrastructure may exist (incurring cost)</span>{% endif %}
     <div class="ml-auto flex flex-wrap items-center gap-2">
-      <a class="pf-btn-primary pf-btn-xs" href="/labs/{{ lab.id }}/create">fases / reanudar</a>
-      {% if st in ("deployed", "validated") %}<a class="pf-btn-modify pf-btn-xs" href="/labs/{{ lab.id }}/modify">⚡ modificar en caliente</a>{% endif %}
-      {% if has_report %}<a class="pf-btn-secondary pf-btn-xs" href="/labs/{{ lab.id }}/report">📋 reporte</a>{% endif %}
+      <a class="pf-btn-primary pf-btn-xs" href="/labs/{{ lab.id }}/create">phases / resume</a>
+      {% if st in ("deployed", "validated") %}<a class="pf-btn-modify pf-btn-xs" href="/labs/{{ lab.id }}/modify">⚡ hot modify</a>{% endif %}
+      {% if has_report %}<a class="pf-btn-secondary pf-btn-xs" href="/labs/{{ lab.id }}/report">📋 report</a>{% endif %}
     </div>
   </div>
 
@@ -22,10 +22,10 @@
 
     {% if busy and busy_run %}
     <div class="pf-next pf-next-busy">
-      <div class="pf-next-kicker">operación en curso</div>
+      <div class="pf-next-kicker">operation in progress</div>
       <div class="pf-next-title">{{ next.title }}</div>
       <div class="pf-next-actions">
-        <a class="pf-btn-secondary" href="{{ '/labs/' ~ lab.id ~ '/modify?run=' ~ busy_run.id if busy_run.agent == 'lab-manager' else '/labs/' ~ lab.id ~ '/create?run=' ~ busy_run.id }}">ver fases y logs en vivo →</a>
+        <a class="pf-btn-secondary" href="{{ '/labs/' ~ lab.id ~ '/modify?run=' ~ busy_run.id if busy_run.agent == 'lab-manager' else '/labs/' ~ lab.id ~ '/create?run=' ~ busy_run.id }}">view phases &amp; live logs →</a>
       </div>
     </div>
     {% endif %}
@@ -33,14 +33,14 @@
     {% if validation and st in ("deployed", "validated") %}
     <div class="pf-validation {{ 'pf-validation-ok' if validation.all_ok else 'pf-validation-ko' }}">
       <div class="pf-validation-head">
-        {{ "✔" if validation.all_ok else "⚠" }} última validación
+        {{ "✔" if validation.all_ok else "⚠" }} last validation
         <span class="pf-validation-when">{{ validation.written_at|epoch_dt }}</span>
       </div>
       <div class="pf-validation-counts">
-        <span>estado <b>{{ validation.overall_status }}</b></span>
-        <span>validadas <b>{{ validation.passed }}/{{ validation.total }}</b></span>
+        <span>status <b>{{ validation.overall_status }}</b></span>
+        <span>passed <b>{{ validation.passed }}/{{ validation.total }}</b></span>
       </div>
-      {% set labels = {"failed": "fallidas (failed)", "partially_satisfied": "parciales (partially_satisfied)", "unable_to_verify": "sin verificar (unable_to_verify)"} %}
+      {% set labels = {"failed": "failed", "partially_satisfied": "partially satisfied (partially_satisfied)", "unable_to_verify": "unable to verify (unable_to_verify)"} %}
       {% for verdict, ids in validation.pending.items() %}
       <div class="pf-validation-row"><span class="pf-validation-verdict">{{ labels.get(verdict, verdict) }}:</span> {{ ids|join(", ") }}</div>
       {% endfor %}
@@ -49,32 +49,32 @@
 
     {# ---------------------------------------------------------------- details #}
     <dl class="kv">
-      <dt>spec</dt><dd>{{ lab.spec_path or "— (borrador: sin spec)" }}</dd>
-      <dt>descripción</dt><dd>{{ lab.description or "—" }}</dd>
-      {% if has_report %}<dt>reporte</dt><dd><a href="/labs/{{ lab.id }}/report">📋 reporte de operación del lab</a> <span class="text-term-dim">(hosts, accesos, credenciales, usuarios, grupos, defensa, vulns)</span></dd>{% endif %}
-      <dt>último cambio</dt><dd>{{ lab.state_changed_at|dt }} <span class="text-term-dim">({{ lab.state_changed_at|ago }})</span></dd>
-      <dt>tokens del lab</dt><dd>{% if lab_usage.runs %}{% with u = lab_usage %}{% include "partials/usage.html" %}{% endwith %}
+      <dt>spec</dt><dd>{{ lab.spec_path or "— (draft: no spec)" }}</dd>
+      <dt>description</dt><dd>{{ lab.description or "—" }}</dd>
+      {% if has_report %}<dt>report</dt><dd><a href="/labs/{{ lab.id }}/report">📋 lab operations report</a> <span class="text-term-dim">(hosts, access, credentials, users, groups, defense, vulns)</span></dd>{% endif %}
+      <dt>last change</dt><dd>{{ lab.state_changed_at|dt }} <span class="text-term-dim">({{ lab.state_changed_at|ago }})</span></dd>
+      <dt>lab tokens</dt><dd>{% if lab_usage.runs %}{% with u = lab_usage %}{% include "partials/usage.html" %}{% endwith %}
         {% for agent, u in lab_usage_by_agent.items() %}<div class="text-xs text-term-dim">↳ {{ agent }}: {{ u.total_tokens|tok }} <span class="text-term-dim/70">(in {{ u.input_tokens|tok }} · out {{ u.output_tokens|tok }} · {{ u.runs }} run{{ "" if u.runs == 1 else "s" }})</span></div>{% endfor %}
-        {% else %}<span class="text-term-dim">— (ningún agente ha trabajado en este lab)</span>{% endif %}</dd>
+        {% else %}<span class="text-term-dim">— (no agent has worked on this lab yet)</span>{% endif %}</dd>
     </dl>
 
     {% if manifest and manifest.incomplete %}
-    <div class="rounded border border-amber-500/50 p-3 text-xs text-amber-200">⚠ {{ manifest.path }} existe pero no es un manifest completo de <span class="text-term-fg">forge generate</span>: recompila el lab para ver coste, aislamiento y reconciliación.</div>
+    <div class="rounded border border-amber-500/50 p-3 text-xs text-amber-200">⚠ {{ manifest.path }} exists but is not a complete <span class="text-term-fg">forge generate</span> manifest: recompile the lab to see cost, isolation, and reconciliation.</div>
     {% elif manifest %}
     <div class="rounded border border-term-line p-3">
       <div class="mb-2 text-xs uppercase tracking-wider text-term-dim">lab-manifest-v2.json</div>
       <dl class="kv">
-        <dt>provider / región</dt><dd>{{ manifest.provider }} / {{ manifest.region }}</dd>
-        <dt>aislamiento</dt><dd class="{{ 'text-green-300' if manifest.isolation == 'vpn-only' else 'text-red-300' }}">{{ manifest.isolation }}</dd>
-        <dt>coste estimado</dt><dd>${{ manifest.cost.hourly_usd }}/h · ${{ manifest.cost.estimated_daily_usd }}/día · ${{ manifest.cost.estimated_monthly_usd }}/mes
-          <span class="text-term-dim">(alerta ${{ manifest.cost.budget_alert_usd }})</span>
+        <dt>provider / region</dt><dd>{{ manifest.provider }} / {{ manifest.region }}</dd>
+        <dt>isolation</dt><dd class="{{ 'text-green-300' if manifest.isolation == 'vpn-only' else 'text-red-300' }}">{{ manifest.isolation }}</dd>
+        <dt>estimated cost</dt><dd>${{ manifest.cost.hourly_usd }}/h · ${{ manifest.cost.estimated_daily_usd }}/day · ${{ manifest.cost.estimated_monthly_usd }}/mo
+          <span class="text-term-dim">(alert ${{ manifest.cost.budget_alert_usd }})</span>
           {% if manifest.cost.warning %}<div class="text-amber-300">⚠ {{ manifest.cost.warning }}</div>{% endif %}</dd>
         <dt>auto-shutdown</dt><dd>{{ manifest.auto_shutdown or "—" }}</dd>
-        <dt>máquinas ({{ manifest.machines|length }})</dt><dd>{% for m in manifest.machines %}{{ m.id }} <span class="text-term-dim">({{ m.role }}, {{ m.distro }})</span>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
+        <dt>machines ({{ manifest.machines|length }})</dt><dd>{% for m in manifest.machines %}{{ m.id }} <span class="text-term-dim">({{ m.role }}, {{ m.distro }})</span>{% if not loop.last %}, {% endif %}{% endfor %}</dd>
         <dt>vulns ({{ manifest.vulns|length }})</dt><dd class="text-amber-200">{{ manifest.vulns|join(", ") or "—" }}</dd>
-        <dt>reconciliación</dt><dd>on_conflict: {{ manifest.reconciliation.on_conflict }} ·
-          {{ manifest.reconciliation.excluded_controls|length }} controles excluidos ·
-          {{ manifest.reconciliation.warnings|length }} avisos
+        <dt>reconciliation</dt><dd>on_conflict: {{ manifest.reconciliation.on_conflict }} ·
+          {{ manifest.reconciliation.excluded_controls|length }} excluded controls ·
+          {{ manifest.reconciliation.warnings|length }} warnings
           {% for x in manifest.reconciliation.excluded_controls %}<div class="text-amber-200">− {{ x.detail }}</div>{% endfor %}
           {% for w in manifest.reconciliation.warnings %}<div class="text-amber-300">⚠ {{ w.detail }}</div>{% endfor %}</dd>
       </dl>
@@ -86,20 +86,20 @@
     {% set show_delete = lab.state not in INFRA_STATES %}
     {% if show_teardown or show_delete %}
     <div class="pf-danger">
-      <div class="pf-danger-title">zona peligrosa</div>
+      <div class="pf-danger-title">danger zone</div>
       {% if show_teardown %}
       <form class="flex flex-wrap items-center gap-2" hx-post="/ui/labs/{{ lab.id }}/forge/teardown"
-            hx-confirm="Destruir {{ lab.name }}: forge teardown borrará TODOS sus recursos cloud y verificará coste cero. No se puede deshacer.">
-        <input class="input max-w-md" name="confirm_name" placeholder="escribe {{ lab.name }} para confirmar" autocomplete="off" required>
-        <button class="pf-btn-danger" type="submit" title="forge teardown {{ lab.spec_path }} --force (sin IA)">✗ destruir lab</button>
-        <span class="text-xs text-term-dim">borra toda la infraestructura y verifica coste cero</span>
+            hx-confirm="Destroy {{ lab.name }}: forge teardown will delete ALL its cloud resources and verify zero cost. This cannot be undone.">
+        <input class="input max-w-md" name="confirm_name" placeholder="type {{ lab.name }} to confirm" autocomplete="off" required>
+        <button class="pf-btn-danger" type="submit" title="forge teardown {{ lab.spec_path }} --force (no AI)">✗ destroy lab</button>
+        <span class="text-xs text-term-dim">deletes all infrastructure and verifies zero cost</span>
       </form>
       {% endif %}
       {% if show_delete %}
       <div class="flex flex-wrap items-center gap-2">
         <button class="pf-btn-danger" hx-post="/ui/labs/{{ lab.id }}/delete"
-                hx-confirm="¿Borrar el registro del lab {{ lab.name }}? (no toca specs/ ni generated/)">borrar registro</button>
-        <span class="text-xs text-term-dim">quita el lab de la lista; no toca specs/ ni generated/</span>
+                hx-confirm="Delete lab record {{ lab.name }}? (does not touch specs/ or generated/)">delete record</button>
+        <span class="text-xs text-term-dim">removes the lab from the list; does not touch specs/ or generated/</span>
       </div>
       {% endif %}
     </div>
