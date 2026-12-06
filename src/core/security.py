@@ -50,6 +50,13 @@ def scrub_env(environ: Mapping[str, str], *, allow_cloud: bool = False) -> dict[
     return out
 
 
+import re
+from collections.abc import Callable
+
+_ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
+_URGENT_LOG_TOKENS = ("== ", "[FASE", "[FAIL]", "[WARN]", "WARN:", "FAIL:", "PLAY [", "fatal:", "FAILED", "PLAY RECAP", "DEPLOY COMPLETE")
+
+
 async def run_subprocess(
     argv: list[str],
     *,
@@ -57,8 +64,15 @@ async def run_subprocess(
     env: Mapping[str, str],
     timeout: float,
     max_output_chars: int = DEFAULT_MAX_OUTPUT_CHARS,
+    on_chunk: Callable[[str], None] | None = None,
+    flush_interval: float = 1.5,
 ) -> ToolResult:
-    """Run without a TTY or stdin; on timeout kill the whole process group."""
+    """Run without a TTY or stdin; on timeout kill the whole process group.
+
+    When ``on_chunk`` is provided, streams stdout/stderr chunks incrementally (flushing
+    every ``flush_interval`` seconds or immediately on phase/error markers) so the UI
+    displays live progress during long-running ``forge`` operations.
+    """
     proc = await asyncio.create_subprocess_exec(
         *argv,
         cwd=str(cwd),
@@ -68,9 +82,44 @@ async def run_subprocess(
         stderr=asyncio.subprocess.STDOUT,
         start_new_session=True,
     )
+    chunks: list[str] = []
+    pending: list[str] = []
+    loop = asyncio.get_running_loop()
+    last_flush = loop.time()
+
+    def _flush() -> None:
+        nonlocal last_flush
+        if on_chunk is not None and pending:
+            text_chunk = _ANSI_RE.sub("", "".join(pending))
+            if text_chunk.strip():
+                on_chunk(text_chunk)
+            pending.clear()
+            last_flush = loop.time()
+
+    async def _read_stream() -> None:
+        assert proc.stdout is not None
+        while True:
+            raw = await proc.stdout.readline()
+            if not raw:
+                break
+            line = raw.decode("utf-8", errors="replace")
+            chunks.append(line)
+            if on_chunk is not None:
+                pending.append(line)
+                now = loop.time()
+                if (
+                    (now - last_flush) >= flush_interval
+                    or len(pending) >= 25
+                    or any(tok in line for tok in _URGENT_LOG_TOKENS)
+                ):
+                    _flush()
+        _flush()
+        await proc.wait()
+
     try:
-        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+        await asyncio.wait_for(_read_stream(), timeout=timeout)
     except (asyncio.TimeoutError, asyncio.CancelledError) as exc:
+        _flush()
         try:
             os.killpg(proc.pid, signal.SIGKILL)
         except ProcessLookupError:
@@ -83,7 +132,7 @@ async def run_subprocess(
             is_error=True,
             data={"exit_code": None, "timed_out": True},
         )
-    text = out.decode("utf-8", errors="replace")
+    text = "".join(chunks)
     code = proc.returncode
     return ToolResult(
         content=f"exit code: {code}\n{truncate(text, max_output_chars)}",

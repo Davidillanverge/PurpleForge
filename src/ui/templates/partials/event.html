@@ -63,7 +63,11 @@
     </details>
 
   {% elif t == "tool_output" %}
-    <pre class="text-xs text-term-fg/90">{{ d.content }}</pre>
+    {% set txt = d.content or "" %}
+    {% set is_err = "[FAIL]" in txt or "FAIL:" in txt or "fatal:" in txt or "FAILED!" in txt %}
+    {% set is_warn = "[WARN]" in txt or "WARN:" in txt %}
+    {% set is_phase = "== " in txt or "[FASE" in txt or "PLAY [" in txt or "PLAY RECAP" in txt %}
+    <pre class="whitespace-pre-wrap text-xs {{ 'text-red-300' if is_err else ('text-amber-300' if is_warn else ('text-cyan-300 font-semibold' if is_phase else 'text-term-fg/90')) }}">{{ txt }}</pre>
 
   {% elif t == "approval_requested" %}
     <span class="text-amber-300">⚠ APROBACIÓN REQUERIDA</span> <span class="text-amber-100">{{ d.get("reason", "") }}</span>

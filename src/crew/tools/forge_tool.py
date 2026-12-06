@@ -90,6 +90,7 @@ class PFForgeTool(BaseTool):
             allow_cloud=allow_cloud_credentials,
         )
         env["PYTHONPATH"] = forge_pythonpath(env)
+        env["PYTHONUNBUFFERED"] = "1"
         self._env = env
         self._python = python
         self._max_output_chars = max_output_chars
@@ -145,7 +146,7 @@ class PFForgeTool(BaseTool):
                 id=call_id,
                 name=self.name,
                 is_error=is_error,
-                content=truncate(content, 4_000),
+                content=truncate(content, 12_000 if is_error else 4_000),
                 data=data,
                 duration_ms=int((time.monotonic() - started) * 1000),
             )
@@ -189,6 +190,17 @@ class PFForgeTool(BaseTool):
                 return msg
 
         command = [self._python, "-m", "forge", subcommand, *args, *self._pinned_out_dir(subcommand)]
+
+        def _emit_chunk(chunk: str) -> None:
+            if self._emitter is not None:
+                self._emitter.emit_sync(
+                    EventType.TOOL_OUTPUT,
+                    loop=self._event_loop,
+                    id=call_id,
+                    name=self.name,
+                    content=chunk,
+                )
+
         loop = asyncio.new_event_loop()
         try:
             result = loop.run_until_complete(
@@ -198,6 +210,7 @@ class PFForgeTool(BaseTool):
                     env=self._env,
                     timeout=timeout_seconds,
                     max_output_chars=self._max_output_chars,
+                    on_chunk=_emit_chunk if self._emitter is not None else None,
                 )
             )
         finally:
