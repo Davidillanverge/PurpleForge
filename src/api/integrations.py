@@ -282,7 +282,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
             Field("AWS_REGION", "región", placeholder="eu-west-1"),
             Field("AWS_PROFILE", "perfil", placeholder="(alternativa a las claves)", help="ignorado si hay claves"),
         ),
-        runbook="AWS-DEPLOY-RUNBOOK.md",
+        runbook="docs/runbooks/AWS-DEPLOY-RUNBOOK.md",
         test=check_aws,
     ),
     Integration(
@@ -297,7 +297,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
             Field("ARM_CLIENT_SECRET", "client secret", secret=True),
             Field("PF_TFSTATE_RG", "RG del estado TF", placeholder="(default del harness)"),
         ),
-        runbook="AZURE-DEPLOY-RUNBOOK.md",
+        runbook="docs/runbooks/AZURE-DEPLOY-RUNBOOK.md",
         test=check_azure,
     ),
     Integration(
@@ -318,7 +318,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
                 help="vacío = ssh-agent del host",
             ),
         ),
-        runbook="PROXMOX-DEPLOY-RUNBOOK.md",
+        runbook="docs/runbooks/PROXMOX-DEPLOY-RUNBOOK.md",
         test=check_proxmox,
     ),
     Integration(
@@ -332,7 +332,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
             Field("PF_ELASTIC_AGENT_VERSION", "versión del agente", placeholder="9.5.4"),
             Field("PF_FLEET_INSECURE", "CA self-signed (insecure)", kind="bool"),
         ),
-        runbook="TELEMETRY-DEPLOY-RUNBOOK.md",
+        runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
         test=check_elastic,
     ),
     Integration(
@@ -345,7 +345,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
             Field("PF_CLOUDFLARE_ENROLL_CLIENT_ID", "client id", placeholder="….access"),
             Field("PF_CLOUDFLARE_ENROLL_CLIENT_SECRET", "client secret", secret=True),
         ),
-        runbook="TELEMETRY-DEPLOY-RUNBOOK.md",
+        runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
         test=check_cloudflare,
     ),
     Integration(
@@ -364,7 +364,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
                 file_name="WindowsDefenderATPOnboardingScript.cmd",
             ),
         ),
-        runbook="TELEMETRY-DEPLOY-RUNBOOK.md",
+        runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
         test=check_mde,
     ),
     Integration(
@@ -377,7 +377,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
             Field("PF_CALDERA_GROUP", "grupo", placeholder="red"),
             Field("PF_CALDERA_API_KEY", "API key", secret=True, help="solo si la descarga está autenticada"),
         ),
-        runbook="BAS-DEPLOY-RUNBOOK.md",
+        runbook="docs/runbooks/BAS-DEPLOY-RUNBOOK.md",
         test=check_caldera,
     ),
     Integration(
