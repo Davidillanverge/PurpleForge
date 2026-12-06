@@ -30,8 +30,8 @@ def derive_secrets(spec: LabSpecV2) -> dict[str, Any]:
 
     def next_password(policy: str, explicit: str | None) -> str:
         nonlocal crack_idx
-        if policy == "explicit" and explicit:
-            return explicit
+        if explicit and explicit.strip():
+            return explicit.strip()
         if policy == "crackable_wordlist":
             pw = crack_pool[crack_idx % len(crack_pool)]
             crack_idx += 1

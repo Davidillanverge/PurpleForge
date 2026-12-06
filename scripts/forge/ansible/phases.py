@@ -21,7 +21,14 @@ from forge.primitives import (
     wrap_block_rescue,
 )
 
-_BUILTIN_WIN_SERVICES: dict[str, str] = {"iis": "iis-install.yml", "mssql": "mssql-install.yml"}
+_BUILTIN_WIN_SERVICES: dict[str, str] = {
+    "iis": "iis-install.yml",
+    "w3svc": "iis-install.yml",
+    "iis-web": "iis-install.yml",
+    "web-server": "iis-install.yml",
+    "mssql": "mssql-install.yml",
+    "mssqlserver": "mssql-install.yml",
+}
 
 
 def build_env_map(spec: LabSpecV2, secrets: dict[str, Any]) -> dict[str, str]:
@@ -90,17 +97,36 @@ def render_base_windows(spec: LabSpecV2, secrets: dict[str, Any], env_map: dict[
     return plays
 
 
+def _host_needs_iis(spec: LabSpecV2, host_id: str) -> bool:
+    for art in spec.artifacts:
+        if host_id in art.target_machines and "inetpub" in (art.destination or "").lower():
+            return True
+    for v in spec.vulnerabilities:
+        for step in v.steps:
+            t = step.target or (v.targets[0] if v.targets else "")
+            if t != host_id:
+                continue
+            blob = f"{step.params.get('path', '')} {step.params.get('service_name', '')}".lower()
+            if "inetpub" in blob or "w3svc" in blob:
+                return True
+    return False
+
+
 def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, Any]]:
     plays: list[dict[str, Any]] = []
     services_dst = out_dir / "ansible" / "services"
 
     for m in spec.machines:
+        installed_tpls: set[str] = set()
         for svc in m.services:
             key = svc.name.lower()
-            if m.os.family == "windows" and key in _BUILTIN_WIN_SERVICES:
-                tpl_name = _BUILTIN_WIN_SERVICES[key]
+            tpl_name = _BUILTIN_WIN_SERVICES.get(key) or _BUILTIN_WIN_SERVICES.get(svc.type.lower())
+            if m.os.family == "windows" and not tpl_name and ("iis" in key or "w3svc" in key):
+                tpl_name = "iis-install.yml"
+            if m.os.family == "windows" and tpl_name and tpl_name not in installed_tpls:
                 src = TEMPLATES_DIR / "ansible" / "services" / tpl_name
                 if src.is_file():
+                    installed_tpls.add(tpl_name)
                     services_dst.mkdir(parents=True, exist_ok=True)
                     shutil.copy(src, services_dst / tpl_name)
                     plays.append(
@@ -118,6 +144,21 @@ def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, A
                         "hosts": m.id,
                         "gather_facts": False,
                         "tasks": [{"name": f"install {svc.name}", "ansible.builtin.package": {"name": svc.name, "state": "present"}, "become": True}],
+                    }
+                )
+        # Auto-install IIS if a Windows host receives inetpub artifacts or W3SVC vulnerability steps
+        if m.os.family == "windows" and "iis-install.yml" not in installed_tpls and _host_needs_iis(spec, m.id):
+            src = TEMPLATES_DIR / "ansible" / "services" / "iis-install.yml"
+            if src.is_file():
+                installed_tpls.add("iis-install.yml")
+                services_dst.mkdir(parents=True, exist_ok=True)
+                shutil.copy(src, services_dst / "iis-install.yml")
+                plays.append(
+                    {
+                        "name": f"PurpleForge | service | iis (auto-detected) -> {m.id}",
+                        "hosts": m.id,
+                        "gather_facts": False,
+                        "tasks": [{"name": "install iis", "ansible.builtin.include_tasks": "../services/iis-install.yml"}],
                     }
                 )
     return plays
@@ -193,7 +234,7 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
             lines.append(
                 f"$pw = ConvertTo-SecureString '{pw}' -AsPlainText -Force; "
                 f"if (-not (Get-ADUser -Filter \"SamAccountName -eq '{uname}'\" -ErrorAction SilentlyContinue)) "
-                f"{{ New-ADUser -Name '{display}' -SamAccountName '{uname}' -AccountPassword $pw -Enabled $true -PasswordNeverExpires $true -Description '{desc}' {path_arg} }}"
+                f"{{ New-ADUser -Name '{uname}' -DisplayName '{display}' -SamAccountName '{uname}' -AccountPassword $pw -Enabled $true -PasswordNeverExpires $true -Description '{desc}' {path_arg} }}"
             )
             for grp in u.groups:
                 lines.append(f"Add-ADGroupMember -Identity '{ps_quote(grp)}' -Members '{uname}' -ErrorAction SilentlyContinue")
