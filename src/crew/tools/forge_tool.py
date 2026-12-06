@@ -33,7 +33,7 @@ class ForgeInput(BaseModel):
         default_factory=list,
         description="Arguments after the subcommand, e.g. ['specs/lab.spec.yml'].",
     )
-    timeout_seconds: int = Field(default=900, ge=1, le=14_400)
+    timeout_seconds: int = Field(default=2700, ge=1, le=14_400)
 
 
 class PFForgeTool(BaseTool):
@@ -151,7 +151,9 @@ class PFForgeTool(BaseTool):
                 duration_ms=int((time.monotonic() - started) * 1000),
             )
 
-    def _run(self, subcommand: str, args: list[str] | None = None, timeout_seconds: int = 900) -> str:
+    def _run(self, subcommand: str, args: list[str] | None = None, timeout_seconds: int = 2700) -> str:
+        if subcommand in ("deploy", "teardown", "reset") and timeout_seconds < 2700:
+            timeout_seconds = 2700
         args = args or []
         call_id = f"crew-{uuid.uuid4().hex[:12]}"
         started = time.monotonic()
