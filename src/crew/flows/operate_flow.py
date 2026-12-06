@@ -70,7 +70,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
         manager_runner: Callable[[dict[str, Any]], ChangePlan] | None = None,
         operator_runner: Callable[[ChangePlan], ExecutionEvidence] | None = None,
         validator_runner: Callable[[str, str], ValidationReport] | None = None,
-        use_llm_for_report: bool = False,
+        use_llm_for_report: bool = True,
     ) -> None:
         super().__init__()
         self._repo_root = Path(repo_root).resolve()
@@ -431,9 +431,12 @@ class OperateLabFlow(Flow[OperateFlowState]):
         )
         self.state.report = rep.model_dump(mode="json")
         if self.state.lab_id:
-            out_dir = self._lab_dir() / "reports"
+            lab_dir = self._lab_dir()
+            out_dir = lab_dir / "reports"
             out_dir.mkdir(parents=True, exist_ok=True)
             (out_dir / f"{rtype}.md").write_text(rep.markdown, encoding="utf-8")
+            if rtype != "validation":
+                (lab_dir / "lab-report.md").write_text(rep.markdown, encoding="utf-8")
 
         if self.state.status == "failed":
             self._emit(EventType.RUN_FAILED, error=self.state.error, output=rep.title)

@@ -194,6 +194,8 @@ def _live(lab_dir: Path, repo_root: Path, provider: str | None) -> LiveAccess | 
 
 
 def _first_report_doc(lab_dir: Path, repo_root: Path) -> RenderedDoc | None:
+    if (lab_dir / "lab-report.md").is_file():
+        return _doc(lab_dir, repo_root, "lab-report.md")
     reports_dir = lab_dir / "reports"
     if reports_dir.is_dir():
         for name in ("current_state.md", "deployment.md", "lab_design.md", "ctf_design.md"):
@@ -206,7 +208,7 @@ def _first_report_doc(lab_dir: Path, repo_root: Path) -> RenderedDoc | None:
         )
         if mds:
             return _doc(reports_dir, repo_root, mds[0].name)
-    return _doc(lab_dir, repo_root, "lab-report.md")
+    return None
 
 
 def _validation_doc(lab_dir: Path, repo_root: Path) -> RenderedDoc | None:

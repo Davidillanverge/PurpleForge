@@ -582,6 +582,8 @@ def _prepare_report_writer(ctx: AgentContext) -> PreparedRun:
         out_dir = lab_dir / "reports"
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f"{report_type}.md").write_text(rep.markdown, encoding="utf-8")
+        if report_type != "validation":
+            (lab_dir / "lab-report.md").write_text(rep.markdown, encoding="utf-8")
         emitter.emit_sync(EventType.RUN_COMPLETED, loop=gate._loop, output=rep.title)
         return RunStatus.COMPLETED, rep.markdown, None
 

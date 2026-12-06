@@ -110,7 +110,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         vuln_creator_runner: Callable[[dict[str, Any], str], VulnCreationResult] | None = None,
         monitor_runner: Callable[[str], MonitorDiagnosis] | None = None,
         validator_runner: Callable[[str], ValidationReport] | None = None,
-        use_llm_for_report: bool = False,
+        use_llm_for_report: bool = True,
     ) -> None:
         super().__init__()
         self._repo_root = Path(repo_root).resolve()
@@ -748,6 +748,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
             if not decision.approved:
                 self.state.validation_skipped = True
                 self.state.status = "completed"
+                self._save_checkpoint("validation")
                 self._emit_phase(
                     "validation",
                     "skipped",
@@ -837,8 +838,17 @@ class BuildLabFlow(Flow[BuildFlowState]):
         out_dir = self._repo_root / "generated" / self._lab_id / "reports"
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / f"{rtype}.md").write_text(rep.markdown, encoding="utf-8")
+        # Also write canonical lab-report.md read by the UI /labs/<id>/report page
+        (self._repo_root / "generated" / self._lab_id / "lab-report.md").write_text(
+            rep.markdown, encoding="utf-8"
+        )
         self._save_checkpoint("reporting")
-        self._emit_phase("reporting", "done", rep.title)
+        rep_mode = (rep.metadata or {}).get("mode", "deterministic")
+        fallback_err = (rep.metadata or {}).get("llm_fallback_error")
+        phase_msg = f"{rep.title} [{rep_mode}]"
+        if fallback_err:
+            phase_msg += f" (LLM fallback: {fallback_err})"
+        self._emit_phase("reporting", "done", phase_msg)
 
         if self.state.status == "failed":
             self._emit(EventType.RUN_FAILED, error=self.state.error, output=rep.title)
