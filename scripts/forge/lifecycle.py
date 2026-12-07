@@ -468,7 +468,11 @@ def cmd_destroy(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
-    provider_dirs = sorted(d for d in tf_root.iterdir() if d.is_dir())
+    active_provider = str(prof.get("provider") or "").strip().lower()
+    if active_provider and (tf_root / active_provider).is_dir():
+        provider_dirs = [tf_root / active_provider]
+    else:
+        provider_dirs = sorted(d for d in tf_root.iterdir() if d.is_dir())
     if not provider_dirs:
         print(f"error: {tf_root} has no provider subdirectory", file=sys.stderr)
         return 2
