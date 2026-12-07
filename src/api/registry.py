@@ -247,7 +247,15 @@ DESIGNER = AgentSpec(
     description="Design lab & CTF scenario via design_crew (lab_designer → ctf_designer) + architect_crew (design_validator → spec_creator → vuln_creator) + pure translator",
     prepare=_prepare_designer,
     allowed_states=frozenset(
-        {LabState.DRAFT, LabState.DESIGNED, LabState.COMPILED, LabState.READY, LabState.APPROVED, LabState.DESTROYED}
+        {
+            LabState.DRAFT,
+            LabState.DESIGNED,
+            LabState.COMPILED,
+            LabState.READY,
+            LabState.APPROVED,
+            LabState.DESTROYED,
+            LabState.FAILED,
+        }
     ),
     running_state=LabState.DESIGNING,
     failure_state=lambda lab: LabState.DESIGNED if lab.spec_path else LabState.DRAFT,
@@ -802,7 +810,15 @@ CREATOR = AgentSpec(
     description="End-to-end 5-phase lab creation: Design → Architecture → Deployment (confirmation) → Validation (confirmation) → Reporting",
     prepare=_prepare_creator,
     allowed_states=frozenset(
-        {LabState.DRAFT, LabState.DESIGNED, LabState.COMPILED, LabState.READY, LabState.APPROVED, LabState.DESTROYED}
+        {
+            LabState.DRAFT,
+            LabState.DESIGNED,
+            LabState.COMPILED,
+            LabState.READY,
+            LabState.APPROVED,
+            LabState.DESTROYED,
+            LabState.FAILED,
+        }
     ),
     running_state=LabState.DESIGNING,
     failure_state=lambda lab: LabState.DESIGNED if lab.spec_path else LabState.DRAFT,

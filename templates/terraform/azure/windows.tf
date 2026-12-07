@@ -67,7 +67,10 @@ locals {
     "domain-controller" = "Standard_B2s"
     "member-server"     = "Standard_B2ms"
     "workstation"       = "Standard_B2s"
+    "app-server"        = "Standard_B2ms"
+    "database-server"   = "Standard_B2ms"
     "standalone"        = "Standard_B2ms"
+    "pivot"             = "Standard_B2ms"
   }, var.vm_size_overrides)
 
   machines_by_name = { for m in var.machines : m.name => m }
@@ -146,7 +149,7 @@ resource "azurerm_windows_virtual_machine" "windows" {
   resource_group_name = azurerm_resource_group.rg.name
   # Per-machine spec override (machines[].vm_size) wins; otherwise the per-role
   # default map (itself overridable wholesale by var.vm_size_overrides).
-  size           = coalesce(each.value.vm_size, local.size_map[each.value.role])
+  size           = coalesce(each.value.vm_size, lookup(local.size_map, each.value.role, "Standard_B2ms"))
   admin_username = var.admin_username
   admin_password = var.admin_password
   network_interface_ids = [

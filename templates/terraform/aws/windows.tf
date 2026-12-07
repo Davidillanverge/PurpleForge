@@ -30,7 +30,10 @@ locals {
     "domain-controller" = "t3.medium"
     "member-server"     = "t3.medium"
     "workstation"       = "t3.medium"
+    "app-server"        = "t3.medium"
+    "database-server"   = "t3.medium"
     "standalone"        = "t3.medium"
+    "pivot"             = "t3.medium"
   }, var.instance_type_overrides)
 
   machines_by_name = { for m in var.machines : m.name => m }
@@ -73,7 +76,7 @@ resource "aws_instance" "windows" {
     local.effective_image_id[each.key],
     local.os_ssm_map[local.effective_os[each.key]] != "" ? data.aws_ssm_parameter.windows_ami[local.effective_os[each.key]].value : null,
   )
-  instance_type = local.instance_type_map[each.value.role]
+  instance_type = lookup(local.instance_type_map, each.value.role, "t3.medium")
 
   network_interface {
     network_interface_id = aws_network_interface.windows[each.key].id

@@ -46,7 +46,10 @@ locals {
   spec_map = merge({
     "domain-controller" = { cores = 2, memory = 4096 }
     "member-server"     = { cores = 2, memory = 4096 }
+    "app-server"        = { cores = 2, memory = 4096 }
+    "database-server"   = { cores = 2, memory = 4096 }
     "standalone"        = { cores = 2, memory = 4096 }
+    "pivot"             = { cores = 2, memory = 4096 }
     "workstation"       = { cores = 2, memory = 2048 }
   }, var.vm_specs_overrides)
 
@@ -86,12 +89,12 @@ resource "proxmox_virtual_environment_vm" "windows" {
   }
 
   cpu {
-    cores = local.spec_map[each.value.role].cores
+    cores = lookup(local.spec_map, each.value.role, { cores = 2, memory = 4096 }).cores
     type  = "x86-64-v2-AES"
   }
 
   memory {
-    dedicated = local.spec_map[each.value.role].memory
+    dedicated = lookup(local.spec_map, each.value.role, { cores = 2, memory = 4096 }).memory
   }
 
   network_device {

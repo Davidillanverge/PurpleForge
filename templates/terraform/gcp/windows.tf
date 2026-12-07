@@ -16,7 +16,10 @@ locals {
     "domain-controller" = "e2-standard-2"
     "member-server"     = "e2-standard-2"
     "workstation"       = "e2-standard-2"
+    "app-server"        = "e2-standard-2"
+    "database-server"   = "e2-standard-2"
     "standalone"        = "e2-standard-2"
+    "pivot"             = "e2-standard-2"
   }, var.machine_type_overrides)
 
   machines_by_name = { for m in var.machines : m.name => m }
@@ -36,7 +39,7 @@ resource "google_compute_instance" "windows" {
   for_each = local.machines_by_name
 
   name                      = substr(lower(replace("${local.lab_slug}-${each.value.name}", "/[^a-zA-Z0-9-]/", "-")), 0, 62)
-  machine_type              = coalesce(each.value.vm_size, local.machine_type_map[each.value.role])
+  machine_type              = coalesce(each.value.vm_size, lookup(local.machine_type_map, each.value.role, "e2-standard-2"))
   zone                      = local.zone
   allow_stopping_for_update = true
 

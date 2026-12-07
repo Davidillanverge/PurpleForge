@@ -13,8 +13,9 @@ Key rules encoded here:
 - ``destroyed`` is only reached through ``destroying`` (forge teardown).
 - ``stopping`` / ``starting`` are the no-AI ``forge stop`` / ``forge start`` runs
   (deployed|validated ⇄ stopped); while they run nothing else may start on the lab.
-- ``failed`` (a deploy/teardown went wrong; resources may exist) can only be left
-  through ``destroying``: nobody can "forget" a half-deployed lab.
+- ``failed`` (a deploy/teardown went wrong; resources may exist) can be left
+  through ``destroying`` (teardown) or ``designing`` (resuming a creation phase
+  from a saved checkpoint, which still requires human approval before deploy).
 """
 
 from __future__ import annotations
@@ -68,9 +69,10 @@ LAB_TRANSITIONS: dict[LabState, frozenset[LabState]] = {
     # back to where it was when the teardown never touched infra (no approved action ran)
     S.DESTROYING: frozenset({S.DESTROYED, S.FAILED, S.DEPLOYED, S.VALIDATED, S.STOPPED}),
     S.DESTROYED: frozenset({S.DESIGNING, S.DESIGNED}),
-    # a failed deploy/teardown may have left billable resources: the ONLY way out is a
-    # teardown that verifies cost-zero (then destroyed → designed to start over)
-    S.FAILED: frozenset({S.DESTROYING}),
+    # a failed deploy/teardown may have left billable resources: allow teardown
+    # (destroying) or resuming a creation phase from a saved checkpoint (designing,
+    # which still gates deploy behind human approval)
+    S.FAILED: frozenset({S.DESTROYING, S.DESIGNING}),
 }
 del S
 
