@@ -127,7 +127,16 @@ try: d=json.load(sys.stdin)
 except Exception: d={}
 [print(v["id"]) for v in d.get("value",[])]' || true)"
     for id in $snaps; do az rest --method delete --url "https://management.azure.com${id}?api-version=2023-04-02" >/dev/null 2>&1 || true; done
-    az group delete -n "$LAB" --yes 2>/dev/null || warn "could not delete RG '$LAB' automatically — delete it in the portal"
+    if az rest --method delete --url "https://management.azure.com/subscriptions/$SUB/resourceGroups/$LAB?api-version=2021-04-01" >/dev/null 2>&1; then
+      echo "  waiting for resource group '$LAB' deletion to finish..."
+      local w=0
+      while az rest --method get --url "https://management.azure.com/subscriptions/$SUB/resourceGroups/$LAB?api-version=2021-04-01" >/dev/null 2>&1; do
+        w=$((w+1)); [ "$w" -ge 60 ] && break
+        sleep 5
+      done
+    else
+      warn "could not delete RG '$LAB' automatically — delete it in the portal"
+    fi
   else
     echo "  resource group '$LAB' is gone — cost zero confirmed"
   fi
