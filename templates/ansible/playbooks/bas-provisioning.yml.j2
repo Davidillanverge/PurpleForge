@@ -21,9 +21,9 @@
    not abort the other hosts or the whole deploy — the failure is surfaced with
    PF-BAS-FAILED and left for the operator to catch, same fault-isolation as
    telemetry/vuln-injection. #}
-{% for h in caldera_hosts %}
-- name: "PurpleForge | bas | caldera sandcat -> {{ h }}"
-  hosts: {{ h }}
+{% if caldera_hosts %}
+- name: "PurpleForge | bas | caldera sandcat ({{ caldera_hosts | length }} host(s))"
+  hosts: {{ caldera_hosts | join(':') }}
   gather_facts: false
   tasks:
     - name: "caldera sandcat | provision"
@@ -33,4 +33,4 @@
       rescue:
         - ansible.builtin.debug:
             msg: "PF-BAS-FAILED caldera sandcat on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other hosts continue."
-{% endfor %}
+{% endif %}

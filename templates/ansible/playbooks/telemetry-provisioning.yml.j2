@@ -21,9 +21,9 @@
    a host) does not abort the other layers/hosts or the whole deploy — the failure
    is surfaced with PF-TELEMETRY-FAILED and left for the operator/verify to catch,
    same fault-isolation as vuln-injection. #}
-{% for h in elastic_agent_hosts %}
-- name: "PurpleForge | telemetry | elastic-agent -> {{ h }}"
-  hosts: {{ h }}
+{% if elastic_agent_hosts %}
+- name: "PurpleForge | telemetry | elastic-agent ({{ elastic_agent_hosts | length }} host(s))"
+  hosts: {{ elastic_agent_hosts | join(':') }}
   gather_facts: false
   tasks:
     - name: "elastic-agent | provision"
@@ -33,10 +33,10 @@
       rescue:
         - ansible.builtin.debug:
             msg: "PF-TELEMETRY-FAILED elastic-agent on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
-{% endfor %}
-{% for h in warp_hosts %}
-- name: "PurpleForge | telemetry | warp (cloudflare swg) -> {{ h }}"
-  hosts: {{ h }}
+{% endif %}
+{% if warp_hosts %}
+- name: "PurpleForge | telemetry | warp (cloudflare swg) ({{ warp_hosts | length }} host(s))"
+  hosts: {{ warp_hosts | join(':') }}
   gather_facts: false
   tasks:
     - name: "warp | provision"
@@ -46,10 +46,10 @@
       rescue:
         - ansible.builtin.debug:
             msg: "PF-TELEMETRY-FAILED warp on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
-{% endfor %}
-{% for h in mde_hosts %}
-- name: "PurpleForge | telemetry | mde (microsoft defender for endpoint) -> {{ h }}"
-  hosts: {{ h }}
+{% endif %}
+{% if mde_hosts %}
+- name: "PurpleForge | telemetry | mde (microsoft defender for endpoint) ({{ mde_hosts | length }} host(s))"
+  hosts: {{ mde_hosts | join(':') }}
   gather_facts: false
   tasks:
     - name: "mde | onboard"
@@ -59,4 +59,4 @@
       rescue:
         - ansible.builtin.debug:
             msg: "PF-TELEMETRY-FAILED mde on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
-{% endfor %}
+{% endif %}

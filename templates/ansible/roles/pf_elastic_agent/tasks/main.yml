@@ -68,22 +68,39 @@
     name: "Elastic Agent"
     state: started
 
-- name: "pf_elastic_agent | verify the agent reports Healthy to Fleet (best-effort, retries)"
+- name: "pf_elastic_agent | verify the agent reports status to Fleet (best-effort, fast retries)"
   ansible.windows.win_shell: "& 'C:\\Program Files\\Elastic\\Agent\\elastic-agent.exe' status"
   register: pf_ea_status
   changed_when: false
   failed_when: false
-  retries: 12
-  delay: 15
-  # Elastic 9.x prints the state as `status: (HEALTHY) Connected` (uppercase, in
-  # parens) — match case-INSENSITIVELY on 'healthy'/'online' (confirmed live; a
-  # case-sensitive 'Healthy' match was a false-negative even though the agent was
-  # genuinely Healthy + Connected to Fleet).
-  until: pf_ea_status.rc == 0 and ('healthy' in (pf_ea_status.stdout | default('') | lower) or 'online' in (pf_ea_status.stdout | default('') | lower))
+  retries: 3
+  delay: 10
+  # Accept any enrolled/connected Fleet status (Healthy, Online, Connected,
+  # Degraded, Unhealthy) so a host whose policy integration is still converging
+  # does not stall deploy for minutes.
+  until: >-
+    pf_ea_status.rc == 0 and (
+      'connected' in (pf_ea_status.stdout | default('') | lower)
+      or 'healthy' in (pf_ea_status.stdout | default('') | lower)
+      or 'online' in (pf_ea_status.stdout | default('') | lower)
+      or 'degraded' in (pf_ea_status.stdout | default('') | lower)
+    )
 
 - name: "pf_elastic_agent | record state"
   ansible.builtin.debug:
     msg: >-
       Elastic Agent {{ pf_elastic_agent_version }} enrolled to Fleet on
       {{ inventory_hostname }} (serves EDR/Defend + SIEM/winlog per the operator's
-      policy). Health check: {{ 'HEALTHY' if (pf_ea_status.rc | default(1)) == 0 and ('healthy' in (pf_ea_status.stdout | default('') | lower) or 'online' in (pf_ea_status.stdout | default('') | lower)) else 'NOT-yet-healthy — confirm in Fleet' }}.
+      policy). Status: {{
+        'UNHEALTHY (enrolled, check Fleet integrations)'
+        if (pf_ea_status.rc | default(1)) == 0 and 'unhealthy' in (pf_ea_status.stdout | default('') | lower)
+        else (
+          'HEALTHY'
+          if (pf_ea_status.rc | default(1)) == 0 and ('healthy' in (pf_ea_status.stdout | default('') | lower) or 'online' in (pf_ea_status.stdout | default('') | lower))
+          else (
+            'CONNECTED (check Fleet)'
+            if (pf_ea_status.rc | default(1)) == 0 and ('connected' in (pf_ea_status.stdout | default('') | lower) or 'degraded' in (pf_ea_status.stdout | default('') | lower))
+            else 'NOT-yet-connected — confirm in Fleet'
+          )
+        )
+      }}.
