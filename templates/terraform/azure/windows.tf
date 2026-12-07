@@ -155,7 +155,7 @@ resource "azurerm_windows_virtual_machine" "windows" {
 
   os_disk {
     caching              = "ReadWrite"
-    storage_account_type = "Standard_LRS"
+    storage_account_type = "StandardSSD_LRS"
   }
 
   # source_image_id and source_image_reference are mutually exclusive in
@@ -195,28 +195,27 @@ resource "azurerm_virtual_machine_extension" "winrm_prep" {
   virtual_machine_id   = azurerm_windows_virtual_machine.windows[each.key].id
   publisher            = "Microsoft.Compute"
   type                 = "CustomScriptExtension"
-  type_handler_version = "1.9"
+  type_handler_version = "1.10"
 
-  settings = jsonencode({
-    fileUris = ["https://raw.githubusercontent.com/ansible/ansible/38e50c9f819a045ea4d40068f83e78adbfaf2e68/examples/scripts/ConfigureRemotingForAnsible.ps1"]
-    # The extra New-NetFirewallRule call fixes a real deploy-time gotcha
-    # ConfigureRemotingForAnsible.ps1 does not handle: every Azure Windows VM
-    # NIC comes up with NetworkCategory "Public" (never auto-promoted to
-    # "Private", since there is no AD domain yet at this point in the deploy
-    # sequence), and the *built-in* "Windows Remote Management (HTTP-In)"
-    # rule's Public-profile instance is scoped to RemoteAddress=LocalSubnet —
-    # verified against a real deploy that this silently blocks WinRM from any
-    # host outside the target's own subnet (e.g. the bastion, which always
-    # lives in a separate management subnet — see network.tf) while
-    # same-subnet WinRM traffic works fine, with no NSG or WinRM-service-level
-    # symptom at all. Scoped to the lab's own supernet, not "Any" — WinRM
-    # still never reaches the internet (invariant #1), it just also becomes
-    # reachable from other subnets inside this one lab's VNet.
-    # The password MUST be double-quoted here: it runs under cmd.exe, where an
-    # unquoted `&`/`^`/`<`/`>`/`|` in the password is a command separator (a `&`
-    # split `net user` mid-command and the tail ran as a bogus command, so the
-    # ansible user was never created and WinRM never came up). Quotes make those
-    # literal. generate_password also excludes cmd-hostile chars as belt-and-braces.
-    commandToExecute = "net user ansible \"${var.ansible_password}\" /add /expires:never /y && net localgroup administrators ansible /add && powershell -ExecutionPolicy Unrestricted -File ConfigureRemotingForAnsible.ps1 && powershell -Command \"New-NetFirewallRule -DisplayName 'PurpleForge-WinRM-VNet' -Direction Inbound -Protocol TCP -LocalPort 5985,5986 -RemoteAddress ${var.supernet} -Action Allow -Profile Any\""
+  # Offline WinRM HTTPS (5986) + RDP bootstrap in protected_settings (encrypted
+  # at rest in Azure, zero GitHub/outbound dependency on private subnets).
+  protected_settings = jsonencode({
+    commandToExecute = "powershell -ExecutionPolicy Bypass -EncodedCommand ${base64encode(join("", [for ch in split("", <<-POWERSHELL
+$ErrorActionPreference = "Stop"
+net user ansible "${var.ansible_password}" /add /expires:never /y
+net localgroup administrators ansible /add
+Enable-PSRemoting -Force -SkipNetworkProfileCheck
+winrm set winrm/config/service '@{AllowUnencrypted="false"}'
+winrm set winrm/config/service/auth '@{Basic="true"}'
+$cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME,"${each.value.name}" -CertStoreLocation Cert:\LocalMachine\My
+Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains "Transport=HTTPS" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force | Out-Null
+Restart-Service WinRM
+New-NetFirewallRule -DisplayName "PurpleForge-WinRM-VNet" -Direction Inbound -Protocol TCP -LocalPort 5985,5986 -RemoteAddress ${var.supernet} -Action Allow -Profile Any
+Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name 'fDenyTSConnections' -Value 0 -Type DWord
+Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Value 1 -Type DWord
+New-NetFirewallRule -DisplayName "PurpleForge RDP from lab (TCP-In)" -Direction Inbound -Protocol TCP -LocalPort 3389 -RemoteAddress ${var.supernet} -Action Allow -Profile Any
+POWERSHELL
+    ) : "${ch}\u0000"]))}"
   })
 }

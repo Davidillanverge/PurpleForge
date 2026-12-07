@@ -12,7 +12,7 @@ resource "azurerm_virtual_network" "vnet" {
 }
 
 resource "azurerm_subnet" "management" {
-  name                 = "${var.lab_name}-management-subnet"
+  name                 = "${var.lab_name}-bastion-subnet"
   resource_group_name  = azurerm_resource_group.rg.name
   virtual_network_name = azurerm_virtual_network.vnet.name
   address_prefixes     = [var.management_cidr]
@@ -146,6 +146,53 @@ resource "azurerm_network_security_group" "domain" {
     destination_port_range     = "*"
     source_address_prefix      = "Internet"
     destination_address_prefix = "*"
+  }
+
+  # Inter-segment routing rules from LabSpec v2 (private VNet CIDRs only),
+  # plus automatic CLDAP (UDP 389) whenever LDAP (TCP 389) is allowed — all
+  # deduplicated and excluding same-segment (already covered by allow-intra-domain).
+  dynamic "security_rule" {
+    for_each = {
+      for idx, item in distinct(concat(
+        flatten([
+          for r in var.routing_rules : [
+            for p in distinct(r.allowed_ports) : {
+              from_segment = r.from_segment
+              port         = lower(r.protocol) == "any" ? "*" : tostring(p)
+              protocol     = lower(r.protocol) == "any" ? "*" : (lower(r.protocol) == "tcp" ? "Tcp" : (lower(r.protocol) == "udp" ? "Udp" : "*"))
+            }
+          ]
+          if r.to_segment == each.key
+          && contains(keys(var.domains), r.from_segment)
+          && r.from_segment != each.key
+        ]),
+        flatten([
+          for r in var.routing_rules : [
+            {
+              from_segment = r.from_segment
+              port         = "389"
+              protocol     = "Udp"
+            }
+          ]
+          if r.to_segment == each.key
+          && contains(keys(var.domains), r.from_segment)
+          && r.from_segment != each.key
+          && contains(r.allowed_ports, 389)
+          && lower(r.protocol) == "tcp"
+        ])
+      )) : idx => item
+    }
+    content {
+      name                       = substr("allow-${replace(security_rule.value.from_segment, ".", "-")}-${lower(security_rule.value.protocol == "*" ? "any" : security_rule.value.protocol)}-${security_rule.value.port == "*" ? "all" : security_rule.value.port}", 0, 80)
+      priority                   = 300 + security_rule.key
+      direction                  = "Inbound"
+      access                     = "Allow"
+      protocol                   = security_rule.value.protocol
+      source_port_range          = "*"
+      destination_port_range     = security_rule.value.port
+      source_address_prefix      = var.domains[security_rule.value.from_segment].subnet_cidr
+      destination_address_prefix = "*"
+    }
   }
 
   security_rule {

@@ -126,9 +126,25 @@ async def check_aws(env: Mapping[str, str]) -> CheckResult:
 
 async def check_azure(env: Mapping[str, str]) -> CheckResult:
     if not env.get("ARM_CLIENT_ID"):
-        return CheckResult(
-            False, "no service principal: deploy.sh will use the host's `az` login (not checkable from here)"
+        az = shutil.which("az")
+        if az is None:
+            return CheckResult(
+                False, "no service principal configured and `az` CLI is not on PATH"
+            )
+        proc = await asyncio.create_subprocess_exec(
+            az, "account", "show", "--query", "name", "-o", "tsv",
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
         )
+        try:
+            out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
+        except TimeoutError:
+            proc.kill()
+            return CheckResult(False, f"`az account show` timed out after {CHECK_TIMEOUT:.0f}s")
+        text = out.decode(errors="replace").strip()
+        if proc.returncode != 0:
+            return CheckResult(False, text[:400] or "no service principal and `az login` not active")
+        return CheckResult(True, f"az CLI subscription: {text[:200]}")
     if err := _req(env, "ARM_TENANT_ID", "ARM_CLIENT_SECRET", "ARM_SUBSCRIPTION_ID"):
         return CheckResult(False, err)
     try:
