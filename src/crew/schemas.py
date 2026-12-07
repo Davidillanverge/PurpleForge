@@ -158,7 +158,7 @@ class VulnCreationResult(BaseModel):
 # --------------------------------------------------------------------------- 3. validation_crew outputs
 
 
-FailureCategory = Literal["none", "spec_error", "vulnerability_error", "translator_error"]
+FailureCategory = Literal["none", "spec_error", "vulnerability_error", "translator_error", "timeout"]
 
 
 class MonitorDiagnosis(BaseModel):

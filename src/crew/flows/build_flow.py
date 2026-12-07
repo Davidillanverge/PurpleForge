@@ -792,6 +792,56 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 break
 
             # Failure classification routing!
+            is_timeout = diag.failure_category == "timeout" or any(
+                "timed out" in (txt or "").lower()
+                for txt in (diag.root_cause, diag.evidence_excerpt)
+            )
+            if is_timeout:
+                if self._approval_gate is not None:
+                    self._emit_phase(
+                        "deploy",
+                        "waiting_approval",
+                        f"Deploy timed out ({diag.failed_phase or 'deploy'}): {diag.root_cause}. Waiting for approval to restart deploy...",
+                    )
+                    retry_decision = self._approval_gate.request_sync(
+                        call_id=f"build-deploy-retry-{self._lab_id}-{self.state.monitor_attempt}",
+                        tool_name="phase_deploy",
+                        arguments={
+                            "phase": "deploy",
+                            "lab_id": self._lab_id,
+                            "provider": self._profile.provider,
+                            "region": self._profile.region,
+                            "spec_path": self.state.spec_path,
+                            "retry_after_timeout": True,
+                            "attempt": self.state.monitor_attempt + 1,
+                            "failed_phase": diag.failed_phase,
+                            "root_cause": diag.root_cause,
+                        },
+                        reason=(
+                            f"Deploy timed out for {self._lab_id} ({diag.failed_phase or 'deploy'}): "
+                            f"{diag.root_cause}. Approve to restart deploy?"
+                        ),
+                    )
+                    if retry_decision.approved:
+                        deploy_preapproved = True
+                        self._emit_phase(
+                            "deploy",
+                            "running",
+                            f"Restarting deploy for {self._lab_id} after timeout (approved by {retry_decision.by})...",
+                        )
+                        continue
+                    self.state.status = "failed"
+                    self.state.error = (
+                        f"deploy timed out and restart denied by {retry_decision.by}: {diag.root_cause}"
+                    )
+                    self._emit_phase("deploy", "failed", self.state.error)
+                    return "done"
+
+                self.state.status = "failed"
+                self.state.error = f"deploy timed out ({diag.failed_phase or 'deploy'}): {diag.root_cause}"
+                self._emit_phase("deploy", "failed", self.state.error)
+                return "done"
+
             if diag.failure_category == "translator_error":
                 self.state.status = "failed"
                 self.state.error = f"translator_error ({diag.failed_phase}): {diag.root_cause}"
