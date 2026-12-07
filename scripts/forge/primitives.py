@@ -192,13 +192,14 @@ def _compile_create_user(p: dict[str, Any], label: str, os_family: str, *, secre
     enabled = "$true" if p.get("enabled", True) else "$false"
     never_exp = "$true" if p.get("password_never_expires", True) else "$false"
     path_arg = f"-Path '{ou}'" if ou else ""
+    desc_arg = f"-Description '{desc}'" if desc else ""
     lines = [
         "Import-Module ActiveDirectory",
         "$ErrorActionPreference = 'Stop'",
         f"$pw = ConvertTo-SecureString '{pw}' -AsPlainText -Force",
         f"if (-not (Get-ADUser -Filter \"SamAccountName -eq '{username}'\" -ErrorAction SilentlyContinue)) {{",
-        f"  New-ADUser -Name '{display}' -SamAccountName '{username}' -AccountPassword $pw -Enabled {enabled} -PasswordNeverExpires {never_exp} -Description '{desc}' {path_arg}",
-        f"}} else {{ Set-ADUser -Identity '{username}' -Description '{desc}' -Enabled {enabled} }}",
+        f"  New-ADUser -Name '{username}' -DisplayName '{display}' -SamAccountName '{username}' -AccountPassword $pw -Enabled {enabled} -PasswordNeverExpires {never_exp} {desc_arg} {path_arg}",
+        f"}} else {{ Set-ADUser -Identity '{username}' {desc_arg} -Enabled {enabled} }}",
     ]
     if p.get("dont_require_preauth"):
         lines.append(f"Set-ADAccountControl -Identity '{username}' -DoesNotRequirePreAuth $true")
@@ -323,8 +324,11 @@ def _compile_modify_registry(p: dict[str, Any], label: str, os_family: str, **_:
 
 def _compile_configure_service(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
     name = str(p.get("name") or p.get("service_name") or "")
-    args: dict[str, Any] = {"name": name, "state": str(p.get("state", "started"))}
+    desired_state = str(p.get("state", "started"))
     path_val = p.get("path") or p.get("bin_path") or p.get("binary_path") or p.get("image_path")
+    # When creating/registering a custom service with a path (e.g. unquoted service path stub),
+    # create it first without failing on start if the binary is a non-service stub executable.
+    args: dict[str, Any] = {"name": name, "state": "stopped" if path_val else desired_state}
     if path_val:
         args["path"] = str(path_val)
     for k in ("start_mode", "username", "password", "display_name", "description"):
@@ -333,7 +337,16 @@ def _compile_configure_service(p: dict[str, Any], label: str, os_family: str, **
     t: dict[str, Any] = {"name": f"{label} | configure_service {name}", "ansible.windows.win_service": args}
     if p.get("password"):
         t["no_log"] = True
-    return [t]
+    tasks = [t]
+    if path_val and desired_state == "started":
+        tasks.append(
+            {
+                "name": f"{label} | start service {name} (best-effort)",
+                "ansible.windows.win_service": {"name": name, "state": "started"},
+                "failed_when": False,
+            }
+        )
+    return tasks
 
 
 def _compile_configure_firewall(p: dict[str, Any], label: str, os_family: str, *, supernet: str = "10.0.0.0/8", **_: Any) -> list[dict[str, Any]]:
@@ -376,6 +389,15 @@ def _compile_create_local_user(p: dict[str, Any], label: str, os_family: str, *,
     pw = _resolve_password(p, secrets, scope="local", key=username)
     groups = list(p.get("groups") or [])
     if os_family == "windows":
+        # If the spec passed a domain identity (DOMAIN\user), add it to local groups instead of win_user
+        if "\\" in username:
+            if not groups:
+                return []
+            lines = [
+                f"Add-LocalGroupMember -Group '{ps_quote(g)}' -Member '{ps_quote(username)}' -ErrorAction SilentlyContinue"
+                for g in groups
+            ]
+            return [{"name": f"{label} | add domain user {username} to local groups", "ansible.windows.win_shell": "\n".join(lines)}]
         return [{"name": f"{label} | create_local_user {username}", "ansible.windows.win_user": {"name": username, "password": pw, "groups": groups, "state": "present"}, "no_log": True}]
     tasks: list[dict[str, Any]] = [
         {"name": f"{label} | create_local_user {username}", "ansible.builtin.user": {"name": username, "groups": groups, "append": True, "shell": str(p.get("shell", "/bin/bash")), "create_home": True, "state": "present"}, "become": True},
