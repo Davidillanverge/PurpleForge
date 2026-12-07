@@ -180,7 +180,10 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
                     read_timeout_sec=50,
                     operation_timeout_sec=40,
                 )
-                res = session.run_ps(probe.command)
+                ps_cmd = probe.command
+                if "AD:" in ps_cmd and "import-module activedirectory" not in ps_cmd.lower():
+                    ps_cmd = "Import-Module ActiveDirectory -ErrorAction SilentlyContinue; " + ps_cmd
+                res = session.run_ps(ps_cmd)
                 stdout = (res.std_out or b"").decode("utf-8", errors="replace")
                 stderr = (res.std_err or b"").decode("utf-8", errors="replace")
                 out = (stdout + ("\n" + stderr if stderr else "")).strip()
@@ -234,13 +237,13 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
         if m is None:
             return done("unable_to_verify", f"unknown target machine {probe.target!r}")
         if probe.driver == "file_exists":
-            fpath = probe.params.get("path") or probe.command
+            fpath = probe.params.get("path") or probe.params.get("file") or probe.params.get("file_path") or probe.command
             if not fpath:
                 return done("unable_to_verify", "file_exists requires params.path")
             sub_cmd = f"Test-Path -LiteralPath '{fpath}'" if m.os.family == "windows" else f"test -e '{fpath}' && echo EXISTS"
             expect_txt = "True" if m.os.family == "windows" else "EXISTS"
         else:
-            svc = probe.params.get("service") or probe.command
+            svc = probe.params.get("service") or probe.params.get("service_name") or probe.params.get("name") or probe.command
             if not svc:
                 return done("unable_to_verify", "service_status requires params.service")
             sub_cmd = f"(Get-Service -Name '{svc}').Status" if m.os.family == "windows" else f"systemctl is-active '{svc}'"

@@ -7,6 +7,8 @@ Single source of truth for all 22 atomic primitives in ``catalog/primitives/``
 from __future__ import annotations
 
 import json
+import ntpath
+import posixpath
 from pathlib import Path
 from typing import Any
 
@@ -371,6 +373,8 @@ def _compile_configure_service(p: dict[str, Any], label: str, os_family: str, **
     for k in ("start_mode", "username", "password", "display_name", "description"):
         if p.get(k):
             args[k] = str(p[k])
+    if not args.get("username") and p.get("run_as"):
+        args["username"] = str(p["run_as"])
     t: dict[str, Any] = {"name": f"{label} | configure_service {name}", "ansible.windows.win_service": args}
     if p.get("password"):
         t["no_log"] = True
@@ -387,24 +391,30 @@ def _compile_configure_service(p: dict[str, Any], label: str, os_family: str, **
 
 
 def _compile_configure_firewall(p: dict[str, Any], label: str, os_family: str, *, supernet: str = "10.0.0.0/8", **_: Any) -> list[dict[str, Any]]:
-    name = str(p.get("name", f"pf-{label}"))
-    port = str(p.get("port", ""))
+    name = str(p.get("rule_name") or p.get("name") or f"pf-{label}")
+    raw_port = p.get("local_port") if p.get("local_port") is not None else (p.get("port") if p.get("port") is not None else p.get("localport"))
+    port = str(raw_port).strip() if raw_port is not None else ""
     proto = str(p.get("protocol", "tcp"))
     direction = str(p.get("direction", "in"))
     action = str(p.get("action", "allow"))
     state = str(p.get("state", "present"))
     remote = str(p.get("remote_ip") or supernet)
+    profiles = list(p.get("profiles") or ["domain", "private", "public"])
     if os_family == "windows":
+        rule_args: dict[str, Any] = {
+            "name": name, "direction": direction, "action": action, "protocol": proto,
+            "remoteip": remote, "profiles": profiles,
+            "state": state, "enabled": True,
+        }
+        if port:
+            rule_args["localport"] = port
         return [{
-            "name": f"{label} | configure_firewall {name} ({port}/{proto})",
-            "community.windows.win_firewall_rule": {
-                "name": name, "direction": direction, "action": action, "protocol": proto,
-                "localport": port, "remoteip": remote, "profiles": ["domain", "private", "public"],
-                "state": state, "enabled": True,
-            },
+            "name": f"{label} | configure_firewall {name} ({port or 'any'}/{proto})",
+            "community.windows.win_firewall_rule": rule_args,
         }]
-    cmd = f"ufw {'delete ' if state == 'absent' else ''}{action} {direction} from {remote} to any port {port} proto {proto} || true"
-    return [{"name": f"{label} | configure_firewall {name} ({port}/{proto})", "ansible.builtin.shell": cmd, "become": True}]
+    port_clause = f" to any port {port}" if port else ""
+    cmd = f"ufw {'delete ' if state == 'absent' else ''}{action} {direction} from {remote}{port_clause} proto {proto} || true"
+    return [{"name": f"{label} | configure_firewall {name} ({port or 'any'}/{proto})", "ansible.builtin.shell": cmd, "become": True}]
 
 
 def _compile_create_scheduled_task(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
@@ -412,11 +422,13 @@ def _compile_create_scheduled_task(p: dict[str, Any], label: str, os_family: str
     state = str(p.get("state", "present"))
     if state == "absent":
         return [{"name": f"{label} | remove scheduled_task {name}", "community.windows.win_scheduled_task": {"name": name, "state": "absent"}}]
+    exe = str(p.get("executable") or p.get("command") or "powershell.exe")
+    interval = int(p.get("interval") or p.get("interval_minutes") or 5)
     args: dict[str, Any] = {
         "name": name, "state": "present", "enabled": True,
         "username": str(p.get("run_as", "SYSTEM")),
-        "actions": [{"path": str(p.get("command", "powershell.exe")), "arguments": str(p.get("arguments", ""))}],
-        "triggers": [{"type": "daily", "start_boundary": "2026-01-01T00:00:00", "repetition": {"interval": f"PT{int(p.get('interval_minutes', 5))}M"}}],
+        "actions": [{"path": exe, "arguments": str(p.get("arguments", ""))}],
+        "triggers": [{"type": "daily", "start_boundary": "2026-01-01T00:00:00", "repetition": {"interval": f"PT{interval}M"}}],
     }
     return [{"name": f"{label} | create_scheduled_task {name}", "community.windows.win_scheduled_task": args}]
 
@@ -474,13 +486,23 @@ def _compile_configure_cron(p: dict[str, Any], label: str, os_family: str, **_: 
 def _compile_create_file(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
     path, content = str(p.get("path", "")), str(p.get("content", ""))
     if os_family == "windows":
-        return [{"name": f"{label} | create_file {path}", "ansible.windows.win_copy": {"dest": path, "content": content}}]
+        tasks: list[dict[str, Any]] = []
+        parent = ntpath.dirname(path)
+        if parent and parent not in ("\\", "/") and not parent.endswith(":"):
+            tasks.append({"name": f"{label} | ensure dir {parent}", "ansible.windows.win_file": {"path": parent, "state": "directory"}})
+        tasks.append({"name": f"{label} | create_file {path}", "ansible.windows.win_copy": {"dest": path, "content": content}})
+        return tasks
+    tasks = []
+    parent = posixpath.dirname(path)
+    if parent and parent != "/":
+        tasks.append({"name": f"{label} | ensure dir {parent}", "ansible.builtin.file": {"path": parent, "state": "directory"}, "become": True})
     args: dict[str, Any] = {"dest": path, "content": content, "mode": str(p.get("mode", "0644"))}
     if p.get("owner"):
         args["owner"] = str(p["owner"])
     if p.get("group"):
         args["group"] = str(p["group"])
-    return [{"name": f"{label} | create_file {path}", "ansible.builtin.copy": args, "become": True}]
+    tasks.append({"name": f"{label} | create_file {path}", "ansible.builtin.copy": args, "become": True})
+    return tasks
 
 
 def _compile_set_file_permissions(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
@@ -517,7 +539,7 @@ def _compile_configure_dns(p: dict[str, Any], label: str, os_family: str, **_: A
 
 
 def _compile_exec_script(p: dict[str, Any], label: str, os_family: str, *, env_vars: dict[str, str] | None = None, **_: Any) -> list[dict[str, Any]]:
-    script = str(p.get("script") or p.get("command") or p.get("cmd") or "")
+    script = str(p.get("script") or p.get("code") or p.get("command") or p.get("cmd") or p.get("content") or "")
     if os_family == "windows":
         task: dict[str, Any] = {"name": f"{label} | exec_script (powershell)", "ansible.windows.win_shell": script}
     else:
