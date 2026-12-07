@@ -14,7 +14,7 @@ from collections.abc import AsyncIterator
 from typing import Annotated, Any
 from urllib.parse import urlsplit
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Request, Response, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import ValidationError
 
@@ -313,6 +313,7 @@ async def start_lab_creation(
     settings: SettingsDep,
     runner: RunnerDep,
     name: Annotated[str, Form()],
+    creation_mode: Annotated[str, Form()] = "prompt",
     description: Annotated[str, Form()] = "",
     cloud: Annotated[str, Form()] = "aws",
     region: Annotated[str, Form()] = "",
@@ -324,16 +325,18 @@ async def start_lab_creation(
     enable_caldera: Annotated[str, Form()] = "",
     enable_mde: Annotated[str, Form()] = "",
     enable_warp: Annotated[str, Form()] = "",
+    spec_file: UploadFile | None = File(default=None),
 ) -> Response:
-    from api.schemas import LabCreate
+    import yaml
 
-    try:
-        body = LabCreate(name=name.strip(), description=description.strip(), spec_path=spec_path.strip() or None)
-    except ValidationError as exc:
-        return flash_response("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()))
+    from api.schemas import LabCreate
+    from core.checkpoints import save_build_checkpoint
+    from forge.models import DeploymentProfile
+    from forge.translator import translate_lab
+
     provider = cloud.strip().lower()
-    if provider not in ("aws", "azure", "proxmox"):
-        return flash_response("invalid cloud provider (choose aws, azure, or proxmox)")
+    if provider not in ("aws", "azure", "gcp", "proxmox"):
+        return flash_response("invalid cloud provider (choose aws, gcp, azure, or proxmox)")
     budget_val: float | None = None
     if budget_alert_usd.strip():
         try:
@@ -343,16 +346,9 @@ async def start_lab_creation(
         except ValueError:
             return flash_response("invalid budget")
 
-    lab = await services.create_lab(
-        session,
-        principal,
-        settings,
-        name=body.name,
-        description=body.description,
-        spec_path=body.spec_path,
-        cloud=provider,
+    is_upload = creation_mode.strip().lower() == "upload" or (
+        spec_file is not None and bool(spec_file.filename)
     )
-    await session.commit()
 
     profile_hdr: dict[str, Any] = {"provider": provider}
     if region.strip():
@@ -372,6 +368,105 @@ async def start_lab_creation(
         profile_hdr["telemetry"] = tel_cfg
     if enable_caldera:
         profile_hdr["bas"] = {"caldera": {"enabled": True}}
+
+    effective_desc = description.strip()
+    effective_spec_path = spec_path.strip() or None
+
+    if is_upload:
+        if spec_file is None or not spec_file.filename:
+            return flash_response("please select a spec.yml or spec.json file to upload")
+        raw_bytes = await spec_file.read(1024 * 1024 + 1)
+        if not raw_bytes:
+            return flash_response("uploaded spec file is empty")
+        if len(raw_bytes) > 1024 * 1024:
+            return flash_response("uploaded spec file exceeds 1 MB limit")
+        try:
+            doc = yaml.safe_load(raw_bytes.decode("utf-8"))
+        except Exception as exc:
+            return flash_response(f"invalid YAML/JSON in uploaded spec: {exc}")
+        if not isinstance(doc, dict):
+            return flash_response("uploaded spec must be a YAML/JSON mapping")
+
+        # Validate lab name before writing to generated/<name>/
+        meta = doc.get("metadata") if isinstance(doc.get("metadata"), dict) else {}
+        if not effective_desc:
+            effective_desc = str(meta.get("summary") or meta.get("title") or f"Imported from {spec_file.filename}")
+        try:
+            body = LabCreate(name=name.strip(), description=effective_desc, spec_path=None)
+        except ValidationError as exc:
+            return flash_response("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()))
+
+        # Rewrite metadata.id to match the new lab name so it never collides with the source lab
+        doc.setdefault("metadata", {})
+        if isinstance(doc["metadata"], dict):
+            doc["metadata"]["id"] = body.name
+
+        # Build full DeploymentProfile from provider default + form overrides
+        prof_data: dict[str, Any] = {"provider": provider}
+        prof_path = settings.repo_root / "profiles" / f"{provider}-default.yml"
+        if prof_path.is_file():
+            try:
+                loaded_prof = yaml.safe_load(prof_path.read_text(encoding="utf-8")) or {}
+                if isinstance(loaded_prof, dict):
+                    prof_data.update(loaded_prof)
+            except (OSError, yaml.YAMLError):
+                pass
+        prof_data.update(profile_hdr)
+        prof_data["provider"] = provider
+        try:
+            profile_obj = DeploymentProfile.model_validate(prof_data)
+        except Exception as exc:
+            return flash_response(f"invalid deployment profile: {exc}")
+
+        out_dir = settings.repo_root / "generated" / body.name
+        out_dir.mkdir(parents=True, exist_ok=True)
+        spec_dest = out_dir / "spec.yml"
+        spec_dest.write_text(yaml.safe_dump(doc, sort_keys=False, allow_unicode=True), encoding="utf-8")
+
+        try:
+            translated = translate_lab(spec_dest, profile_obj, out_dir=out_dir)
+        except Exception as exc:
+            return flash_response(f"spec validation/compilation failed: {exc}")
+
+        effective_spec_path = f"generated/{body.name}/spec.yml"
+        save_build_checkpoint(
+            settings.repo_root,
+            body.name,
+            {
+                "lab_id": body.name,
+                "request": effective_desc,
+                "profile": profile_obj.model_dump(mode="json"),
+                "completed_phases": ["design", "architecture"],
+                "spec_path": effective_spec_path,
+                "spec_hash": translated.parsed.spec_hash,
+                "generated_dir": f"generated/{body.name}",
+                "terraform_dir": f"generated/{body.name}/terraform/{provider}",
+                "ansible_dir": f"generated/{body.name}/ansible",
+                "artifacts": [a.model_dump(mode="json") for a in translated.artifacts],
+            },
+        )
+        profile_hdr["start_from_phase"] = "deploy"
+    else:
+        if not effective_desc:
+            return flash_response("description is required when designing with AI")
+        try:
+            body = LabCreate(name=name.strip(), description=effective_desc, spec_path=effective_spec_path)
+        except ValidationError as exc:
+            return flash_response("; ".join(e["msg"].removeprefix("Value error, ") for e in exc.errors()))
+
+    lab = await services.create_lab(
+        session,
+        principal,
+        settings,
+        name=body.name,
+        description=body.description,
+        spec_path=effective_spec_path,
+        cloud=provider,
+    )
+    if is_upload:
+        lab.state = LabState.DESIGNED
+    await session.commit()
+
     full_instructions = f"[PROFILE]{json.dumps(profile_hdr, ensure_ascii=False)}\n{instructions.strip()}"
 
     run = await runner.start(

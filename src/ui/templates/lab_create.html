@@ -58,7 +58,26 @@
 {% if not run %}
 <section class="panel mb-6">
   <div class="panel-title">lab information</div>
-  <form class="space-y-4 p-4" hx-post="/ui/labs/create">
+  <form class="space-y-4 p-4" hx-post="/ui/labs/create" enctype="multipart/form-data" hx-encoding="multipart/form-data">
+    <div class="flex flex-wrap gap-3 text-xs">
+      <label class="flex items-center gap-2 rounded border border-term-line bg-term-bg px-3 py-2 cursor-pointer hover:border-term-accent">
+        <input type="radio" name="creation_mode" value="prompt" checked class="accent-purple-500" onchange="pfToggleCreationMode(this.value)">
+        <span>Design with AI (from prompt)</span>
+      </label>
+      <label class="flex items-center gap-2 rounded border border-term-line bg-term-bg px-3 py-2 cursor-pointer hover:border-term-accent">
+        <input type="radio" name="creation_mode" value="upload" class="accent-purple-500" onchange="pfToggleCreationMode(this.value)">
+        <span>Import Spec File (<code>spec.yml</code> / <code>spec.json</code>)</span>
+      </label>
+    </div>
+
+    <div id="pf-spec-upload-box" class="hidden rounded border border-cyan-500/40 bg-cyan-500/5 p-3">
+      <label class="label" for="spec_file">spec file (YAML or JSON) *</label>
+      <input class="input" id="spec_file" name="spec_file" type="file" accept=".yml,.yaml,.json">
+      <p class="mt-1 text-[11px] text-cyan-200/80">
+        Skips Design &amp; Architecture agents — compiles the uploaded spec directly for the selected cloud and jumps straight to Deployment confirmation.
+      </p>
+    </div>
+
     <div class="grid gap-4 md:grid-cols-2">
       <div>
         <label class="label" for="name">lab name *</label>
@@ -96,7 +115,7 @@
       </div>
     </div>
 
-    <div>
+    <div id="pf-prompt-box">
       <label class="label" for="description">lab &amp; scenario description *</label>
       <textarea class="input" id="description" name="description" rows="4" required
                 placeholder="e.g. Hybrid Windows Active Directory (DC01 + WS01) and Linux web server with Kerberoasting + local privilege escalation attack chain, intermediate level, Elastic telemetry."></textarea>
@@ -124,7 +143,7 @@
       </div>
     </div>
 
-    <details class="pf-section">
+    <details id="pf-advanced-box" class="pf-section">
       <summary>advanced options <span class="pf-section-hint">— base spec &amp; additional notes</span></summary>
       <div class="space-y-3 pt-3">
         <div>
@@ -147,6 +166,21 @@
       <span class="text-xs text-term-dim">Uses the model configured in <a href="/settings/agents" class="underline">agents</a> · will ask for confirmation before Deploy and Validation.</span>
     </div>
   </form>
+  <script>
+    function pfToggleCreationMode(mode) {
+      const isUpload = mode === 'upload';
+      const uploadBox = document.getElementById('pf-spec-upload-box');
+      const promptBox = document.getElementById('pf-prompt-box');
+      const advBox = document.getElementById('pf-advanced-box');
+      const desc = document.getElementById('description');
+      const fileInput = document.getElementById('spec_file');
+      if (uploadBox) uploadBox.classList.toggle('hidden', !isUpload);
+      if (promptBox) promptBox.classList.toggle('hidden', isUpload);
+      if (advBox) advBox.classList.toggle('hidden', isUpload);
+      if (desc) desc.required = !isUpload;
+      if (fileInput) fileInput.required = isUpload;
+    }
+  </script>
 </section>
 {% endif %}
 
