@@ -70,6 +70,7 @@
         <label class="label" for="cloud">cloud infrastructure *</label>
         <select class="input" id="cloud" name="cloud" required>
           <option value="aws">AWS (Amazon Web Services)</option>
+          <option value="gcp">GCP (Google Cloud Platform)</option>
           <option value="azure">Azure (Microsoft Azure)</option>
           <option value="proxmox">Proxmox VE (On-Premise)</option>
         </select>
@@ -80,7 +81,7 @@
     <div class="grid gap-4 md:grid-cols-3">
       <div>
         <label class="label" for="region">region / node</label>
-        <input class="input" id="region" name="region" placeholder="eu-west-1 / westeurope / local">
+        <input class="input" id="region" name="region" placeholder="eu-west-1 / europe-west1 / westeurope / local">
         <p class="mt-1 text-[11px] text-term-dim">empty ⇒ uses the profile's default region</p>
       </div>
       <div>

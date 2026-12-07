@@ -252,6 +252,40 @@ async def check_claude_cli(env: Mapping[str, str]) -> CheckResult:
     return CheckResult(True, f"Claude Code CLI available: {version}")
 
 
+async def check_gcp(env: Mapping[str, str]) -> CheckResult:
+    project = env.get("GOOGLE_PROJECT") or env.get("GCP_PROJECT_ID") or env.get("CLOUDSDK_CORE_PROJECT")
+    if not project:
+        return CheckResult(False, "missing GOOGLE_PROJECT (GCP project ID)")
+    gcloud = shutil.which("gcloud")
+    if gcloud is None:
+        return CheckResult(False, "`gcloud` CLI is not on this host's PATH (deploy.sh needs it too)")
+    child = dict(os.environ)
+    for k in ("GOOGLE_PROJECT", "GOOGLE_REGION", "GOOGLE_APPLICATION_CREDENTIALS", "CLOUDSDK_CORE_PROJECT", "CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"):
+        child.pop(k, None)
+    for k, v in env.items():
+        if v and (k.startswith(("GOOGLE_", "GCLOUD_", "CLOUDSDK_")) or k == "GCP_PROJECT_ID"):
+            child[k] = v
+    creds_path = env.get("GOOGLE_APPLICATION_CREDENTIALS")
+    if creds_path:
+        if not Path(creds_path).is_file():
+            return CheckResult(False, f"GOOGLE_APPLICATION_CREDENTIALS file not found: {creds_path}")
+        child["CLOUDSDK_AUTH_CREDENTIAL_FILE_OVERRIDE"] = creds_path
+    proc = await asyncio.create_subprocess_exec(
+        gcloud, "projects", "describe", project, "--format=value(projectId,name)",
+        env=child, stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
+    except TimeoutError:
+        proc.kill()
+        return CheckResult(False, f"`gcloud projects describe` timed out after {CHECK_TIMEOUT:.0f}s")
+    text = out.decode(errors="replace").strip()
+    if proc.returncode != 0:
+        return CheckResult(False, text[:400] or f"gcloud exited {proc.returncode}")
+    return CheckResult(True, f"authenticated to GCP project: {text[:200]}")
+
+
 async def check_copilot_cli(env: Mapping[str, str]) -> CheckResult:
     copilot = shutil.which(env.get("PF_COPILOT_BIN") or "copilot")
     if copilot is None:
@@ -299,6 +333,28 @@ INTEGRATIONS: tuple[Integration, ...] = (
         ),
         runbook="docs/runbooks/AZURE-DEPLOY-RUNBOOK.md",
         test=check_azure,
+    ),
+    Integration(
+        "gcp",
+        "Google Cloud (GCP)",
+        "infra",
+        "Terraform apply + GCS remote state. Service Account JSON key or host `gcloud auth` ADC.",
+        (
+            Field("GOOGLE_PROJECT", "project ID", placeholder="my-purpleforge-project"),
+            Field("GOOGLE_REGION", "region", placeholder="europe-west1"),
+            Field(
+                "GOOGLE_APPLICATION_CREDENTIALS_JSON",
+                "service account JSON key",
+                secret=True,
+                kind="file",
+                path_env="GOOGLE_APPLICATION_CREDENTIALS",
+                file_name="gcp-sa-key.json",
+                help="optional if host already has `gcloud auth application-default login`",
+            ),
+            Field("PF_STATE_BUCKET", "GCS state bucket", placeholder="(auto: pf-tfstate-<project>-<region>)"),
+        ),
+        runbook="docs/runbooks/GCP-DEPLOY-RUNBOOK.md",
+        test=check_gcp,
     ),
     Integration(
         "proxmox",

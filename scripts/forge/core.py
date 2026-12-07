@@ -154,6 +154,13 @@ def parse_auto_shutdown_cron(value: str) -> tuple[str, str]:
     return f"cron({int(mm)} {int(hh)} * * ? *)", tz_part
 
 
+def parse_auto_shutdown_unix_cron(value: str) -> tuple[str, str]:
+    """5-field UNIX cron (for GCP Instance Schedule Policy) + IANA timezone."""
+    time_part, tz_part = value.split(" ", 1)
+    hh, mm = time_part.split(":")
+    return f"{int(mm)} {int(hh)} * * *", tz_part
+
+
 def generate_password(length: int = 20, rng: random.Random | None = None) -> str:
     """Password meeting Windows complexity rules without cmd.exe-hostile characters."""
     choice = rng.choice if rng is not None else secrets.choice

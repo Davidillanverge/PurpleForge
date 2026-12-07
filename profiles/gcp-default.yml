@@ -1,0 +1,4 @@
+provider: gcp
+region: europe-west1
+auto_shutdown: "20:00 Europe/Madrid"
+budget_alert_usd: 50.0

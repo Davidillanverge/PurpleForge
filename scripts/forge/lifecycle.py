@@ -304,6 +304,50 @@ def _run_self(subcommand: list[str]) -> int:
     return subprocess.run([sys.executable, "-m", "forge", *subcommand], env=env).returncode
 
 
+def sweep_gcp_clean_snapshots(lab_name: str, project: str) -> None:
+    """Delete out-of-band clean-state GCP disk snapshots labeled lab=<lab_slug>."""
+    gcloud_bin = shutil.which("gcloud")
+    if not gcloud_bin or not project:
+        return
+    lab_slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in lab_name.lower())
+    r = subprocess.run(
+        [gcloud_bin, "compute", "snapshots", "list", f"--project={project}",
+         f"--filter=labels.lab={lab_slug}", "--format=value(name)"],
+        capture_output=True, text=True,
+    )
+    snaps = [s for s in (r.stdout or "").split() if s]
+    for snap in snaps:
+        print(f"  sweeping clean-state GCP snapshot {snap}")
+        subprocess.run(
+            [gcloud_bin, "compute", "snapshots", "delete", snap, f"--project={project}", "--quiet"],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+
+
+def verify_gcp_teardown(lab_name: str, project: str) -> bool:
+    """Verify no Compute Engine instances or disks labeled lab=<lab_slug> remain."""
+    gcloud_bin = shutil.which("gcloud")
+    if not gcloud_bin or not project:
+        print("warning: gcloud CLI or project unset; cannot verify GCP teardown.", file=sys.stderr)
+        return True
+    lab_slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in lab_name.lower())
+    leftovers: list[str] = []
+    for kind in ("instances", "disks", "addresses", "snapshots"):
+        r = subprocess.run(
+            [gcloud_bin, "compute", kind, "list", f"--project={project}",
+             f"--filter=labels.lab={lab_slug}", "--format=value(name)"],
+            capture_output=True, text=True,
+        )
+        if r.returncode == 0:
+            for item in (r.stdout or "").split():
+                if item:
+                    leftovers.append(f"{kind}:{item}")
+    if leftovers:
+        print(f"FAIL: leftover GCP resources for lab '{lab_name}' in project '{project}': {', '.join(leftovers)}", file=sys.stderr)
+        return False
+    return True
+
+
 def cmd_deploy(args: argparse.Namespace) -> int:
     resolved = _resolve_lab_id_and_dir(args)
     if resolved is None:
@@ -330,7 +374,7 @@ def cmd_deploy(args: argparse.Namespace) -> int:
             return 1
 
     provider = _load_profile_info(lab_dir).get("provider", "cloud")
-    billable = {"azure": "Azure", "aws": "AWS", "proxmox": "Proxmox (on-prem)"}.get(provider, provider)
+    billable = {"azure": "Azure", "aws": "AWS", "gcp": "GCP", "proxmox": "Proxmox (on-prem)"}.get(provider, provider)
     print(f"\n=== DEPLOY {lab_name} — this creates BILLABLE {billable} resources ===")
     print(f"    running {deploy_sh.relative_to(REPO_ROOT) if deploy_sh.is_relative_to(REPO_ROOT) else deploy_sh}")
     extra = ["--sizes-only"] if getattr(args, "sizes_only", False) else []
@@ -443,6 +487,11 @@ def cmd_destroy(args: argparse.Namespace) -> int:
         init_cmd = [terraform_bin, f"-chdir={provider_dir}", "init", "-input=false"]
         if backend_hcl.exists():
             init_cmd.append(f"-backend-config={backend_hcl.name}")
+        elif provider == "gcp":
+            gcp_project = os.environ.get("GOOGLE_PROJECT") or os.environ.get("GCP_PROJECT_ID") or os.environ.get("CLOUDSDK_CORE_PROJECT") or ""
+            sweep_gcp_clean_snapshots(lab_name, gcp_project)
+            if not verify_gcp_teardown(lab_name, gcp_project):
+                overall_ok = False
         else:
             print(
                 f"  warning: no {backend_hcl.name} in {provider_dir}; assuming already initialized against the right backend.",
@@ -476,6 +525,11 @@ def cmd_destroy(args: argparse.Namespace) -> int:
             # retry loop re-runs a no-op destroy).
             sweep_aws_clean_images(lab_name, aws_region)
             if not verify_aws_teardown(lab_name, aws_region):
+                overall_ok = False
+        elif provider == "gcp":
+            gcp_project = os.environ.get("GOOGLE_PROJECT") or os.environ.get("GCP_PROJECT_ID") or os.environ.get("CLOUDSDK_CORE_PROJECT") or ""
+            sweep_gcp_clean_snapshots(lab_name, gcp_project)
+            if not verify_gcp_teardown(lab_name, gcp_project):
                 overall_ok = False
         else:
             print(f"  note: no post-destroy verification implemented for provider '{provider}' yet.")

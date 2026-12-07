@@ -646,7 +646,7 @@ def _profile_for_lab(repo_root: Path, cloud: str | None, instructions: str) -> t
         start_from_phase = "design"
 
     provider = str(overrides.get("provider") or cloud or "aws").lower()
-    if provider not in ("aws", "azure", "proxmox"):
+    if provider not in ("aws", "azure", "gcp", "proxmox"):
         provider = "aws"
     data: dict[str, Any] = {"provider": provider}
     prof_path = repo_root / "profiles" / f"{provider}-default.yml"

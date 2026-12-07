@@ -1,4 +1,4 @@
-"""Terraform & lifecycle script generator (AWS, Azure, Proxmox)."""
+"""Terraform & lifecycle script generator (AWS, Azure, GCP, Proxmox)."""
 
 from __future__ import annotations
 
@@ -18,6 +18,7 @@ from .core import (
     WINDOWS_ADMIN_USERNAME,
     parse_auto_shutdown,
     parse_auto_shutdown_cron,
+    parse_auto_shutdown_unix_cron,
 )
 from .models import DeploymentProfile, ParsedSpec
 from .secrets import derive_secrets
@@ -26,13 +27,14 @@ _DEPLOY_RESOLVED_TF_PATHS = (
     "backend.hcl",
     "sizes.auto.tfvars.json",
     "region.auto.tfvars.json",
+    "project.auto.tfvars.json",
     "host.auto.tfvars.json",
     "ssh_keys",
     ".terraform",
     ".terraform.lock.hcl",
 )
 
-SUPPORTED_PROVIDERS = ("aws", "azure", "proxmox")
+SUPPORTED_PROVIDERS = ("aws", "azure", "gcp", "proxmox")
 
 
 def recopy_terraform_tree(src: Path, dst: Path) -> None:
@@ -82,6 +84,13 @@ def _render_backend_hcl(provider: str, lab_id: str, dst: Path) -> None:
             f'key                  = "{lab_id}.tfstate"\n',
             encoding="utf-8",
         )
+    elif provider == "gcp":
+        lab_slug = "".join(ch if (ch.isalnum() or ch == "-") else "-" for ch in lab_id.lower())
+        backend.write_text(
+            'bucket = "purpleforge-tfstate"  # override after bootstrap\n'
+            f'prefix = "{lab_slug}"\n',
+            encoding="utf-8",
+        )
 
 
 def _segment_map(parsed: ParsedSpec, *, include_vlan: bool = False) -> dict[str, dict[str, Any]]:
@@ -111,7 +120,7 @@ def _machine_payloads(
         if m.os.family == "windows":
             if profile.provider == "aws":
                 windows.append({**base, "image_id": img})
-            elif profile.provider == "azure":
+            elif profile.provider in ("azure", "gcp"):
                 windows.append({**base, "image_id": img, "vm_size": size})
             else:
                 tmpl_id = int(img) if (isinstance(img, (int, str)) and str(img).isdigit()) else None
@@ -158,6 +167,16 @@ def _build_tfvars(
             "auto_shutdown_cron": cron,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
+        }
+    if profile.provider == "gcp":
+        cron, tz = parse_auto_shutdown_unix_cron(profile.auto_shutdown)
+        return {
+            **common,
+            "region": profile.region,
+            "auto_shutdown_cron": cron,
+            "auto_shutdown_timezone": tz,
+            "bastion_ssh_allowed_cidrs": [],
+            "bastion_machine_type": profile.bastion_size or "e2-micro",
         }
     if profile.provider == "azure":
         t, tz = parse_auto_shutdown(profile.auto_shutdown)
@@ -225,7 +244,7 @@ def render_lifecycle_scripts(
         "bas_caldera": caldera is not None and caldera.get("enabled", True),
     }
 
-    suffix = {"proxmox": "-proxmox", "aws": "-aws"}.get(provider, "")
+    suffix = {"proxmox": "-proxmox", "aws": "-aws", "gcp": "-gcp"}.get(provider, "")
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)), keep_trailing_newline=True)
     written: list[Path] = []
     for name in ("deploy.sh", "start.sh", "stop.sh", "reset.sh", "rollback.sh", "restart.sh", "teardown.sh"):

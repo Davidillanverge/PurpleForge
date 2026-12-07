@@ -341,7 +341,7 @@ class LabSpecV2(_Strict):
 
 
 class DeploymentProfile(_Strict):
-    provider: Literal["aws", "azure", "proxmox"]
+    provider: Literal["aws", "azure", "gcp", "proxmox"]
     region: str = Field(min_length=1)
     auto_shutdown: str = Field(
         default="20:00 Europe/Madrid",
