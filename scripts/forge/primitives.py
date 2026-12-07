@@ -322,9 +322,12 @@ def _compile_modify_registry(p: dict[str, Any], label: str, os_family: str, **_:
 
 
 def _compile_configure_service(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
-    name = str(p.get("name", ""))
+    name = str(p.get("name") or p.get("service_name") or "")
     args: dict[str, Any] = {"name": name, "state": str(p.get("state", "started"))}
-    for k in ("start_mode", "path", "username", "password"):
+    path_val = p.get("path") or p.get("bin_path") or p.get("binary_path") or p.get("image_path")
+    if path_val:
+        args["path"] = str(path_val)
+    for k in ("start_mode", "username", "password", "display_name", "description"):
         if p.get(k):
             args[k] = str(p[k])
     t: dict[str, Any] = {"name": f"{label} | configure_service {name}", "ansible.windows.win_service": args}

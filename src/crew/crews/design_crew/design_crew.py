@@ -17,7 +17,7 @@ from crewai.project import CrewBase, agent, crew, task
 from core.events import EventEmitter
 from crew.callbacks import make_step_callback, make_task_callback
 from crew.schemas import CTFDesign, InfraDesign
-from crew.toolsets import ctf_designer_tools, lab_designer_tools
+from crew.toolsets import attach_tool_telemetry, ctf_designer_tools, lab_designer_tools
 
 
 @CrewBase
@@ -53,7 +53,7 @@ class DesignCrew:
     def lab_designer(self) -> Agent:
         return Agent(
             config=self.agents_config["lab_designer"],
-            tools=lab_designer_tools(self._repo_root),
+            tools=attach_tool_telemetry(lab_designer_tools(self._repo_root), self._emitter, self._event_loop),
             llm=self._llm_for("lab_designer"),
             max_iter=self._max_iter,
             allow_delegation=False,
@@ -64,7 +64,7 @@ class DesignCrew:
     def ctf_designer(self) -> Agent:
         return Agent(
             config=self.agents_config["ctf_designer"],
-            tools=ctf_designer_tools(self._repo_root),
+            tools=attach_tool_telemetry(ctf_designer_tools(self._repo_root), self._emitter, self._event_loop),
             llm=self._llm_for("ctf_designer"),
             max_iter=self._max_iter,
             allow_delegation=False,

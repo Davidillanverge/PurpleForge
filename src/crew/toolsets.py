@@ -20,13 +20,16 @@ Strict security lanes enforced by tool construction (never by prompt alone):
 from __future__ import annotations
 
 import asyncio
+import time
+import uuid
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Any
 
 from crewai.tools import BaseTool
 
 from core.approvals import ApprovalGate
-from core.events import EventEmitter
+from core.events import EventEmitter, EventType
 from core.policies import DEPLOY_BASH_DENY, READONLY_BASH, REFERENCE_HOSTS, VALIDATOR_BASH_DENY
 from crew.tools.bash_tool import PFBashTool
 from crew.tools.engine_tools import (
@@ -42,6 +45,70 @@ from crew.tools.primitive_tools import PFGetPrimitiveSchemaTool, PFListPrimitive
 from crew.tools.search_tools import PFGlobTool, PFGrepTool
 from crew.tools.web_fetch_tool import PFWebFetchTool
 from forge.validation import ProbeRunner
+
+
+def attach_tool_telemetry(
+    tools: list[BaseTool],
+    emitter: EventEmitter | None,
+    event_loop: asyncio.AbstractEventLoop | None,
+) -> list[BaseTool]:
+    """Wrap read/write/schema/primitive tools so every call streams live to the UI console."""
+    if emitter is None:
+        return tools
+    for tool in tools:
+        # PFBashTool and PFForgeTool already emit rich TOOL_CALL / TOOL_OUTPUT / TOOL_RESULT events
+        if isinstance(tool, (PFBashTool, PFForgeTool)):
+            continue
+        if getattr(tool, "_pf_telemetry_wrapped", False):
+            continue
+        orig_run = tool._run
+
+        def _make_wrapped(t_obj: BaseTool, fn: Any) -> Any:
+            def _wrapped(*args: Any, **kwargs: Any) -> Any:
+                call_id = f"crew-{uuid.uuid4().hex[:12]}"
+                started = time.monotonic()
+                safe_args = {
+                    k: (v[:160] + "…" if isinstance(v, str) and len(v) > 160 else v)
+                    for k, v in kwargs.items()
+                }
+                emitter.emit_sync(
+                    EventType.TOOL_CALL,
+                    loop=event_loop,
+                    id=call_id,
+                    name=t_obj.name,
+                    arguments=safe_args,
+                )
+                try:
+                    out = fn(*args, **kwargs)
+                    out_str = str(out)
+                    is_err = out_str.startswith(("error:", "Error:", "refused:", "unknown "))
+                    emitter.emit_sync(
+                        EventType.TOOL_RESULT,
+                        loop=event_loop,
+                        id=call_id,
+                        name=t_obj.name,
+                        is_error=is_err,
+                        content=out_str[:2000],
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                    )
+                    return out
+                except Exception as exc:
+                    emitter.emit_sync(
+                        EventType.TOOL_RESULT,
+                        loop=event_loop,
+                        id=call_id,
+                        name=t_obj.name,
+                        is_error=True,
+                        content=f"error: {exc}"[:2000],
+                        duration_ms=int((time.monotonic() - started) * 1000),
+                    )
+                    raise
+
+            return _wrapped
+
+        object.__setattr__(tool, "_run", _make_wrapped(tool, orig_run))
+        object.__setattr__(tool, "_pf_telemetry_wrapped", True)
+    return tools
 
 
 # --------------------------------------------------------------------------- 1. design_crew

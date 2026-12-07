@@ -18,7 +18,7 @@ from crewai.project import CrewBase, agent, crew, task
 from core.events import EventEmitter
 from crew.callbacks import make_step_callback, make_task_callback
 from crew.schemas import DesignValidationReport, SpecCreationResult, VulnCreationResult
-from crew.toolsets import design_validator_tools, spec_creator_tools, vuln_creator_tools
+from crew.toolsets import attach_tool_telemetry, design_validator_tools, spec_creator_tools, vuln_creator_tools
 
 
 @CrewBase
@@ -54,7 +54,7 @@ class ArchitectCrew:
     def design_validator(self) -> Agent:
         return Agent(
             config=self.agents_config["design_validator"],
-            tools=design_validator_tools(self._repo_root),
+            tools=attach_tool_telemetry(design_validator_tools(self._repo_root), self._emitter, self._event_loop),
             llm=self._llm_for("design_validator"),
             max_iter=self._max_iter,
             allow_delegation=False,
@@ -65,7 +65,7 @@ class ArchitectCrew:
     def spec_creator(self) -> Agent:
         return Agent(
             config=self.agents_config["spec_creator"],
-            tools=spec_creator_tools(self._repo_root, self._lab_id),
+            tools=attach_tool_telemetry(spec_creator_tools(self._repo_root, self._lab_id), self._emitter, self._event_loop),
             llm=self._llm_for("spec_creator"),
             max_iter=self._max_iter,
             allow_delegation=False,
@@ -76,7 +76,7 @@ class ArchitectCrew:
     def vuln_creator(self) -> Agent:
         return Agent(
             config=self.agents_config["vuln_creator"],
-            tools=vuln_creator_tools(self._repo_root, self._lab_id),
+            tools=attach_tool_telemetry(vuln_creator_tools(self._repo_root, self._lab_id), self._emitter, self._event_loop),
             llm=self._llm_for("vuln_creator"),
             max_iter=self._max_iter,
             allow_delegation=False,
