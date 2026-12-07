@@ -14,7 +14,7 @@ from pathlib import Path
 import httpx
 import pytest
 from _appkit import ALICE, seed_lab
-from fastmcp import Client
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from api.registry import default_registry
 from api.settings import AppSettings
@@ -129,7 +129,7 @@ async def test_failed_result_fails_the_run(app_client, monkeypatch):
 
 async def test_validator_lab_flow_on_the_subscription_brain(app_client, repo_root):
     d = repo_root / "generated" / "citadel-hybrid"
-    d.mkdir(parents=True)
+    d.mkdir(parents=True, exist_ok=True)
     (d / "lab-manifest-v2.json").write_text('{"schema_version": "2.0", "vulnerabilities": []}')
     (d / "validation-final.json").write_text('{"overall_status": "passed", "summary": "ok", "vulnerabilities": []}')
     lab = await seed_lab(app_client.app, "citadel-hybrid", LabState.DEPLOYED)
@@ -192,9 +192,9 @@ async def test_agent_tools_server_gates_infra_actions_on_a_human(tmp_path, repo_
     )
     import asyncio
 
-    async with Client(server) as c:
-        assert {t.name for t in await c.list_tools()} == {"forge", "forge_wait", "bash", "read_file", "grep", "glob"}
-        call = asyncio.create_task(c.call_tool("bash", {"command": "echo approved-run"}, raise_on_error=False))
+    async with create_connected_server_and_client_session(server) as c:
+        assert {t.name for t in (await c.list_tools()).tools} == {"forge", "forge_wait", "bash", "read_file", "grep", "glob"}
+        call = asyncio.create_task(c.call_tool("bash", {"command": "echo approved-run"}))
         for _ in range(200):  # not read-only → waits for a human
             async with sessionmaker() as s:
                 pending = await repo.list_run_approvals(s, "default", run.id)
@@ -206,9 +206,9 @@ async def test_agent_tools_server_gates_infra_actions_on_a_human(tmp_path, repo_
         async with transaction(sessionmaker) as s:
             await repo.decide_approval(s, "default", pending[0].id, approved=True, by="user:alice")
         r = await asyncio.wait_for(call, 20)
-        assert not r.is_error and "approved-run" in r.content[0].text
-        denied = await c.call_tool("bash", {"command": "cat .env"}, raise_on_error=False)
-        assert denied.is_error and "deny rule" in denied.content[0].text
+        assert not r.isError and "approved-run" in r.content[0].text
+        denied = await c.call_tool("bash", {"command": "cat .env"})
+        assert denied.isError and "deny rule" in denied.content[0].text
     async with sessionmaker() as s:
         approvals = await repo.list_run_approvals(s, "default", run.id)
     assert [a.status for a in approvals] == [ApprovalStatus.APPROVED] and os.environ.get("PATH")

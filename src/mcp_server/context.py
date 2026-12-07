@@ -26,7 +26,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from api.app import wait_for_database
 from api.auth import Principal
 from api.registry import AgentSpec, default_registry
-from api.settings import AppSettings
+from api.settings import AppSettings, load_env_file
 from db import repository as repo
 from db.base import utcnow
 from db.crypto import SecretCipher
@@ -44,7 +44,7 @@ class McpSettings(BaseSettings):
     dashboard_url: str = "http://127.0.0.1:8000"
     #: Label for the MCP side in the lab timeline ("mcp:<actor>"). Never a "user:" actor:
     #: the LLM driving this server can't approve deploys.
-    actor: str = Field(default_factory=lambda: f"claude-code({getpass.getuser()})")
+    actor: str = Field(default_factory=lambda: f"mcp-client({getpass.getuser()})")
     #: How often a pending human approval is re-checked in the shared DB.
     approval_poll_seconds: float = 1.0
 
@@ -54,7 +54,7 @@ class McpPrincipal(Principal):
     """Acts on behalf of the MCP client (an LLM). Its actor is ``mcp:<name>``, so the
     FSM and the approval gate (which require ``user:``) reject it as an approver."""
 
-    label: str = "claude-code"
+    label: str = "mcp-client"
 
     @property
     def actor(self) -> str:
@@ -142,11 +142,33 @@ async def get_context() -> McpContext:
         return _ctx
 
 
+def _resolve_relative_sqlite_url(url: str, repo_root: Path) -> str:
+    """Resolve relative SQLite URLs (e.g. ``sqlite+aiosqlite:///./purpleforge.db``) against
+    ``repo_root`` so launching the MCP server from outside the repo shares the same DB."""
+    for prefix in ("sqlite+aiosqlite:///", "sqlite:///"):
+        if url.startswith(prefix):
+            rest = url[len(prefix) :]
+            if rest and not rest.startswith("/") and rest != ":memory:":
+                return f"{prefix}{(repo_root / rest).resolve()}"
+    return url
+
+
 async def build_context(
     app: AppSettings | None = None, db: DatabaseSettings | None = None, mcp: McpSettings | None = None
 ) -> McpContext:
+    from pathlib import Path
+
+    implicit_db = db is None
+    if app is None and db is None and mcp is None:
+        # Load the repo's .env even when launched from outside the repo cwd (e.g. Antigravity CLI).
+        from forge.core import REPO_ROOT
+
+        root = Path(os.environ.get("PF_REPO_ROOT") or REPO_ROOT)
+        load_env_file(root / ".env")
     app = app or AppSettings()
     db = db or DatabaseSettings()
+    if implicit_db:
+        db.database_url = _resolve_relative_sqlite_url(db.database_url, app.repo_root)
     mcp = mcp or McpSettings()
     engine = create_engine(settings=db)
     await wait_for_database(engine, app.db_wait_seconds)

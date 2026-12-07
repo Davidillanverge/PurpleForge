@@ -135,13 +135,31 @@ forge reset    generated/<lab_id>/spec.yml --snapshot
 forge teardown generated/<lab_id>/spec.yml   # Destroys everything with zero-cost verification
 ```
 
-### Option 4: MCP Server Mode (Claude Code / Cursor)
+### Option 4: MCP Server Mode (Antigravity CLI / Claude Code / Cursor / Any MCP Client)
+
+Install the MCP extras into your Python 3.12/3.13 virtual environment:
 
 ```bash
 pip install -e ".[app,mcp]" -c constraints.txt
 ```
 
-The repository includes [`.mcp.json`](.mcp.json) preconfigured to expose `python -m mcp_server` over `stdio`, routing `lab_deploy` and `lab_teardown` through the same state machine and approval policies.
+- **Claude Code (project-local)**: [`.mcp.json`](.mcp.json) is preconfigured at the repository root and automatically picks `.venv-crew`, `.venv`, or system Python.
+- **Antigravity CLI / Cursor / global MCP clients**: register the installed `purpleforge-mcp` entrypoint (works from any working directory; loads the repo's `.env` and resolves relative SQLite paths against the repo root automatically):
+
+```json
+{
+  "mcpServers": {
+    "purpleforge": {
+      "command": "/path/to/PurpleForge/.venv-crew/bin/purpleforge-mcp",
+      "env": {
+        "PF_MCP_ACTOR": "antigravity-cli"
+      }
+    }
+  }
+}
+```
+
+The server exposes 18 tools (`lab_list`, `lab_status`, `approvals_pending`, `lab_create`, `lab_check`, `lab_compile`, `lab_generate`, `lab_design_start`, `lab_design_finish`, `lab_deploy`, `lab_stop`, `lab_start`, `lab_reset`, `lab_state`, `lab_teardown`, `lab_validate`, `primitives_list`, `primitive_schema`), resources (`lab://list`, `lab://{name}`), and agent prompts (`lab_designer`, `deploy_operator`, `purple_validator`). `lab_deploy` and `lab_teardown` always enforce the human approval gate in the dashboard (`PF_MCP_DASHBOARD_URL`, default `http://127.0.0.1:8000`).
 
 ---
 

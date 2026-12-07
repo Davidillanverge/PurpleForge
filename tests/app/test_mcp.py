@@ -1,5 +1,6 @@
-"""MCP mode: Claude Code is the LLM; the server exposes lab operations over the SAME
-DB/FSM/services/ForgeTool/outcomes. Driven with fastmcp's in-memory client.
+"""MCP mode: any MCP client (Antigravity CLI, Claude Code, Cursor, ...) is the LLM; the
+server exposes lab operations over the SAME DB/FSM/services/ForgeTool/outcomes. Driven with
+the official ``mcp`` SDK's in-memory client session.
 
 Safety in these tests: `lab_deploy` really runs `forge generate` (which renders a
 real deploy.sh). Nothing runs before a human approval, so each test replaces the
@@ -15,7 +16,7 @@ import socket
 import httpx
 import pytest
 from _appkit import ALICE
-from fastmcp import Client
+from mcp.shared.memory import create_connected_server_and_client_session
 
 from core import policies as deploy_policies
 from api.broker import EventBroker
@@ -30,7 +31,7 @@ from mcp_server.context import McpSettings, build_context, recover_mcp_orphans, 
 from mcp_server.server import mcp
 
 LAB = "citadel-hybrid"
-SPEC = f"specs/{LAB}.spec.yml"
+SPEC = f"generated/{LAB}/spec.yml"
 HOST = socket.gethostname()
 
 
@@ -38,7 +39,7 @@ HOST = socket.gethostname()
 async def ctx(tmp_path, repo_root):
     app = AppSettings(_env_file=None, repo_root=repo_root, auto_migrate=True, approval_timeout_seconds=30)
     db = DatabaseSettings(_env_file=None, database_url=f"sqlite+aiosqlite:///{tmp_path / 'mcp.db'}")
-    c = await build_context(app, db, McpSettings(_env_file=None, actor="claude-code(test)", approval_poll_seconds=0.05))
+    c = await build_context(app, db, McpSettings(_env_file=None, actor="mcp-test(user)", approval_poll_seconds=0.05))
     mcp_context.set_context(c)
     yield c
     await mcp_context.close_context()
@@ -46,8 +47,20 @@ async def ctx(tmp_path, repo_root):
 
 @pytest.fixture
 async def mcp_client(ctx):
-    async with Client(mcp) as c:
-        yield c
+    ready: asyncio.Future = asyncio.get_running_loop().create_future()
+    stop = asyncio.Event()
+
+    async def _runner() -> None:
+        async with create_connected_server_and_client_session(mcp) as c:
+            ready.set_result(c)
+            await stop.wait()
+
+    task = asyncio.create_task(_runner())
+    try:
+        yield await ready
+    finally:
+        stop.set()
+        await task
 
 
 @pytest.fixture
@@ -56,7 +69,8 @@ def toolchain(monkeypatch):
 
 
 async def call(client, tool, **args) -> str:
-    return (await client.call_tool(tool, args)).data
+    res = await client.call_tool(tool, args)
+    return res.content[0].text if res.content else ""
 
 
 async def _lab(ctx, name=LAB):
@@ -96,7 +110,7 @@ async def _transitions(ctx, name=LAB):
 
 
 async def test_surface_tools_prompts_resources(mcp_client):
-    tools = {t.name for t in await mcp_client.list_tools()}
+    tools = {t.name for t in (await mcp_client.list_tools()).tools}
     assert tools == {
         "lab_list",
         "lab_status",
@@ -110,13 +124,19 @@ async def test_surface_tools_prompts_resources(mcp_client):
         "lab_deploy",
         "lab_teardown",
         "lab_validate",
+        "lab_stop",
+        "lab_start",
+        "lab_reset",
+        "lab_state",
+        "primitives_list",
+        "primitive_schema",
     }
-    assert not tools & {"bash", "write_file", "lab_approve"}  # Claude Code has its own; only a human approves
-    prompts = {p.name for p in await mcp_client.list_prompts()}
+    assert not tools & {"bash", "write_file", "lab_approve"}  # MCP clients have their own; only a human approves
+    prompts = {p.name for p in (await mcp_client.list_prompts()).prompts}
     assert prompts == {"lab_designer", "deploy_operator", "purple_validator"}
     prompt = (await mcp_client.get_prompt("deploy_operator", {"lab": LAB})).messages[0].content.text
     assert "NEVER run `forge deploy" in prompt and "Deploy order" in prompt  # preamble + the .md body
-    assert "No labs yet" in (await mcp_client.read_resource("lab://list"))[0].text
+    assert "No labs yet" in (await mcp_client.read_resource("lab://list")).contents[0].text
 
 
 # --------------------------------------------------------------------------- deterministic flow
@@ -129,9 +149,9 @@ async def test_create_check_compile_to_ready(mcp_client, ctx):
     assert "is now ready" in out and "PASS" in out
     status = await call(mcp_client, "lab_status", lab=LAB)
     assert "**ready**" in status and "HUMAN reviews" in status
-    assert "**ready**" in (await mcp_client.read_resource(f"lab://{LAB}"))[0].text
+    assert "**ready**" in (await mcp_client.read_resource(f"lab://{LAB}")).contents[0].text
     actors = [t.actor for t in await _transitions(ctx)]
-    assert "mcp:claude-code(test)" in actors and not any(a.startswith("user:claude") for a in actors)
+    assert "mcp:mcp-test(user)" in actors and not any(a.startswith("user:mcp") for a in actors)
 
 
 async def test_the_mcp_side_can_never_approve(ctx):
@@ -158,16 +178,16 @@ async def test_generate_tool(mcp_client, ctx, repo_root):
 async def test_design_start_finish(mcp_client, ctx, repo_root):
     await call(mcp_client, "lab_create", name="new-lab", description="small AD lab")
     start = await call(mcp_client, "lab_design_start", lab="new-lab", request="theme corporate")
-    assert "specs/schema/lab-spec-v2.schema.json" in start and "specs/new-lab.spec.yml" in start and "small AD lab" in start
+    assert "LabSpecV2" in start and "generated/new-lab/spec.yml" in start and "small AD lab" in start
     assert (await _lab(ctx, "new-lab")).state is LabState.DESIGNING
-    # Claude Code writes the spec with its own file tool
-    (repo_root / "specs" / "new-lab.spec.yml").write_text(
-        (repo_root / SPEC).read_text().replace(f"id: {LAB}", "id: new-lab")
-    )
+    # MCP client writes the spec with its own file tool
+    spec_out = repo_root / "generated" / "new-lab" / "spec.yml"
+    spec_out.parent.mkdir(parents=True, exist_ok=True)
+    spec_out.write_text((repo_root / SPEC).read_text().replace(f"id: {LAB}", "id: new-lab"))
     done = await call(mcp_client, "lab_design_finish", lab="new-lab")
     assert "new-lab → designed" in done and "valid LabSpec v2" in done
     lab = await _lab(ctx, "new-lab")
-    assert lab.state is LabState.DESIGNED and lab.spec_path == "specs/new-lab.spec.yml"
+    assert lab.state is LabState.DESIGNED and lab.spec_path == "generated/new-lab/spec.yml"
     async with ctx.sessionmaker() as s:
         run = (await repo.list_runs(s, ctx.tenant, lab_id=lab.id))[0]
     assert (run.source, run.agent, run.status) == ("mcp", "lab-designer", RunState.COMPLETED)
@@ -321,3 +341,60 @@ async def test_api_refuses_to_cancel_mcp_runs(make_app):
             r = await c.post(f"/api/runs/{run.id}/cancel")
             assert r.status_code == 409 and "deny the pending approval" in r.json()["detail"]
             assert (await c.get(f"/api/runs/{run.id}")).json()["source"] == "mcp"
+
+
+# --------------------------------------------------------------------------- v3 catalog, profile & lifecycle tools
+
+
+async def test_primitives_catalog_tools(mcp_client):
+    all_prims = await call(mcp_client, "primitives_list")
+    assert "[ad]" in all_prims and "create_user" in all_prims
+    ad_only = await call(mcp_client, "primitives_list", category="ad")
+    assert "[ad]" in ad_only and "[linux]" not in ad_only
+    schema = await call(mcp_client, "primitive_schema", primitive_id="create_user")
+    assert "id: create_user" in schema and "username:" in schema
+    assert "ERROR" in await call(mcp_client, "primitive_schema", primitive_id="nonexistent_primitive")
+
+
+async def test_gcp_profile_preserved_through_compile_and_generate(mcp_client, ctx, repo_root):
+    import json
+
+    assert "designed" in await call(
+        mcp_client,
+        "lab_create",
+        name=LAB,
+        spec_path=SPEC,
+        provider="gcp",
+        region="europe-southwest1",
+    )
+    prof_path = repo_root / "generated" / LAB / "deployment-profile.json"
+    assert prof_path.is_file()
+    assert json.loads(prof_path.read_text())["provider"] == "gcp"
+
+    out = await call(mcp_client, "lab_compile", lab=LAB)
+    assert "is now ready" in out
+    # forge generate must preserve deployment-profile.json instead of overwriting with AWS
+    prof = json.loads(prof_path.read_text())
+    assert prof["provider"] == "gcp" and prof["region"] == "europe-southwest1"
+    assert (await _lab(ctx)).cloud == "gcp"
+
+
+async def test_stop_start_reset_lifecycle_tools(mcp_client, ctx, repo_root):
+    await call(mcp_client, "lab_create", name=LAB, spec_path=SPEC)
+    await call(mcp_client, "lab_generate", lab=LAB)
+    await _to_state(ctx, LAB, LabState.COMPILED, LabState.READY, LabState.APPROVED, LabState.DEPLOYING, LabState.DEPLOYED)
+
+    _stub(repo_root, "stop.sh", 0)
+    assert "Stopping" in await call(mcp_client, "lab_stop", lab=LAB)
+    await _wait_tasks(ctx)
+    assert (await _lab(ctx)).state is LabState.STOPPED
+
+    _stub(repo_root, "start.sh", 0)
+    assert "Starting" in await call(mcp_client, "lab_start", lab=LAB)
+    await _wait_tasks(ctx)
+    assert (await _lab(ctx)).state is LabState.DEPLOYED
+
+    _stub(repo_root, "reset.sh", 0)
+    assert "Resetting" in await call(mcp_client, "lab_reset", lab=LAB, snapshot=True)
+    await _wait_tasks(ctx)
+    assert (await _lab(ctx)).state is LabState.DEPLOYED

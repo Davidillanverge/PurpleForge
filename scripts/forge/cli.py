@@ -25,12 +25,28 @@ from .translator import translate_lab
 from .validation import ValidationExecutor
 
 
-def _load_profile(args: argparse.Namespace) -> DeploymentProfile:
+_DEFAULT_REGION: dict[str, str] = {
+    "aws": "eu-west-1",
+    "azure": "westeurope",
+    "gcp": "europe-southwest1",
+    "proxmox": "local",
+}
+
+
+def _load_profile(args: argparse.Namespace, out_dir: Path | None = None) -> DeploymentProfile:
     if getattr(args, "profile", None):
         return parse_deployment_profile(Path(args.profile))
+    provider = getattr(args, "provider", None)
+    region = getattr(args, "region", None)
+    if not provider and not region and out_dir is not None:
+        existing = out_dir / "deployment-profile.json"
+        if existing.is_file():
+            return parse_deployment_profile(existing)
+    resolved_provider = provider or "aws"
+    resolved_region = region or _DEFAULT_REGION.get(resolved_provider, "eu-west-1")
     return DeploymentProfile(
-        provider=getattr(args, "provider", None) or "aws",
-        region=getattr(args, "region", None) or "eu-west-1",
+        provider=resolved_provider,
+        region=resolved_region,
     )
 
 
@@ -56,9 +72,9 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_generate(args: argparse.Namespace) -> int:
     spec_path = Path(args.spec).resolve()
     try:
-        profile = _load_profile(args)
         parsed_preview = parse_spec(spec_path)
         out_dir = Path(args.out_dir).resolve() if getattr(args, "out_dir", None) else (GENERATED_DIR / parsed_preview.spec.metadata.id)
+        profile = _load_profile(args, out_dir=out_dir)
         res = translate_lab(
             spec_path,
             profile,
@@ -139,8 +155,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     p_gen = sub.add_parser("generate", help="Compile LabSpec v2 into Terraform, Ansible, artifacts, and lifecycle scripts")
     p_gen.add_argument("spec")
-    p_gen.add_argument("--provider", choices=("aws", "azure", "proxmox"), default="aws")
-    p_gen.add_argument("--region", default="eu-west-1")
+    p_gen.add_argument("--provider", choices=("aws", "azure", "gcp", "proxmox"), default=None)
+    p_gen.add_argument("--region", default=None)
     p_gen.add_argument("--profile", default=None)
     p_gen.add_argument("--out-dir", default=None)
     p_gen.add_argument("--allow-network", action="store_true")

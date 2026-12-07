@@ -11,18 +11,22 @@ asynchronous human approval for infra-touching operations.
 from __future__ import annotations
 
 import asyncio
+import json
 import os
 import time
 import uuid
 from datetime import timedelta
+from pathlib import Path
 from typing import Any
+
+import yaml
 
 from agents.tools import ForgeInput, ForgeTool
 from api import integrations, services
 from api.registry import DEPLOYER, DESIGNER, TEARDOWN, VALIDATOR, AgentSpec, OutcomeContext, _resolve_lab_spec
 from core.approvals import ApprovalRequest
 from core.events import EventType
-from core.outcomes import Outcome, deploy_outcome, teardown_outcome, validate_outcome
+from core.outcomes import Outcome, deploy_outcome, start_outcome, stop_outcome, teardown_outcome, validate_outcome
 from core.policies import Mode, missing_prerequisites
 from core.security import truncate
 from db import repository as repo
@@ -34,7 +38,43 @@ from db.states import ApprovalStatus, LabState
 from llm.provider import ToolCall
 from mcp_server.context import McpContext
 
-PROVIDER_LABEL = "claude-code (mcp)"
+PROVIDER_LABEL = "mcp-client (mcp)"
+
+_DEFAULT_REGION: dict[str, str] = {
+    "aws": "eu-west-1",
+    "azure": "westeurope",
+    "gcp": "europe-southwest1",
+    "proxmox": "local",
+}
+
+def _noop_prepare(*_args: Any, **_kwargs: Any) -> Any:
+    raise NotImplementedError("MCP lifecycle spec does not use AgentEngine prepare")
+
+
+_STOP_SPEC = AgentSpec(
+    name="forge-stop",
+    description="Stop lab VMs via forge stop",
+    prepare=_noop_prepare,
+    allowed_states=frozenset({LabState.DEPLOYED, LabState.VALIDATED}),
+    running_state=LabState.STOPPING,
+    failure_state=LabState.DEPLOYED,
+)
+_START_SPEC = AgentSpec(
+    name="forge-start",
+    description="Start lab VMs via forge start",
+    prepare=_noop_prepare,
+    allowed_states=frozenset({LabState.STOPPED}),
+    running_state=LabState.STARTING,
+    failure_state=LabState.STOPPED,
+)
+_RESET_SPEC = AgentSpec(
+    name="forge-reset",
+    description="Reset lab via forge reset",
+    prepare=_noop_prepare,
+    allowed_states=frozenset({LabState.DEPLOYED, LabState.VALIDATED}),
+    running_state=None,
+    failure_state=None,
+)
 
 
 class McpError(RuntimeError):
@@ -84,12 +124,18 @@ async def _start_run(ctx: McpContext, lab_name: str, spec: AgentSpec, task: str)
                 lab,
                 spec.running_state,
                 actor=ctx.principal.actor,
-                reason=f"{spec.name} started from Claude Code (MCP)",
+                reason=f"{spec.name} started via MCP ({ctx.mcp.actor})",
                 run_id=run.id,
             )
     rec = Recorder(ctx.sessionmaker, ctx.tenant, run.id, spec.name)
     await rec.emit(
-        EventType.RUN_STARTED, task=task, model=None, provider=PROVIDER_LABEL, tools=["forge"], source="mcp", limits={}
+        EventType.RUN_STARTED,
+        task=task,
+        model=None,
+        provider=f"{ctx.mcp.actor} (mcp)",
+        tools=["forge"],
+        source="mcp",
+        limits={},
     )
     return run, lab, rec
 
@@ -144,14 +190,80 @@ async def _forge(
 # --------------------------------------------------------------------------- deterministic (no agent run)
 
 
-async def create_lab(ctx: McpContext, name: str, description: str, spec_path: str | None) -> Lab:
+def _write_deployment_profile(
+    repo_root: Path,
+    lab_name: str,
+    *,
+    provider: str | None = None,
+    region: str | None = None,
+    auto_shutdown: str | None = None,
+    budget_alert_usd: float | None = None,
+) -> Path | None:
+    if provider is None and region is None and auto_shutdown is None and budget_alert_usd is None:
+        return None
+    from forge.models import DeploymentProfile
+
+    lab_dir = repo_root / "generated" / lab_name
+    prof_file = lab_dir / "deployment-profile.json"
+    data: dict[str, Any] = {}
+    if prof_file.is_file():
+        try:
+            data = json.loads(prof_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            data = {}
+    if provider is not None:
+        if data.get("provider") != provider and region is None:
+            data["region"] = _DEFAULT_REGION.get(provider, "eu-west-1")
+        data["provider"] = provider
+    if region is not None:
+        data["region"] = region
+    if auto_shutdown is not None:
+        data["auto_shutdown"] = auto_shutdown
+    if budget_alert_usd is not None:
+        data["budget_alert_usd"] = budget_alert_usd
+    if "provider" not in data:
+        data["provider"] = "aws"
+    if "region" not in data:
+        data["region"] = _DEFAULT_REGION.get(data["provider"], "eu-west-1")
+    profile = DeploymentProfile.model_validate(data)
+    lab_dir.mkdir(parents=True, exist_ok=True)
+    prof_file.write_text(profile.model_dump_json(indent=2) + "\n", encoding="utf-8")
+    return prof_file
+
+
+async def create_lab(
+    ctx: McpContext,
+    name: str,
+    description: str,
+    spec_path: str | None,
+    *,
+    provider: str | None = None,
+    region: str | None = None,
+    auto_shutdown: str | None = None,
+    budget_alert_usd: float | None = None,
+) -> Lab:
     from api.schemas import LabCreate
 
     body = LabCreate(name=name, description=description, spec_path=spec_path)
     async with transaction(ctx.sessionmaker) as s:
-        return await services.create_lab(
-            s, ctx.principal, ctx.app, name=body.name, description=body.description, spec_path=body.spec_path
+        lab = await services.create_lab(
+            s,
+            ctx.principal,
+            ctx.app,
+            name=body.name,
+            description=body.description,
+            spec_path=body.spec_path,
+            cloud=provider,
         )
+    _write_deployment_profile(
+        ctx.app.repo_root,
+        lab.name,
+        provider=provider,
+        region=region,
+        auto_shutdown=auto_shutdown,
+        budget_alert_usd=budget_alert_usd,
+    )
+    return lab
 
 
 async def check(ctx: McpContext, name: str) -> services.CompileOutcome:
@@ -160,19 +272,51 @@ async def check(ctx: McpContext, name: str) -> services.CompileOutcome:
         return (await services.check_lab(s, ctx.principal, ctx.app, lab.id))[1]
 
 
-async def compile_(ctx: McpContext, name: str) -> tuple[Lab, services.CompileOutcome]:
+async def compile_(
+    ctx: McpContext,
+    name: str,
+    *,
+    provider: str | None = None,
+    region: str | None = None,
+    auto_shutdown: str | None = None,
+    budget_alert_usd: float | None = None,
+) -> tuple[Lab, services.CompileOutcome]:
+    _write_deployment_profile(
+        ctx.app.repo_root,
+        name,
+        provider=provider,
+        region=region,
+        auto_shutdown=auto_shutdown,
+        budget_alert_usd=budget_alert_usd,
+    )
     async with transaction(ctx.sessionmaker) as s:
         lab = await _lab(ctx, name, session=s)
         return await services.compile_lab(s, ctx.principal, ctx.app, lab.id)
 
 
-async def generate(ctx: McpContext, name: str) -> services.GenerateOutcome:
+async def generate(
+    ctx: McpContext,
+    name: str,
+    *,
+    provider: str | None = None,
+    region: str | None = None,
+    auto_shutdown: str | None = None,
+    budget_alert_usd: float | None = None,
+) -> services.GenerateOutcome:
+    _write_deployment_profile(
+        ctx.app.repo_root,
+        name,
+        provider=provider,
+        region=region,
+        auto_shutdown=auto_shutdown,
+        budget_alert_usd=budget_alert_usd,
+    )
     async with transaction(ctx.sessionmaker) as s:
         lab = await _lab(ctx, name, session=s)
         return (await services.generate_lab(s, ctx.principal, ctx.app, lab.id))[1]
 
 
-# --------------------------------------------------------------------------- design (Claude Code writes the spec)
+# --------------------------------------------------------------------------- design (MCP client writes the spec)
 
 
 async def design_start(ctx: McpContext, name: str, request: str) -> tuple[AgentRun, str]:
@@ -192,7 +336,7 @@ async def design_start(ctx: McpContext, name: str, request: str) -> tuple[AgentR
         "primitive steps, mitigate.summary, and 3-level validation probes directly in the spec.\n\n"
         f"Before finishing, `forge check {expected}` must pass; fix whatever it flags."
     )
-    run, _, _ = await _start_run(ctx, name, DESIGNER, f"design lab {lab.name} → {expected} (Claude Code)")
+    run, _, _ = await _start_run(ctx, name, DESIGNER, f"design lab {lab.name} → {expected} (MCP)")
     return run, task
 
 
@@ -272,7 +416,7 @@ async def gated(ctx: McpContext, name: str, mode: Mode) -> tuple[AgentRun, uuid.
         )
     if mode is Mode.TEARDOWN and not (ctx.app.repo_root / "generated" / lab_name).is_dir():
         raise McpError(f"generated/{lab_name}/ not found — nothing was rendered/deployed from here")
-    run, lab, rec = await _start_run(ctx, name, spec, f"{mode.value} lab {lab.name} ({spec_path}) from Claude Code")
+    run, lab, rec = await _start_run(ctx, name, spec, f"{mode.value} lab {lab.name} ({spec_path}) via MCP")
     overlay = await integrations.load_tenant_env(ctx.sessionmaker, ctx.tenant, ctx.cipher)
     tool = ForgeTool(
         ctx.app.repo_root,
@@ -362,7 +506,7 @@ async def validate(ctx: McpContext, name: str) -> AgentRun:
     lab_dir = ctx.app.repo_root / "generated" / lab.name
     if not (lab_dir / "lab-manifest-v2.json").is_file():
         raise McpError(f"{lab_dir / 'lab-manifest-v2.json'} not found — deploy first")
-    run, lab, rec = await _start_run(ctx, name, VALIDATOR, f"validate lab {lab.name} ({spec_path}) from Claude Code")
+    run, lab, rec = await _start_run(ctx, name, VALIDATOR, f"validate lab {lab.name} ({spec_path}) via MCP")
     tool = ForgeTool(ctx.app.repo_root, allowed_subcommands={"validate"}, spec_lock=spec_path)
 
     async def tail() -> Outcome:
@@ -373,3 +517,133 @@ async def validate(ctx: McpContext, name: str) -> AgentRun:
 
     ctx.spawn(run.id, tail())
     return run
+
+
+# --------------------------------------------------------------------------- lifecycle: stop / start / reset / state
+
+
+async def _lifecycle_run(
+    ctx: McpContext,
+    name: str,
+    *,
+    subcommand: str,
+    spec: AgentSpec,
+    script_name: str,
+    extra_args: list[str] | None = None,
+) -> AgentRun:
+    lab = await _lab(ctx, name)
+    if not lab.spec_path:
+        raise McpError(f"{name} has no spec")
+    spec_path: str = lab.spec_path
+    try:
+        _resolve_lab_spec(ctx.app.repo_root, spec_path)
+    except Exception as exc:
+        raise McpError(str(exc)) from exc
+    lab_dir = ctx.app.repo_root / "generated" / lab.name
+    if not (lab_dir / script_name).is_file():
+        raise McpError(f"{lab_dir / script_name} not found — deploy/generate first")
+    run, lab, rec = await _start_run(ctx, name, spec, f"{subcommand} lab {lab.name} ({spec_path}) via MCP")
+    overlay = await integrations.load_tenant_env(ctx.sessionmaker, ctx.tenant, ctx.cipher)
+    tool = ForgeTool(
+        ctx.app.repo_root,
+        allowed_subcommands={subcommand},
+        spec_lock=spec_path,
+        allow_cloud_credentials=True,
+        environ=integrations.apply(os.environ, overlay),
+    )
+    args = [spec_path, *(extra_args or [])]
+
+    async def tail() -> Outcome:
+        res = await _forge(rec, tool, subcommand, args)
+        events = await rec.events()
+        if subcommand == "stop":
+            outcome = stop_outcome(events)
+        elif subcommand == "start":
+            outcome = start_outcome(events)
+        else:
+            ok = not res.is_error
+            outcome = Outcome(
+                target=lab.state,
+                reason=f"forge {subcommand} succeeded" if ok else f"forge {subcommand} failed",
+                error=None if ok else truncate(res.content, 500),
+            )
+        return await _finish(ctx, rec, lab.id, spec, outcome)
+
+    ctx.spawn(run.id, tail())
+    return run
+
+
+async def stop(ctx: McpContext, name: str) -> AgentRun:
+    return await _lifecycle_run(ctx, name, subcommand="stop", spec=_STOP_SPEC, script_name="stop.sh")
+
+
+async def start(ctx: McpContext, name: str) -> AgentRun:
+    return await _lifecycle_run(ctx, name, subcommand="start", spec=_START_SPEC, script_name="start.sh")
+
+
+async def reset(ctx: McpContext, name: str, *, snapshot: bool = False) -> AgentRun:
+    extra = ["--snapshot"] if snapshot else []
+    return await _lifecycle_run(
+        ctx, name, subcommand="reset", spec=_RESET_SPEC, script_name="reset.sh", extra_args=extra
+    )
+
+
+async def state(ctx: McpContext, name: str) -> str:
+    """Read-only `forge state <spec>`: actual state & desired-vs-actual drift."""
+    lab = await _lab(ctx, name)
+    if not lab.spec_path:
+        raise McpError(f"{name} has no spec")
+    spec_path: str = lab.spec_path
+    try:
+        _resolve_lab_spec(ctx.app.repo_root, spec_path)
+    except Exception as exc:
+        raise McpError(str(exc)) from exc
+    tool = ForgeTool(ctx.app.repo_root, allowed_subcommands={"state"}, spec_lock=spec_path)
+    result = await tool.run(ForgeInput(subcommand="state", args=[spec_path], timeout_seconds=120))
+    if result.is_error:
+        raise McpError(result.content)
+    return result.content
+
+
+# --------------------------------------------------------------------------- primitive catalog (read-only)
+
+
+def _load_primitive_catalog(repo_root: Path) -> list[dict[str, Any]]:
+    prim_dir = repo_root / "catalog" / "primitives"
+    if not prim_dir.is_dir():
+        return []
+    entries: list[dict[str, Any]] = []
+    for path in sorted(prim_dir.glob("*.yml")):
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+        cat = str(data.get("category") or path.stem)
+        cat_desc = str(data.get("description") or "")
+        for prim in data.get("primitives") or []:
+            if isinstance(prim, dict) and prim.get("id"):
+                entries.append({**prim, "category": cat, "category_description": cat_desc})
+    return entries
+
+
+def list_primitives(repo_root: Path, category: str | None = None) -> str:
+    entries = _load_primitive_catalog(repo_root)
+    if category:
+        entries = [e for e in entries if e["category"] == category.strip().lower()]
+    if not entries:
+        return f"No primitives found{f' for category {category!r}' if category else ''}."
+    lines: list[str] = []
+    current_cat: str | None = None
+    for e in entries:
+        if e["category"] != current_cat:
+            current_cat = e["category"]
+            lines.append(f"\n[{current_cat}] {e['category_description']}")
+        os_fams = ",".join(e.get("os_families") or [])
+        lines.append(f"- {e['id']} ({os_fams}): {e.get('description', '')}")
+    return "\n".join(lines).lstrip()
+
+
+def get_primitive_schema(repo_root: Path, primitive_id: str) -> str:
+    target = primitive_id.strip()
+    for e in _load_primitive_catalog(repo_root):
+        if e["id"] == target:
+            out = {k: v for k, v in e.items() if k != "category_description"}
+            return yaml.safe_dump(out, sort_keys=False)
+    raise McpError(f"unknown primitive {primitive_id!r} (call primitives_list to see available IDs)")

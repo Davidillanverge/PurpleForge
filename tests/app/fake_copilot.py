@@ -11,8 +11,8 @@ import json
 import os
 import sys
 
-from fastmcp import Client
-from fastmcp.client.transports import StdioTransport
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 
 def out(obj):
@@ -44,7 +44,7 @@ async def main(argv):
     server = json.load(open(cfg_arg.removeprefix("@")))["mcpServers"]["pf"]
     assert server["type"] == "local" and server["tools"] == ["*"]
     tool = os.environ.get("FAKE_COPILOT_TOOL", "read_file")
-    args = json.loads(os.environ.get("FAKE_COPILOT_ARGS", '{"path": "specs/citadel-hybrid.spec.yml"}'))
+    args = json.loads(os.environ.get("FAKE_COPILOT_ARGS", '{"path": "generated/citadel-hybrid/spec.yml"}'))
     token_seen = bool(os.environ.get("COPILOT_GITHUB_TOKEN"))
     out({"type": "assistant.turn_start", "data": {"turnId": "0"}})
     out(
@@ -70,11 +70,13 @@ async def main(argv):
             },
         }
     )
-    transport = StdioTransport(command=server["command"], args=server["args"], env=server["env"], cwd=os.getcwd())
-    async with Client(transport) as c:
-        names = sorted(t.name for t in await c.list_tools())
-        r = await c.call_tool(tool, args, raise_on_error=False)
-        text = r.content[0].text if r.content else ""
+    params = StdioServerParameters(command=server["command"], args=server["args"], env=server["env"], cwd=os.getcwd())
+    async with stdio_client(params) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as c:
+            await c.initialize()
+            names = sorted(t.name for t in (await c.list_tools()).tools)
+            r = await c.call_tool(tool, args)
+            text = r.content[0].text if r.content else ""
     out(
         {
             "type": "tool.execution_start",
@@ -90,11 +92,11 @@ async def main(argv):
     out(
         {
             "type": "tool.execution_complete",
-            "data": {"toolCallId": "t1", "success": not r.is_error, "result": {"content": text[:200]}},
+            "data": {"toolCallId": "t1", "success": not r.isError, "result": {"content": text[:200]}},
         }
     )
     out({"type": "assistant.turn_end", "data": {"turnId": "0"}})
-    out({"type": "assistant.message", "data": {"messageId": "m2", "content": f"tools={names} error={r.is_error}"}})
+    out({"type": "assistant.message", "data": {"messageId": "m2", "content": f"tools={names} error={r.isError}"}})
     out(
         {
             "type": "assistant.usage",

@@ -1,15 +1,15 @@
 """PurpleForge MCP server — the second execution mode.
 
-Standalone mode: AgentEngine + LLM pool (Anthropic/Gemini/Ollama) drive the agents.
-MCP mode (this): Claude Code / Cursor / Claude Desktop IS the LLM. This server
-exposes the deterministic lab operations over the SAME database, FSM, services,
-ForgeTool policy and outcomes, and the agent instructions as prompts loaded from
-``.claude/agents/*.md``.
+Standalone mode: CrewAI Flows / AgentEngine + LLM pool drive the agents.
+MCP mode (this): Antigravity CLI / Claude Code / Cursor / any MCP client IS the LLM.
+This server exposes the deterministic lab operations over the SAME database, FSM,
+services, ForgeTool policy and outcomes, and the agent instructions as prompts loaded
+from ``.claude/agents/*.md``.
 
 What the MCP mode can NOT do: approve. Deploy/teardown create a pending approval
 in the shared table; a human decides it in the dashboard/API (actor ``user:…``).
 
-    python -m mcp_server        # stdio (Claude Code launches it via .mcp.json)
+    python -m mcp_server        # stdio (or `purpleforge-mcp`)
 """
 
 from __future__ import annotations
@@ -110,9 +110,12 @@ def _next_step(state: str) -> str:
         "ready": "a HUMAN reviews cost/isolation and approves the lab in the dashboard",
         "approved": "lab_deploy (asks a human to approve the actual forge deploy)",
         "deploying": "wait — check lab_status / the dashboard",
-        "deployed": "lab_validate, or lab_teardown when done",
+        "deployed": "lab_validate, lab_stop (pause VMs), lab_reset, or lab_teardown when done",
         "validating": "wait — check lab_status / the dashboard",
-        "validated": "lab_teardown when done (cost!)",
+        "validated": "lab_stop (pause VMs) or lab_teardown when done (cost!)",
+        "stopping": "wait — check lab_status / the dashboard",
+        "stopped": "lab_start (resume VMs) or lab_teardown (destroy to cost-zero)",
+        "starting": "wait — check lab_status / the dashboard",
         "destroying": "wait — check lab_status / the dashboard",
         "destroyed": "lab_design_start to redesign, or leave it",
         "failed": "lab_teardown (to destroy partial resources) or lab_design_start / resume from a saved checkpoint",
@@ -136,13 +139,31 @@ async def approvals_pending() -> str:
 
 
 @mcp.tool()
-async def lab_create(name: str, description: str = "", spec_path: str | None = None) -> str:
+async def lab_create(
+    name: str,
+    description: str = "",
+    spec_path: str | None = None,
+    provider: str | None = None,
+    region: str | None = None,
+    auto_shutdown: str | None = None,
+    budget_alert_usd: float | None = None,
+) -> str:
     """Create a lab. Lowercase name (letters, digits, '-'). If generated/<name>/spec.yml exists it is
-    picked up and the lab starts DESIGNED; otherwise it starts as a DRAFT. The description is
-    what the designer will build."""
+    picked up and the lab starts DESIGNED; otherwise it starts as a DRAFT. Optionally pass
+    provider (aws|azure|gcp|proxmox), region, auto_shutdown ('HH:MM Area/Location') or budget_alert_usd
+    to initialize generated/<name>/deployment-profile.json."""
     ctx = await get_context()
     try:
-        lab = await ops.create_lab(ctx, name, description, spec_path)
+        lab = await ops.create_lab(
+            ctx,
+            name,
+            description,
+            spec_path,
+            provider=provider,
+            region=region,
+            auto_shutdown=auto_shutdown,
+            budget_alert_usd=budget_alert_usd,
+        )
     except Exception as exc:  # noqa: BLE001 - surfaced to the client
         return _err(exc)
     return f"Lab {lab.name} created in state {lab.state.value}. Dashboard: {ctx.mcp.dashboard_url}/labs/{lab.id}"
@@ -160,12 +181,26 @@ async def lab_check(lab: str) -> str:
 
 
 @mcp.tool()
-async def lab_compile(lab: str) -> str:
+async def lab_compile(
+    lab: str,
+    provider: str | None = None,
+    region: str | None = None,
+    auto_shutdown: str | None = None,
+    budget_alert_usd: float | None = None,
+) -> str:
     """`forge generate` + `forge guardrail` (deterministic). DESIGNED → COMPILED → READY on a PASS.
-    Recompiling drops any approval. READY then needs a HUMAN approval in the dashboard."""
+    Recompiling drops any approval. READY then needs a HUMAN approval in the dashboard.
+    Optionally override provider (aws|azure|gcp|proxmox), region, auto_shutdown or budget_alert_usd."""
     ctx = await get_context()
     try:
-        obj, out = await ops.compile_(ctx, lab)
+        obj, out = await ops.compile_(
+            ctx,
+            lab,
+            provider=provider,
+            region=region,
+            auto_shutdown=auto_shutdown,
+            budget_alert_usd=budget_alert_usd,
+        )
     except Exception as exc:  # noqa: BLE001
         return _err(exc)
     body = "\n\n".join(f"$ {st.command} → exit {st.exit_code}\n{st.output}" for st in out.steps)
@@ -173,12 +208,26 @@ async def lab_compile(lab: str) -> str:
 
 
 @mcp.tool()
-async def lab_generate(lab: str) -> str:
+async def lab_generate(
+    lab: str,
+    provider: str | None = None,
+    region: str | None = None,
+    auto_shutdown: str | None = None,
+    budget_alert_usd: float | None = None,
+) -> str:
     """`forge generate`: Terraform + Ansible + lifecycle scripts into generated/<lab>/. Cloud-free,
-    deterministic, changes no state. generated/ contains lab secrets — don't paste them anywhere."""
+    deterministic, changes no state. Optionally override provider (aws|azure|gcp|proxmox), region,
+    auto_shutdown or budget_alert_usd. generated/ contains lab secrets — don't paste them anywhere."""
     ctx = await get_context()
     try:
-        out = await ops.generate(ctx, lab)
+        out = await ops.generate(
+            ctx,
+            lab,
+            provider=provider,
+            region=region,
+            auto_shutdown=auto_shutdown,
+            budget_alert_usd=budget_alert_usd,
+        )
     except Exception as exc:  # noqa: BLE001
         return _err(exc)
     if not out.ok:
@@ -262,6 +311,75 @@ async def lab_validate(lab: str) -> str:
     return f"Validation of {lab} started (run {run.id}). Live console: {ctx.mcp.dashboard_url}/runs/{run.id}"
 
 
+@mcp.tool()
+async def lab_stop(lab: str) -> str:
+    """Stop VMs of a DEPLOYED/VALIDATED lab (`forge stop`) in the background to save cost.
+    Follow it with lab_status."""
+    ctx = await get_context()
+    try:
+        run = await ops.stop(ctx, lab)
+    except Exception as exc:  # noqa: BLE001
+        return _err(exc)
+    return f"Stopping {lab} (run {run.id}). Live console: {ctx.mcp.dashboard_url}/runs/{run.id}"
+
+
+@mcp.tool()
+async def lab_start(lab: str) -> str:
+    """Start VMs of a STOPPED lab (`forge start`) in the background. Follow it with lab_status."""
+    ctx = await get_context()
+    try:
+        run = await ops.start(ctx, lab)
+    except Exception as exc:  # noqa: BLE001
+        return _err(exc)
+    return f"Starting {lab} (run {run.id}). Live console: {ctx.mcp.dashboard_url}/runs/{run.id}"
+
+
+@mcp.tool()
+async def lab_reset(lab: str, snapshot: bool = False) -> str:
+    """Reset a DEPLOYED/VALIDATED lab (`forge reset`, or `--snapshot` to rollback to the clean snapshot)
+    in the background. Follow it with lab_status."""
+    ctx = await get_context()
+    try:
+        run = await ops.reset(ctx, lab, snapshot=snapshot)
+    except Exception as exc:  # noqa: BLE001
+        return _err(exc)
+    return f"Resetting {lab} (run {run.id}, snapshot={snapshot}). Live console: {ctx.mcp.dashboard_url}/runs/{run.id}"
+
+
+@mcp.tool()
+async def lab_state(lab: str) -> str:
+    """Read-only `forge state`: discover actual lab state and compute desired-vs-actual drift."""
+    ctx = await get_context()
+    try:
+        return await ops.state(ctx, lab)
+    except Exception as exc:  # noqa: BLE001
+        return _err(exc)
+
+
+# --------------------------------------------------------------------------- primitive catalog (read-only)
+
+
+@mcp.tool()
+async def primitives_list(category: str | None = None) -> str:
+    """List atomic v3 configuration primitives from catalog/primitives/ (optionally filtered by category:
+    ad, filesystem, linux, network, software, system, windows)."""
+    ctx = await get_context()
+    try:
+        return ops.list_primitives(ctx.app.repo_root, category=category)
+    except Exception as exc:  # noqa: BLE001
+        return _err(exc)
+
+
+@mcp.tool()
+async def primitive_schema(primitive_id: str) -> str:
+    """Return the full parameter schema of a single atomic primitive from catalog/primitives/."""
+    ctx = await get_context()
+    try:
+        return ops.get_primitive_schema(ctx.app.repo_root, primitive_id)
+    except Exception as exc:  # noqa: BLE001
+        return _err(exc)
+
+
 # --------------------------------------------------------------------------- resources
 
 
@@ -281,11 +399,12 @@ async def lab_resource(name: str) -> str:
 
 _PREAMBLE = """# Runtime: PurpleForge MCP mode
 
-You are running inside an MCP client (e.g. Claude Code) with the `purpleforge` MCP server.
+You are running inside an MCP client (e.g. Antigravity CLI, Claude Code, Cursor) with the `purpleforge` MCP server.
 The instructions below were written for the PurpleForge agents; apply them like this:
 
-- Lab operations go through the MCP tools: lab_status, lab_create, lab_design_start / lab_design_finish,
-  lab_check, lab_compile, lab_generate, lab_deploy, lab_teardown, lab_validate, approvals_pending.
+- Lab operations go through the MCP tools: lab_list, lab_status, lab_create, lab_design_start / lab_design_finish,
+  lab_check, lab_compile, lab_generate, lab_deploy, lab_stop, lab_start, lab_reset, lab_state, lab_teardown,
+  lab_validate, approvals_pending, primitives_list, primitive_schema.
 - You may read the repo and write the spec (`generated/<lab>/spec.yml`) / catalog files with your own file tools.
 - NEVER run `forge deploy|teardown|destroy|reset`, `terraform apply|destroy` or resource-changing cloud
   CLIs from your shell — use lab_deploy / lab_teardown: they enforce the guardrail, the spec lock and a

@@ -16,15 +16,14 @@ run that the dashboard is streaming. Launched by the API's Claude brain with
 from __future__ import annotations
 
 import argparse
+import asyncio
 import os
 import uuid
 from typing import Any
 
-from fastmcp import FastMCP
-from fastmcp.exceptions import ToolError
-from fastmcp.tools import Tool as McpTool
-from fastmcp.tools import ToolResult as McpToolResult
-from pydantic import PrivateAttr
+from mcp import types
+from mcp.server.lowlevel import Server
+from mcp.server.stdio import stdio_server
 
 from agents import background
 from agents.engine import AgentEngine
@@ -37,26 +36,7 @@ from db.session import create_engine, create_sessionmaker
 from db.settings import DatabaseSettings
 from llm.provider import ToolCall
 
-SERVER_NAME = "pf"  # Claude sees the tools as mcp__pf__<tool>
-
-
-class EngineBackedTool(McpTool):
-    """An MCP tool whose execution is the engine's own ``_execute`` for one run."""
-
-    _executor: AgentEngine = PrivateAttr()
-    _recorder: Recorder = PrivateAttr()
-    _run_id: str = PrivateAttr()
-
-    def bind(self, executor: AgentEngine, recorder: Recorder, run_id: str) -> EngineBackedTool:
-        self._executor, self._recorder, self._run_id = executor, recorder, run_id
-        return self
-
-    async def run(self, arguments: dict[str, Any]) -> McpToolResult:
-        call = ToolCall(id=f"cc-{uuid.uuid4().hex[:12]}", name=self.name, arguments=dict(arguments or {}))
-        result = await self._executor._execute(call, self._recorder, self._run_id)  # type: ignore[arg-type]
-        if result.is_error:
-            raise ToolError(result.content)
-        return McpToolResult(content=result.content)
+SERVER_NAME = "pf"  # External CLI brains see tools as mcp__pf__<tool>
 
 
 def build_server(
@@ -68,7 +48,7 @@ def build_server(
     spec: str | None,
     app: AppSettings | None = None,
     db: DatabaseSettings | None = None,
-) -> FastMCP:
+) -> Server:
     app = app or AppSettings()
     db = db or DatabaseSettings()
     sessionmaker = create_sessionmaker(create_engine(settings=db))
@@ -90,15 +70,31 @@ def build_server(
         agent_name=toolset,
         approver=db_polling_approver(sessionmaker, tenant, timeout_seconds=app.approval_timeout_seconds),
     )
-    server = FastMCP(SERVER_NAME, instructions=f"PurpleForge {toolset} tools for run {run_id}.")
-    for tool in tools:
-        spec_ = tool.spec()
-        server.add_tool(
-            EngineBackedTool(name=spec_.name, description=spec_.description, parameters=spec_.input_schema).bind(
-                executor, recorder, run_id
-            )
+    tool_defs = [
+        types.Tool(name=spec_.name, description=spec_.description, inputSchema=spec_.input_schema)
+        for spec_ in (t.spec() for t in tools)
+    ]
+    server = Server(SERVER_NAME, instructions=f"PurpleForge {toolset} tools for run {run_id}.")
+
+    @server.list_tools()
+    async def _list_tools() -> list[types.Tool]:
+        return tool_defs
+
+    @server.call_tool(validate_input=False)
+    async def _call_tool(name: str, arguments: dict[str, Any] | None) -> types.CallToolResult:
+        call = ToolCall(id=f"mcp-{uuid.uuid4().hex[:12]}", name=name, arguments=dict(arguments or {}))
+        result = await executor._execute(call, recorder, run_id)  # type: ignore[arg-type]
+        return types.CallToolResult(
+            content=[types.TextContent(type="text", text=result.content)],
+            isError=bool(result.is_error),
         )
+
     return server
+
+
+async def _run_stdio(server: Server) -> None:
+    async with stdio_server() as (read_stream, write_stream):
+        await server.run(read_stream, write_stream, server.create_initialization_options())
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -112,9 +108,8 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--spec")
     args = parser.parse_args(argv)
     configure_logging("WARNING")  # stdout is the MCP channel; logs go to stderr
-    build_server(run_id=args.run_id, toolset=args.toolset, tenant=args.tenant, lab=args.lab, spec=args.spec).run(
-        transport="stdio", show_banner=False
-    )
+    server = build_server(run_id=args.run_id, toolset=args.toolset, tenant=args.tenant, lab=args.lab, spec=args.spec)
+    asyncio.run(_run_stdio(server))
 
 
 if __name__ == "__main__":

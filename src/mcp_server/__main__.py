@@ -1,7 +1,8 @@
 """python -m mcp_server — start the PurpleForge MCP server on stdio.
 
-Claude Code launches it from .mcp.json. It reads the same .env as the standalone
-service (database, repo root) and needs no LLM API key: the client is the LLM.
+Any MCP client (Antigravity CLI, Claude Code, Cursor, etc.) can launch it via
+`.mcp.json` or its global MCP config. It reads the repo's `.env` (database, repo
+root) regardless of cwd and needs no LLM API key: the client is the LLM.
 stdout is the MCP channel — all logging goes to stderr.
 """
 

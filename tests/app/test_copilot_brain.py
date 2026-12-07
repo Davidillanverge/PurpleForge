@@ -87,7 +87,7 @@ async def test_auth_failure_is_a_clear_failed_run(app_client, monkeypatch):
 
 async def test_validator_lab_flow_on_the_copilot_brain(app_client, repo_root):
     d = repo_root / "generated" / "citadel-hybrid"
-    d.mkdir(parents=True)
+    d.mkdir(parents=True, exist_ok=True)
     (d / "lab-manifest-v2.json").write_text('{"schema_version": "2.0", "vulnerabilities": []}')
     (d / "validation-final.json").write_text('{"overall_status": "passed", "summary": "ok", "vulnerabilities": []}')
     lab = await seed_lab(app_client.app, "citadel-hybrid", LabState.DEPLOYED)

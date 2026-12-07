@@ -10,8 +10,8 @@ import json
 import os
 import sys
 
-from fastmcp import Client
-from fastmcp.client.transports import StdioTransport
+from mcp import ClientSession, StdioServerParameters
+from mcp.client.stdio import stdio_client
 
 
 def out(obj):
@@ -34,7 +34,7 @@ async def main(argv):
         }
     )
     tool = os.environ.get("FAKE_CLAUDE_TOOL", "read_file")
-    args = json.loads(os.environ.get("FAKE_CLAUDE_ARGS", '{"path": "specs/citadel-hybrid.spec.yml"}'))
+    args = json.loads(os.environ.get("FAKE_CLAUDE_ARGS", '{"path": "generated/citadel-hybrid/spec.yml"}'))
     out(
         {
             "type": "assistant",
@@ -53,17 +53,19 @@ async def main(argv):
             },
         }
     )
-    transport = StdioTransport(command=server["command"], args=server["args"], env=dict(os.environ), cwd=os.getcwd())
-    async with Client(transport) as c:
-        names = sorted(t.name for t in await c.list_tools())
-        r = await c.call_tool(tool, args, raise_on_error=False)
-        text = r.content[0].text if r.content else ""
+    params = StdioServerParameters(command=server["command"], args=server["args"], env=dict(os.environ), cwd=os.getcwd())
+    async with stdio_client(params) as (read_stream, write_stream):
+        async with ClientSession(read_stream, write_stream) as c:
+            await c.initialize()
+            names = sorted(t.name for t in (await c.list_tools()).tools)
+            r = await c.call_tool(tool, args)
+            text = r.content[0].text if r.content else ""
     out(
         {
             "type": "assistant",
             "message": {
                 "id": "m2",
-                "content": [{"type": "text", "text": f"tools={names} error={r.is_error} result={text[:80]}"}],
+                "content": [{"type": "text", "text": f"tools={names} error={r.isError} result={text[:80]}"}],
                 "usage": {
                     "input_tokens": 5,
                     "cache_creation_input_tokens": 0,
