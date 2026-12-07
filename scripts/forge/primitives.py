@@ -231,6 +231,38 @@ def _compile_add_group_member(p: dict[str, Any], label: str, os_family: str, **_
     return [{"name": f"{label} | add_group_member {group}", "ansible.windows.win_shell": "\n".join(lines)}]
 
 
+# Common BloodHound / AD attack-path right names that are NOT .NET
+# System.DirectoryServices.ActiveDirectoryRights enum members -> list of
+# (enum_name, optional_object_type_guid) pairs.
+_AD_RIGHT_ALIASES: dict[str, list[tuple[str, str | None]]] = {
+    "writemembers": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
+    "addmember": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
+    "addmembers": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
+    "forcechangepassword": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
+    "user-force-change-password": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
+    "allextendedrights": [("ExtendedRight", None)],
+    "dcsync": [
+        ("ExtendedRight", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"),
+        ("ExtendedRight", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"),
+    ],
+    "ds-replication-get-changes": [("ExtendedRight", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")],
+    "getchanges": [("ExtendedRight", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")],
+    "ds-replication-get-changes-all": [("ExtendedRight", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")],
+    "getchangesall": [("ExtendedRight", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")],
+    "writespn": [("WriteProperty", "f3a64788-5306-11d1-a9c5-0000f80367c1")],
+    "writeaccountrestrictions": [("WriteProperty", "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79")],
+    "addkeycredentiallink": [("WriteProperty", "5b47d60f-6090-40b2-9f37-2a4de88f3063")],
+}
+
+
+def normalize_ad_right(right: str, guid: str | None = None) -> list[tuple[str, str | None]]:
+    """Map BloodHound/friendly AD right aliases to valid .NET ActiveDirectoryRights + GUID."""
+    key = right.strip().lower()
+    if key in _AD_RIGHT_ALIASES:
+        return [(enum_name, guid or alias_guid) for enum_name, alias_guid in _AD_RIGHT_ALIASES[key]]
+    return [(right.strip(), guid)]
+
+
 def _compile_set_ad_permission(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
     principal = ps_quote(p.get("principal", ""))
     target_dn = str(p.get("target_dn", ""))
@@ -245,14 +277,15 @@ def _compile_set_ad_permission(p: dict[str, Any], label: str, os_family: str, **
         '$acl = Get-Acl ("AD:$targetDn")',
     ]
     for right in rights:
-        r = ps_quote(right)
-        guid_arg = f", [Guid]'{ps_quote(guid)}'" if guid else ""
-        lines.append(
-            f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
-            f"[System.DirectoryServices.ActiveDirectoryRights]::{r}, "
-            f"[System.Security.AccessControl.AccessControlType]::{access_type}{guid_arg})"
-        )
-        lines.append("$acl.AddAccessRule($rule)")
+        for enum_name, eff_guid in normalize_ad_right(str(right), guid):
+            r = ps_quote(enum_name)
+            guid_arg = f", [Guid]'{ps_quote(eff_guid)}'" if eff_guid else ""
+            lines.append(
+                f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
+                f"[System.DirectoryServices.ActiveDirectoryRights]::{r}, "
+                f"[System.Security.AccessControl.AccessControlType]::{access_type}{guid_arg})"
+            )
+            lines.append("$acl.AddAccessRule($rule)")
     lines.append('Set-Acl -Path ("AD:$targetDn") -AclObject $acl')
     return [{"name": f"{label} | set_ad_permission {principal} -> {target_dn}", "ansible.windows.win_shell": "\n".join(lines)}]
 

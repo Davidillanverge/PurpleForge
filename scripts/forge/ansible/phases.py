@@ -15,6 +15,7 @@ from forge.models import DeploymentProfile, LabSpecV2, MachineSpec, ParsedSpec
 from forge.primitives import (
     compile_primitive_step,
     normalize_ad_container,
+    normalize_ad_right,
     ps_quote,
     ps_resolve_dn_lines,
     ps_set_spn_unique,
@@ -252,11 +253,13 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
             lines.extend(ps_resolve_dn_lines(ace.target))
             lines.append('$acl = Get-Acl ("AD:$targetDn")')
             for right in ace.rights:
-                lines.append(
-                    f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
-                    f"[System.DirectoryServices.ActiveDirectoryRights]::{ps_quote(right)}, "
-                    "[System.Security.AccessControl.AccessControlType]::Allow); $acl.AddAccessRule($rule)"
-                )
+                for enum_name, eff_guid in normalize_ad_right(str(right)):
+                    guid_arg = f", [Guid]'{ps_quote(eff_guid)}'" if eff_guid else ""
+                    lines.append(
+                        f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
+                        f"[System.DirectoryServices.ActiveDirectoryRights]::{ps_quote(enum_name)}, "
+                        f"[System.Security.AccessControl.AccessControlType]::Allow{guid_arg}); $acl.AddAccessRule($rule)"
+                    )
             lines.append('Set-Acl -Path ("AD:$targetDn") -AclObject $acl')
 
         if len(lines) > 2:
