@@ -34,7 +34,7 @@ output "lab_endpoints" {
   description = "node -> {role, ip, probes} for EVERY node (bastion + Windows + Linux hosts). The generated deploy/start/reset scripts read this (terraform output -json) and open all probes' TCP sockets in parallel."
   value = merge(
     { bastion = { role = "bastion", ip = var.jumpbox_external_ip, probes = lookup(var.endpoint_probes, "bastion", []) } },
-    { for m in var.machines : m.name => { role = m.role, ip = m.ip, probes = lookup(var.endpoint_probes, m.role, []) } },
-    { for m in var.linux_machines : m.name => { role = m.role, ip = m.ip, probes = lookup(var.endpoint_probes, m.role, lookup(var.endpoint_probes, "linux", [])) } },
+    { for m in var.machines : m.name => { role = m.role, ip = m.ip, probes = lookup(var.endpoint_probes, m.role == "domain-controller" ? "domain-controller" : "member-server", []) } },
+    { for m in var.linux_machines : m.name => { role = m.role, ip = m.ip, probes = lookup(var.endpoint_probes, "linux", []) } },
   )
 }

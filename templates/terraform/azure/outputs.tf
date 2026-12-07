@@ -33,7 +33,7 @@ output "lab_endpoints" {
   description = "node -> {role, ip, probes} for EVERY node (bastion + Windows + Linux hosts). The generated deploy/start/reset scripts read this (terraform output -json) and open all probes' TCP sockets in parallel."
   value = merge(
     { bastion = { role = "bastion", ip = azurerm_public_ip.bastion.ip_address, probes = lookup(var.endpoint_probes, "bastion", []) } },
-    { for m in var.machines : m.name => { role = m.role, ip = azurerm_network_interface.windows[m.name].private_ip_address, probes = lookup(var.endpoint_probes, m.role, []) } },
-    { for m in var.linux_machines : m.name => { role = m.role, ip = azurerm_network_interface.linux[m.name].private_ip_address, probes = lookup(var.endpoint_probes, m.role, lookup(var.endpoint_probes, "linux", [])) } },
+    { for m in var.machines : m.name => { role = m.role, ip = azurerm_network_interface.windows[m.name].private_ip_address, probes = lookup(var.endpoint_probes, m.role == "domain-controller" ? "domain-controller" : "member-server", []) } },
+    { for m in var.linux_machines : m.name => { role = m.role, ip = azurerm_network_interface.linux[m.name].private_ip_address, probes = lookup(var.endpoint_probes, "linux", []) } },
   )
 }
