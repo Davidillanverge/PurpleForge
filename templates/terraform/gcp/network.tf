@@ -55,7 +55,7 @@ resource "google_compute_network" "vpc" {
 }
 
 resource "google_compute_subnetwork" "management" {
-  name          = "${local.lab_slug}-mgmt-subnet"
+  name          = "${local.lab_slug}-bastion-subnet"
   ip_cidr_range = var.management_cidr
   region        = var.region
   network       = google_compute_network.vpc.id

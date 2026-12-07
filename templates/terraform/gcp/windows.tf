@@ -4,10 +4,10 @@
 
 locals {
   os_image_map = merge({
-    "windows-server-2016" = "windows-cloud/windows-server-2016-dc"
-    "windows-server-2019" = "windows-cloud/windows-server-2019-dc"
-    "windows-server-2022" = "windows-cloud/windows-server-2022-dc"
-    "windows-server-2025" = "windows-cloud/windows-server-2025-dc"
+    "windows-server-2016" = "windows-cloud/windows-2016"
+    "windows-server-2019" = "windows-cloud/windows-2019"
+    "windows-server-2022" = "windows-cloud/windows-2022"
+    "windows-server-2025" = "windows-cloud/windows-2025"
     "windows-10-22h2"     = "" # client OS — supply a BYOL image_id
     "windows-11-23h2"     = "" # client OS — supply a BYOL image_id
   }, var.os_image_overrides)
