@@ -139,6 +139,20 @@ ensure_secrets() {
 # ---- state backend (invariant #4: never local) -----------------------------
 bootstrap_state() {
   log "1. Remote Terraform state backend"
+  # Ensure required Azure Resource Providers are registered (brand-new subscriptions need this once).
+  local rp rp_state
+  for rp in Microsoft.Storage Microsoft.Compute Microsoft.Network Microsoft.DevTestLab; do
+    rp_state="$(az rest --method get --url "https://management.azure.com/subscriptions/$SUB/providers/$rp?api-version=2021-04-01" --query 'registrationState' -o tsv 2>/dev/null || true)"
+    if [ "$rp_state" != "Registered" ]; then
+      echo "  registering Azure resource provider $rp (current: ${rp_state:-unknown})..."
+      az rest --method post --url "https://management.azure.com/subscriptions/$SUB/providers/$rp/register?api-version=2021-04-01" -o none 2>/dev/null || true
+    fi
+  done
+  # Wait for Microsoft.Storage before creating the state storage account.
+  local rpw=0
+  until [ "$(az rest --method get --url "https://management.azure.com/subscriptions/$SUB/providers/Microsoft.Storage?api-version=2021-04-01" --query 'registrationState' -o tsv 2>/dev/null || true)" = "Registered" ] || [ "$rpw" -ge 30 ]; do
+    rpw=$((rpw+1)); sleep 3
+  done
   # A shared/committed lab ships WITHOUT backend.hcl (it is gitignored — it gets
   # patched with the deployer's own state storage account, which must not leak
   # into git). Recreate the static placeholder if absent so a fresh clone works;
