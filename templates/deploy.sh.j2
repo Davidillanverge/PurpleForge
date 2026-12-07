@@ -71,7 +71,7 @@ TFSTATE_RG="${PF_TFSTATE_RG:-purpleforge-tfstate-${REGION}-rg}"
 # Cheap-first candidate 1-2 vCPU SKUs (AZURE-DEPLOY-RUNBOOK.md step 2). The first
 # one that is unrestricted in $REGION for this subscription is used for every VM,
 # keeping cost minimal and avoiding the #1 deploy blocker (an invalid SKU).
-SKU_CANDIDATES=(Standard_B1s Standard_B2s Standard_F1as_v7 Standard_DC1s_v3 Standard_D2s_v3)
+SKU_CANDIDATES=(Standard_B2s Standard_B2s_v2 Standard_B2ls_v2 Standard_D2as_v6 Standard_D2s_v6 Standard_D2as_v5 Standard_D2s_v5 Standard_D2s_v3 Standard_F2as_v7 Standard_F1as_v7)
 
 {% include "_lifecycle-common.sh.j2" %}
 # usage: deploy.sh [<generated-lab-dir>] [--sizes-only]   (dir defaults to this script's)
@@ -204,11 +204,12 @@ pick_sizes() {
   MY_IP="$(curl -s https://api.ipify.org || true)"
   [ -n "$MY_IP" ] || { warn "could not detect your public IP; bastion SSH will be closed — set bastion_ssh_allowed_cidrs by hand"; MY_IP=""; }
 
-  SIZE="$(az vm list-skus --location "$REGION" --resource-type virtualMachines --all -o json 2>/dev/null \
+  SIZE="$(az rest --method get --url "https://management.azure.com/subscriptions/$SUB/providers/Microsoft.Compute/skus?api-version=2021-07-01&\$filter=location%20eq%20'$REGION'" 2>/dev/null \
     | SKU_PREF="${SKU_CANDIDATES[*]}" REGION="$REGION" python3 -c '
 import json,sys,os
 try:
-    data=json.load(sys.stdin)
+    raw=json.load(sys.stdin)
+    data=raw.get("value", raw) if isinstance(raw, dict) else raw
 except Exception:
     print(""); sys.exit(0)
 region=os.environ["REGION"].lower()
@@ -216,8 +217,8 @@ avail=set()
 for s in data:
     if s.get("resourceType")!="virtualMachines": continue
     if region not in [l.lower() for l in s.get("locations",[])]: continue
-    # a SKU is usable only if it has NO location/zone restrictions here
-    if any(r for r in (s.get("restrictions") or [])): continue
+    # usable if there is no region-wide Location restriction
+    if any(r.get("type")=="Location" for r in (s.get("restrictions") or [])): continue
     avail.add(s["name"])
 for p in os.environ["SKU_PREF"].split():
     if p in avail:
