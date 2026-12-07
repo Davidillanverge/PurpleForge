@@ -288,24 +288,37 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
             continue
         src_nb = ps_quote(domains_by_fqdn[src_fqdn].netbios)
         tgt_nb = ps_quote(domains_by_fqdn[tgt_fqdn].netbios)
-        # 1. DNS conditional forwarders on both DCs so each forest resolves the other
-        for host_dc, peer_fqdn, peer_ip in ((src_dc, tgt_fqdn, tgt_ip), (tgt_dc, src_fqdn, src_ip)):
+        # 1. DNS resolution between both DCs:
+        #    - parent DC -> child subdomain: DNS zone delegation (Windows DNS rejects
+        #      Add-DnsServerConditionalForwarderZone with WIN32 9604 when authoritative for parent)
+        #    - child -> parent or separate forests: DNS conditional forwarder
+        for host_dc, host_fqdn, peer_dc, peer_fqdn, peer_ip in (
+            (src_dc, src_fqdn, tgt_dc, tgt_fqdn, tgt_ip),
+            (tgt_dc, tgt_fqdn, src_dc, src_fqdn, src_ip),
+        ):
+            hf = ps_quote(host_fqdn)
             pf = ps_quote(peer_fqdn)
             pi = ps_quote(peer_ip)
+            if peer_fqdn.endswith("." + host_fqdn):
+                child_label = ps_quote(peer_fqdn[: -(len(host_fqdn) + 1)])
+                ns_fqdn = ps_quote(f"{peer_dc}.{peer_fqdn}")
+                dns_task_name = f"add DNS zone delegation for {peer_fqdn} in {host_fqdn}"
+                dns_cmd = (
+                    f"if (-not (Get-DnsServerZoneDelegation -Name '{hf}' -ChildZoneName '{child_label}' -ErrorAction SilentlyContinue)) "
+                    f"{{ Add-DnsServerZoneDelegation -Name '{hf}' -ChildZoneName '{child_label}' -NameServer '{ns_fqdn}' -IPAddress '{pi}' -ErrorAction Stop }}"
+                )
+            else:
+                dns_task_name = f"add DNS conditional forwarder for {peer_fqdn}"
+                dns_cmd = (
+                    f"if (-not (Get-DnsServerZone -Name '{pf}' -ErrorAction SilentlyContinue)) "
+                    f"{{ Add-DnsServerConditionalForwarderZone -Name '{pf}' -MasterServers '{pi}' -ReplicationScope Domain -ErrorAction Stop }}"
+                )
             plays.append(
                 {
                     "name": f"PurpleForge | ad-trust-dns | {host_dc} -> {peer_fqdn}",
                     "hosts": host_dc,
                     "gather_facts": False,
-                    "tasks": [
-                        {
-                            "name": f"add DNS conditional forwarder for {peer_fqdn}",
-                            "ansible.windows.win_shell": (
-                                f"if (-not (Get-DnsServerZone -Name '{pf}' -ErrorAction SilentlyContinue)) "
-                                f"{{ Add-DnsServerConditionalForwarderZone -Name '{pf}' -MasterServers '{pi}' -ReplicationScope Domain -ErrorAction SilentlyContinue }}"
-                            ),
-                        }
-                    ],
+                    "tasks": [{"name": dns_task_name, "ansible.windows.win_shell": dns_cmd}],
                 }
             )
         # 2. Idempotent AD trust via netdom
