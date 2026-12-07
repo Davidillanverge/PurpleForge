@@ -223,7 +223,11 @@ def _compile_add_group_member(p: dict[str, Any], label: str, os_family: str, **_
     group = ps_quote(p.get("group", ""))
     lines = ["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'"]
     for m in p.get("members") or []:
-        lines.append(f"Add-ADGroupMember -Identity '{group}' -Members '{ps_quote(m)}' -ErrorAction SilentlyContinue")
+        lines.append(
+            f"try {{ Add-ADGroupMember -Identity '{group}' -Members '{ps_quote(m)}' -ErrorAction Stop }} "
+            f"catch {{ if ($_.Exception.Message -notmatch 'already a member|already exists') {{ throw }} }}"
+        )
+    lines.append("exit 0")
     return [{"name": f"{label} | add_group_member {group}", "ansible.windows.win_shell": "\n".join(lines)}]
 
 
@@ -394,9 +398,11 @@ def _compile_create_local_user(p: dict[str, Any], label: str, os_family: str, *,
             if not groups:
                 return []
             lines = [
-                f"Add-LocalGroupMember -Group '{ps_quote(g)}' -Member '{ps_quote(username)}' -ErrorAction SilentlyContinue"
+                f"try {{ Add-LocalGroupMember -Group '{ps_quote(g)}' -Member '{ps_quote(username)}' -ErrorAction Stop }} "
+                f"catch {{ if ($_.Exception.Message -notmatch 'already a member|already exists|1378') {{ throw }} }}"
                 for g in groups
             ]
+            lines.append("exit 0")
             return [{"name": f"{label} | add domain user {username} to local groups", "ansible.windows.win_shell": "\n".join(lines)}]
         return [{"name": f"{label} | create_local_user {username}", "ansible.windows.win_user": {"name": username, "password": pw, "groups": groups, "state": "present"}, "no_log": True}]
     tasks: list[dict[str, Any]] = [
