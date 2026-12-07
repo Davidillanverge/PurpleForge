@@ -112,6 +112,28 @@ def _host_needs_iis(spec: LabSpecV2, host_id: str) -> bool:
     return False
 
 
+def _host_needs_mssql(spec: LabSpecV2, host_id: str) -> bool:
+    hid = host_id.lower()
+    for art in spec.artifacts:
+        if host_id in art.target_machines and "sql server" in (art.destination or "").lower():
+            return True
+    for v in spec.vulnerabilities:
+        for step in v.steps:
+            t = step.target or (v.targets[0] if v.targets else "")
+            if t != host_id:
+                continue
+            blob = " ".join(str(val) for val in step.params.values()).lower()
+            if any(tok in blob for tok in ("invoke-sqlcmd", "sqlcmd", "xp_cmdshell", "mssqlserver")):
+                return True
+    if spec.active_directory:
+        for u in spec.active_directory.principals.users:
+            for spn in u.spns:
+                sl = spn.lower()
+                if sl.startswith("mssqlsvc/") and (f"/{hid}." in sl or sl.endswith(f"/{hid}") or f"/{hid}:" in sl):
+                    return True
+    return False
+
+
 def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, Any]]:
     plays: list[dict[str, Any]] = []
     services_dst = out_dir / "ansible" / "services"
@@ -159,6 +181,21 @@ def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, A
                         "hosts": m.id,
                         "gather_facts": False,
                         "tasks": [{"name": "install iis", "ansible.builtin.include_tasks": "../services/iis-install.yml"}],
+                    }
+                )
+        # Auto-install MSSQL if a Windows host has SQL Server artifacts, MSSQLSvc SPNs, or sqlcmd/xp_cmdshell steps
+        if m.os.family == "windows" and "mssql-install.yml" not in installed_tpls and _host_needs_mssql(spec, m.id):
+            src = TEMPLATES_DIR / "ansible" / "services" / "mssql-install.yml"
+            if src.is_file():
+                installed_tpls.add("mssql-install.yml")
+                services_dst.mkdir(parents=True, exist_ok=True)
+                shutil.copy(src, services_dst / "mssql-install.yml")
+                plays.append(
+                    {
+                        "name": f"PurpleForge | service | mssql (auto-detected) -> {m.id}",
+                        "hosts": m.id,
+                        "gather_facts": False,
+                        "tasks": [{"name": "install mssql", "ansible.builtin.include_tasks": "../services/mssql-install.yml"}],
                     }
                 )
     return plays

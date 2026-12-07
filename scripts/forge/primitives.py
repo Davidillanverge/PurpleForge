@@ -333,7 +333,17 @@ def _compile_configure_trust(p: dict[str, Any], label: str, os_family: str, **_:
     src, tgt = ps_quote(p.get("source_domain", "")), ps_quote(p.get("target_domain", ""))
     twoway = "/twoway" if str(p.get("direction", "bidirectional")) == "bidirectional" else ""
     pw = ps_quote(p.get("trust_password") or "TrustPass#2026!")
-    return [{"name": f"{label} | configure_trust {src} <-> {tgt}", "ansible.windows.win_shell": f"netdom trust '{src}' /domain:'{tgt}' /add {twoway} /passwordt:'{pw}'", "no_log": True}]
+    return [{
+        "name": f"{label} | configure_trust {src} <-> {tgt}",
+        "ansible.windows.win_shell": f"netdom trust '{src}' /domain:'{tgt}' /add {twoway} /passwordt:'{pw}'",
+        "no_log": True,
+        "vars": {
+            "ansible_become": True,
+            "ansible_become_method": "runas",
+            "ansible_become_user": "{{ domain_username }}",
+            "ansible_become_password": "{{ domain_password }}",
+        },
+    }]
 
 
 def _compile_configure_gpo(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
@@ -570,6 +580,15 @@ def _compile_exec_script(p: dict[str, Any], label: str, os_family: str, *, env_v
     script = str(p.get("script") or p.get("code") or p.get("command") or p.get("cmd") or p.get("content") or "")
     if os_family == "windows":
         task: dict[str, Any] = {"name": f"{label} | exec_script (powershell)", "ansible.windows.win_shell": script}
+        # Commands like netdom trust require Domain Admin / Enterprise Admin context rather
+        # than the local WinRM automation account (which gets Access is denied).
+        if "netdom" in script.lower():
+            task["vars"] = {
+                "ansible_become": True,
+                "ansible_become_method": "runas",
+                "ansible_become_user": "{{ domain_username }}",
+                "ansible_become_password": "{{ domain_password }}",
+            }
     else:
         task = {"name": f"{label} | exec_script (bash)", "ansible.builtin.shell": script, "become": bool(p.get("become", True))}
     if env_vars:
