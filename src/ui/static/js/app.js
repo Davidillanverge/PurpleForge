@@ -49,18 +49,9 @@
     if (fileInput) fileInput.required = isUpload;
     if (telHint) {
       telHint.textContent = isUpload
-        ? "(locked — defined in the uploaded spec)"
+        ? "(deployment options — not stored in spec.yml)"
         : "(optional — also detected from prompt)";
     }
-    document.querySelectorAll(".pf-tel-input").forEach(function (el) {
-      el.disabled = isUpload;
-      if (isUpload) el.checked = false;
-    });
-    document.querySelectorAll(".pf-tel-opt").forEach(function (el) {
-      el.classList.toggle("opacity-50", isUpload);
-      el.classList.toggle("cursor-not-allowed", isUpload);
-      el.classList.toggle("cursor-pointer", !isUpload);
-    });
   }
   document.addEventListener("change", function (evt) {
     if (evt.target && evt.target.name === "creation_mode") {
