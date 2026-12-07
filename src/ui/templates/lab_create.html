@@ -61,11 +61,11 @@
   <form class="space-y-4 p-4" hx-post="/ui/labs/create" enctype="multipart/form-data" hx-encoding="multipart/form-data">
     <div class="flex flex-wrap gap-3 text-xs">
       <label class="flex items-center gap-2 rounded border border-term-line bg-term-bg px-3 py-2 cursor-pointer hover:border-term-accent">
-        <input type="radio" name="creation_mode" value="prompt" checked class="accent-purple-500" onchange="pfToggleCreationMode(this.value)">
+        <input type="radio" name="creation_mode" value="prompt" checked class="accent-purple-500">
         <span>Design with AI (from prompt)</span>
       </label>
       <label class="flex items-center gap-2 rounded border border-term-line bg-term-bg px-3 py-2 cursor-pointer hover:border-term-accent">
-        <input type="radio" name="creation_mode" value="upload" class="accent-purple-500" onchange="pfToggleCreationMode(this.value)">
+        <input type="radio" name="creation_mode" value="upload" class="accent-purple-500">
         <span>Import Spec File (<code>spec.yml</code> / <code>spec.json</code>)</span>
       </label>
     </div>
@@ -153,34 +153,6 @@
       <span class="text-xs text-term-dim">Uses the model configured in <a href="/settings/agents" class="underline">agents</a> · will ask for confirmation before Deploy and Validation.</span>
     </div>
   </form>
-  <script>
-    function pfToggleCreationMode(mode) {
-      const isUpload = mode === 'upload';
-      const uploadBox = document.getElementById('pf-spec-upload-box');
-      const promptBox = document.getElementById('pf-prompt-box');
-      const desc = document.getElementById('description');
-      const fileInput = document.getElementById('spec_file');
-      const telHint = document.getElementById('pf-telemetry-hint');
-      if (uploadBox) uploadBox.classList.toggle('hidden', !isUpload);
-      if (promptBox) promptBox.classList.toggle('hidden', isUpload);
-      if (desc) desc.required = !isUpload;
-      if (fileInput) fileInput.required = isUpload;
-      if (telHint) {
-        telHint.textContent = isUpload
-          ? '(locked — defined in the uploaded spec)'
-          : '(optional — also detected from prompt)';
-      }
-      document.querySelectorAll('.pf-tel-input').forEach(el => {
-        el.disabled = isUpload;
-        if (isUpload) el.checked = false;
-      });
-      document.querySelectorAll('.pf-tel-opt').forEach(el => {
-        el.classList.toggle('opacity-50', isUpload);
-        el.classList.toggle('cursor-not-allowed', isUpload);
-        el.classList.toggle('cursor-pointer', !isUpload);
-      });
-    }
-  </script>
 </section>
 {% endif %}
 
