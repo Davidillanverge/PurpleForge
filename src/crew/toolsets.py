@@ -51,13 +51,17 @@ def attach_tool_telemetry(
     tools: list[BaseTool],
     emitter: EventEmitter | None,
     event_loop: asyncio.AbstractEventLoop | None,
+    agent_name: str | None = None,
 ) -> list[BaseTool]:
     """Wrap read/write/schema/primitive tools so every call streams live to the UI console."""
     if emitter is None:
         return tools
+    extra = {"crew_agent": agent_name} if agent_name else {}
     for tool in tools:
         # PFBashTool and PFForgeTool already emit rich TOOL_CALL / TOOL_OUTPUT / TOOL_RESULT events
         if isinstance(tool, (PFBashTool, PFForgeTool)):
+            if agent_name and not getattr(tool, "_agent_name", None):
+                object.__setattr__(tool, "_agent_name", agent_name)
             continue
         if getattr(tool, "_pf_telemetry_wrapped", False):
             continue
@@ -77,6 +81,7 @@ def attach_tool_telemetry(
                     id=call_id,
                     name=t_obj.name,
                     arguments=safe_args,
+                    **extra,
                 )
                 try:
                     out = fn(*args, **kwargs)
@@ -90,6 +95,7 @@ def attach_tool_telemetry(
                         is_error=is_err,
                         content=out_str[:2000],
                         duration_ms=int((time.monotonic() - started) * 1000),
+                        **extra,
                     )
                     return out
                 except Exception as exc:
@@ -101,6 +107,7 @@ def attach_tool_telemetry(
                         is_error=True,
                         content=f"error: {exc}"[:2000],
                         duration_ms=int((time.monotonic() - started) * 1000),
+                        **extra,
                     )
                     raise
 
@@ -194,33 +201,40 @@ def lab_monitor_tools(
     approval_subs = (
         FORGE_INFRA_SUBCOMMANDS - {"deploy"} if deploy_preapproved else FORGE_INFRA_SUBCOMMANDS
     )
-    return [
-        PFForgeTool(
-            repo_root,
-            allowed_subcommands=["generate", "deploy", "state"],
-            approval_subcommands=approval_subs,
-            spec_lock=spec_rel,
-            forbidden_flags=["--skip-guardrail"],
-            allow_cloud_credentials=True,
-            environ=environ,
-            approval_gate=approval_gate,
-            emitter=emitter,
-            event_loop=event_loop,
-        ),
-        PFBashTool(
-            repo_root,
-            deny_patterns=DEPLOY_BASH_DENY,
-            approve_unless_readonly=READONLY_BASH,
-            allow_cloud_credentials=True,
-            environ=environ,
-            approval_gate=approval_gate,
-            emitter=emitter,
-            event_loop=event_loop,
-        ),
-        PFFileReadTool(repo_root, [repo_root]),
-        PFGrepTool(repo_root, [repo_root]),
-        PFGlobTool(repo_root, [repo_root]),
-    ]
+    return attach_tool_telemetry(
+        [
+            PFForgeTool(
+                repo_root,
+                allowed_subcommands=["generate", "deploy", "state"],
+                approval_subcommands=approval_subs,
+                spec_lock=spec_rel,
+                forbidden_flags=["--skip-guardrail"],
+                allow_cloud_credentials=True,
+                environ=environ,
+                approval_gate=approval_gate,
+                emitter=emitter,
+                event_loop=event_loop,
+                agent_name="lab_monitor",
+            ),
+            PFBashTool(
+                repo_root,
+                deny_patterns=DEPLOY_BASH_DENY,
+                approve_unless_readonly=READONLY_BASH,
+                allow_cloud_credentials=True,
+                environ=environ,
+                approval_gate=approval_gate,
+                emitter=emitter,
+                event_loop=event_loop,
+                agent_name="lab_monitor",
+            ),
+            PFFileReadTool(repo_root, [repo_root]),
+            PFGrepTool(repo_root, [repo_root]),
+            PFGlobTool(repo_root, [repo_root]),
+        ],
+        emitter,
+        event_loop,
+        agent_name="lab_monitor",
+    )
 
 
 def lab_validator_tools(
@@ -231,13 +245,24 @@ def lab_validator_tools(
     event_loop: asyncio.AbstractEventLoop | None = None,
 ) -> list[BaseTool]:
     """lab_validator: 3-level deterministic probe executor + non-mutating bash (no cloud creds)."""
-    return [
-        PFValidationProbeTool(repo_root, probe_runner=probe_runner),
-        PFBashTool(repo_root, deny_patterns=VALIDATOR_BASH_DENY, emitter=emitter, event_loop=event_loop),
-        PFFileReadTool(repo_root, [repo_root]),
-        PFGrepTool(repo_root, [repo_root]),
-        PFGlobTool(repo_root, [repo_root]),
-    ]
+    return attach_tool_telemetry(
+        [
+            PFValidationProbeTool(repo_root, probe_runner=probe_runner),
+            PFBashTool(
+                repo_root,
+                deny_patterns=VALIDATOR_BASH_DENY,
+                emitter=emitter,
+                event_loop=event_loop,
+                agent_name="lab_validator",
+            ),
+            PFFileReadTool(repo_root, [repo_root]),
+            PFGrepTool(repo_root, [repo_root]),
+            PFGlobTool(repo_root, [repo_root]),
+        ],
+        emitter,
+        event_loop,
+        agent_name="lab_validator",
+    )
 
 
 # --------------------------------------------------------------------------- 4. deploy_crew
@@ -269,40 +294,47 @@ def deploy_operator_tools(
     """deploy_operator: executes approved plans behind fail-closed ApprovalGate + primitive hot-change compiler."""
     allowed = ["teardown"] if mode == "teardown" else ["check", "generate", "guardrail", "deploy", "reset", "state"]
     required = {"teardown": ["--force"]} if mode == "teardown" else None
-    return [
-        PFForgeTool(
-            repo_root,
-            allowed_subcommands=allowed,
-            spec_lock=spec_rel,
-            required_flags=required,
-            forbidden_flags=["--skip-guardrail"],
-            allow_cloud_credentials=True,
-            environ=environ,
-            approval_gate=approval_gate,
-            emitter=emitter,
-            event_loop=event_loop,
-        ),
-        PFHotChangeTool(
-            repo_root,
-            spec_lock=spec_rel,
-            approval_gate=approval_gate,
-            emitter=emitter,
-            event_loop=event_loop,
-        ),
-        PFBashTool(
-            repo_root,
-            deny_patterns=DEPLOY_BASH_DENY,
-            approve_unless_readonly=READONLY_BASH,
-            allow_cloud_credentials=True,
-            environ=environ,
-            approval_gate=approval_gate,
-            emitter=emitter,
-            event_loop=event_loop,
-        ),
-        PFFileReadTool(repo_root, [repo_root]),
-        PFGrepTool(repo_root, [repo_root]),
-        PFGlobTool(repo_root, [repo_root]),
-    ]
+    return attach_tool_telemetry(
+        [
+            PFForgeTool(
+                repo_root,
+                allowed_subcommands=allowed,
+                spec_lock=spec_rel,
+                required_flags=required,
+                forbidden_flags=["--skip-guardrail"],
+                allow_cloud_credentials=True,
+                environ=environ,
+                approval_gate=approval_gate,
+                emitter=emitter,
+                event_loop=event_loop,
+                agent_name="deploy_operator",
+            ),
+            PFHotChangeTool(
+                repo_root,
+                spec_lock=spec_rel,
+                approval_gate=approval_gate,
+                emitter=emitter,
+                event_loop=event_loop,
+            ),
+            PFBashTool(
+                repo_root,
+                deny_patterns=DEPLOY_BASH_DENY,
+                approve_unless_readonly=READONLY_BASH,
+                allow_cloud_credentials=True,
+                environ=environ,
+                approval_gate=approval_gate,
+                emitter=emitter,
+                event_loop=event_loop,
+                agent_name="deploy_operator",
+            ),
+            PFFileReadTool(repo_root, [repo_root]),
+            PFGrepTool(repo_root, [repo_root]),
+            PFGlobTool(repo_root, [repo_root]),
+        ],
+        emitter,
+        event_loop,
+        agent_name="deploy_operator",
+    )
 
 
 # --------------------------------------------------------------------------- 5. report_writer

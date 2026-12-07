@@ -47,6 +47,7 @@ class PFBashTool(BaseTool):
     _approval_gate: ApprovalGate | None = PrivateAttr(default=None)
     _emitter: EventEmitter | None = PrivateAttr(default=None)
     _event_loop: asyncio.AbstractEventLoop | None = PrivateAttr(default=None)
+    _agent_name: str | None = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -60,6 +61,7 @@ class PFBashTool(BaseTool):
         approval_gate: ApprovalGate | None = None,
         emitter: EventEmitter | None = None,
         event_loop: asyncio.AbstractEventLoop | None = None,
+        agent_name: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -76,6 +78,7 @@ class PFBashTool(BaseTool):
         self._approval_gate = approval_gate
         self._emitter = emitter
         self._event_loop = event_loop
+        self._agent_name = agent_name
 
     def _is_denied(self, command: str) -> str | None:
         for pat in self._deny_patterns:
@@ -96,6 +99,7 @@ class PFBashTool(BaseTool):
         self, call_id: str, *, is_error: bool, content: str, data: dict[str, Any], started: float
     ) -> None:
         if self._emitter is not None:
+            extra = {"crew_agent": self._agent_name} if self._agent_name else {}
             self._emitter.emit_sync(
                 EventType.TOOL_RESULT,
                 loop=self._event_loop,
@@ -105,6 +109,7 @@ class PFBashTool(BaseTool):
                 content=truncate(content, 4_000),
                 data=data,
                 duration_ms=int((time.monotonic() - started) * 1000),
+                **extra,
             )
 
     def _run(self, command: str, timeout_seconds: int = 300) -> str:
@@ -113,8 +118,14 @@ class PFBashTool(BaseTool):
         arguments = {"command": command, "timeout_seconds": timeout_seconds}
 
         if self._emitter is not None:
+            extra = {"crew_agent": self._agent_name} if self._agent_name else {}
             self._emitter.emit_sync(
-                EventType.TOOL_CALL, loop=self._event_loop, id=call_id, name=self.name, arguments=arguments
+                EventType.TOOL_CALL,
+                loop=self._event_loop,
+                id=call_id,
+                name=self.name,
+                arguments=arguments,
+                **extra,
             )
 
         denial = self._is_denied(command)

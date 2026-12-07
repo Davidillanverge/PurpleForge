@@ -54,7 +54,12 @@ class ArchitectCrew:
     def design_validator(self) -> Agent:
         return Agent(
             config=self.agents_config["design_validator"],
-            tools=attach_tool_telemetry(design_validator_tools(self._repo_root), self._emitter, self._event_loop),
+            tools=attach_tool_telemetry(
+                design_validator_tools(self._repo_root),
+                self._emitter,
+                self._event_loop,
+                agent_name="design_validator",
+            ),
             llm=self._llm_for("design_validator"),
             max_iter=self._max_iter,
             allow_delegation=False,
@@ -65,7 +70,12 @@ class ArchitectCrew:
     def spec_creator(self) -> Agent:
         return Agent(
             config=self.agents_config["spec_creator"],
-            tools=attach_tool_telemetry(spec_creator_tools(self._repo_root, self._lab_id), self._emitter, self._event_loop),
+            tools=attach_tool_telemetry(
+                spec_creator_tools(self._repo_root, self._lab_id),
+                self._emitter,
+                self._event_loop,
+                agent_name="spec_creator",
+            ),
             llm=self._llm_for("spec_creator"),
             max_iter=self._max_iter,
             allow_delegation=False,
@@ -76,7 +86,12 @@ class ArchitectCrew:
     def vuln_creator(self) -> Agent:
         return Agent(
             config=self.agents_config["vuln_creator"],
-            tools=attach_tool_telemetry(vuln_creator_tools(self._repo_root, self._lab_id), self._emitter, self._event_loop),
+            tools=attach_tool_telemetry(
+                vuln_creator_tools(self._repo_root, self._lab_id),
+                self._emitter,
+                self._event_loop,
+                agent_name="vuln_creator",
+            ),
             llm=self._llm_for("vuln_creator"),
             max_iter=self._max_iter,
             allow_delegation=False,

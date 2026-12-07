@@ -21,7 +21,7 @@ from core.approvals import ApprovalGate
 from core.events import EventEmitter
 from crew.callbacks import make_step_callback, make_task_callback
 from crew.schemas import ChangePlan, ExecutionEvidence
-from crew.toolsets import deploy_operator_tools, lab_manager_tools
+from crew.toolsets import attach_tool_telemetry, deploy_operator_tools, lab_manager_tools
 
 
 @CrewBase
@@ -65,7 +65,12 @@ class DeployCrew:
     def lab_manager(self) -> Agent:
         return Agent(
             config=self.agents_config["lab_manager"],
-            tools=lab_manager_tools(self._repo_root),
+            tools=attach_tool_telemetry(
+                lab_manager_tools(self._repo_root),
+                self._emitter,
+                self._event_loop,
+                agent_name="lab_manager",
+            ),
             llm=self._llm_for("lab_manager"),
             max_iter=self._max_iter,
             allow_delegation=False,

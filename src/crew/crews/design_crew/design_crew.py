@@ -53,7 +53,12 @@ class DesignCrew:
     def lab_designer(self) -> Agent:
         return Agent(
             config=self.agents_config["lab_designer"],
-            tools=attach_tool_telemetry(lab_designer_tools(self._repo_root), self._emitter, self._event_loop),
+            tools=attach_tool_telemetry(
+                lab_designer_tools(self._repo_root),
+                self._emitter,
+                self._event_loop,
+                agent_name="lab_designer",
+            ),
             llm=self._llm_for("lab_designer"),
             max_iter=self._max_iter,
             allow_delegation=False,
@@ -64,7 +69,12 @@ class DesignCrew:
     def ctf_designer(self) -> Agent:
         return Agent(
             config=self.agents_config["ctf_designer"],
-            tools=attach_tool_telemetry(ctf_designer_tools(self._repo_root), self._emitter, self._event_loop),
+            tools=attach_tool_telemetry(
+                ctf_designer_tools(self._repo_root),
+                self._emitter,
+                self._event_loop,
+                agent_name="ctf_designer",
+            ),
             llm=self._llm_for("ctf_designer"),
             max_iter=self._max_iter,
             allow_delegation=False,

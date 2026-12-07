@@ -56,6 +56,7 @@ class PFForgeTool(BaseTool):
     _approval_gate: ApprovalGate | None = PrivateAttr(default=None)
     _emitter: EventEmitter | None = PrivateAttr(default=None)
     _event_loop: asyncio.AbstractEventLoop | None = PrivateAttr(default=None)
+    _agent_name: str | None = PrivateAttr(default=None)
 
     def __init__(
         self,
@@ -73,6 +74,7 @@ class PFForgeTool(BaseTool):
         approval_gate: ApprovalGate | None = None,
         emitter: EventEmitter | None = None,
         event_loop: asyncio.AbstractEventLoop | None = None,
+        agent_name: str | None = None,
         **kwargs: Any,
     ) -> None:
         super().__init__(**kwargs)
@@ -97,6 +99,7 @@ class PFForgeTool(BaseTool):
         self._approval_gate = approval_gate
         self._emitter = emitter
         self._event_loop = event_loop
+        self._agent_name = agent_name
 
     def _refusal(self, subcommand: str, args: list[str]) -> str | None:
         if subcommand not in self._allowed_subcommands:
@@ -140,6 +143,7 @@ class PFForgeTool(BaseTool):
         self, call_id: str, *, is_error: bool, content: str, data: dict[str, Any], started: float
     ) -> None:
         if self._emitter is not None:
+            extra = {"crew_agent": self._agent_name} if self._agent_name else {}
             self._emitter.emit_sync(
                 EventType.TOOL_RESULT,
                 loop=self._event_loop,
@@ -149,6 +153,7 @@ class PFForgeTool(BaseTool):
                 content=truncate(content, 12_000 if is_error else 4_000),
                 data=data,
                 duration_ms=int((time.monotonic() - started) * 1000),
+                **extra,
             )
 
     def _run(self, subcommand: str, args: list[str] | None = None, timeout_seconds: int = 2700) -> str:
@@ -160,12 +165,14 @@ class PFForgeTool(BaseTool):
         arguments = {"subcommand": subcommand, "args": args}
 
         if self._emitter is not None:
+            extra = {"crew_agent": self._agent_name} if self._agent_name else {}
             self._emitter.emit_sync(
                 EventType.TOOL_CALL,
                 loop=self._event_loop,
                 id=call_id,
                 name=self.name,
                 arguments=arguments,
+                **extra,
             )
 
         refusal = self._refusal(subcommand, args)

@@ -47,6 +47,9 @@
 
   {% elif t == "tool_call" %}
     {% set a = d.arguments or {} %}
+    {% if d.get("crew_agent") %}
+    <span class="badge border-cyan-500/50 text-cyan-200 mr-1">{{ d.get("crew_agent") }}</span>
+    {% endif %}
     {% if d.name == "bash" %}<span class="prompt text-term-green">{{ a.command }}</span>
     {% elif d.name == "forge" %}<span class="prompt text-term-green">forge {{ a.subcommand }} {{ (a.args or [])|join(" ") }}</span>
     {% elif d.name == "read_file" %}<span class="text-cyan-300">read</span> {{ a.path }}
@@ -54,6 +57,9 @@
     {% else %}<span class="text-cyan-300">{{ d.name }}</span><pre class="mt-1 text-xs text-term-dim">{{ a|pretty_json }}</pre>{% endif %}
 
   {% elif t == "tool_result" %}
+    {% if d.get("crew_agent") %}
+    <span class="badge border-cyan-500/50 text-cyan-200 mr-1">{{ d.get("crew_agent") }}</span>
+    {% endif %}
     <span class="{{ 'text-red-300' if d.is_error else 'text-term-dim' }}">{{ "✗" if d.is_error else "↳" }} {{ d.name }}</span>
     <span class="text-[11px] text-term-dim">{% if d.data and d.data.exit_code is not none %}exit {{ d.data.exit_code }} · {% endif %}{{ d.duration_ms }}ms</span>
     {% set lines = (d.content or "").count("\n") %}
