@@ -29,7 +29,7 @@ dev = [
     "types-PyYAML==6.0.12.20260906",
     "types-jsonschema==4.26.0.20260518",
     "pytest-asyncio==1.5.0",
-    "aiosqlite==0.22.1",  # tests run the DB layer on SQLite (no server needed)
+    "aiosqlite~=0.21.0",  # tests run the DB layer on SQLite (no server needed; matches crewai)
     "fakeredis==2.41.0",  # tests run two workers against an in-process Redis
 ]
 # Agent service (src/): LLM providers, agent engine, API. Not part of the
@@ -40,7 +40,7 @@ app = [
     "pywinrm>=0.4.3",
     "anthropic==2.14.0",
     "httpx==0.28.1",
-    "pydantic==2.14.4",
+    "pydantic>=2.11.9,<2.13",
     "pydantic-settings==2.16.3",
     "SQLAlchemy[asyncio]==2.1.9",
     "asyncpg==0.32.0",
@@ -66,17 +66,10 @@ forge = "forge:main"
 purpleforge-mcp = "mcp_server.__main__:main"
 
 [tool.setuptools]
-# `forge` is a package (scripts/forge/), `population` a top-level module
-# (scripts/population.py) — matches the package's `from population import ...`.
+# `forge` and `forge.ansible` live under scripts/forge/.
 packages = [
     "forge",
-    "forge.spec",
-    "forge.primitives",
-    "forge.artifacts",
-    "forge.infra",
-    "forge.config",
-    "forge.state",
-    "forge.validation",
+    "forge.ansible",
     "core",
     "llm",
     "agents",
@@ -95,7 +88,6 @@ packages = [
     "crew.crews.validation_crew",
     "crew.crews.deploy_crew",
 ]
-py-modules = ["population"]
 
 [tool.setuptools.package-data]
 ui = ["templates/*.html", "templates/partials/*.html", "static/css/*.css", "static/js/*.js"]
