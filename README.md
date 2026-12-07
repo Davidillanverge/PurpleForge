@@ -4,7 +4,7 @@
 
 **Agentic, Deterministic Purple-Team Cyber Range & CTF Lab Platform**
 
-Design, compile, deploy, validate, hot-modify, and document isolated **Windows Active Directory & Linux** cybersecurity labs across **AWS, Azure, and Proxmox VE** — combining multi-agent **CrewAI** orchestration with a pure deterministic **Terraform + native Ansible** compiler.
+Design, compile, deploy, validate, hot-modify, and document isolated **Windows Active Directory & Linux** cybersecurity labs across **AWS, GCP, Azure, and Proxmox VE** — combining multi-agent **CrewAI** orchestration with a pure deterministic **Terraform + native Ansible** compiler.
 
 [![Python 3.12+](https://img.shields.io/badge/Python-3.12%2B-3776AB?logo=python&logoColor=white)](#option-2-local-python-312-development)
 [![FastAPI + HTMX](https://img.shields.io/badge/UI-FastAPI%20%2B%20HTMX%20%2B%20SSE-009688?logo=fastapi&logoColor=white)](#key-features)
@@ -120,7 +120,7 @@ The Forge v3 compiler works completely standalone without any LLM or web service
 source .venv/bin/activate
 
 # Compile a self-contained LabSpec v2 into Terraform + native Ansible + lifecycle scripts
-forge generate generated/<lab_id>/spec.yml --profile profiles/aws-default.yml
+forge generate generated/<lab_id>/spec.yml --profile profiles/aws-default.yml   # or profiles/gcp-default.yml
 
 # Verify security, isolation, and budget guardrails before spending
 forge guardrail generated/<lab_id>/spec.yml
@@ -149,7 +149,7 @@ The repository includes [`.mcp.json`](.mcp.json) preconfigured to expose `python
 
 ### 1. Five-Phase Guided Lab Creation & Checkpoint Resume
 
-Create a new lab from natural language with explicit cloud provider, region, daily auto-shutdown schedule, and monthly budget alert threshold.
+Create a new lab either **from natural language** (AI-designed) or by **uploading an existing `spec.yml` / `spec.json`** (skips Design & Architecture agents and jumps straight to Deployment confirmation) with explicit cloud provider (**AWS, GCP, Azure, Proxmox VE**), region, daily auto-shutdown schedule, monthly budget alert threshold, and Telemetry/BAS toggles (**Elastic SIEM, MITRE Caldera, MDE, Cloudflare WARP**).
 
 ![New Lab Wizard](docs/images/ui-lab-create.png)
 
@@ -197,7 +197,7 @@ Assign different LLM providers and models (OpenAI, Anthropic, Google Gemini, Ope
 
 ### 6. Real-Time Streaming Logs & Observability
 
-- **Live SSE Console**: Deployment (`deploy.sh`), Terraform, WireGuard, Ansible phases, retries, and errors stream line-by-line into the UI console with timestamps and color-coded status levels (`OK`, `WARN`, `ERROR`, phase headers).
+- **Live SSE Console**: Deployment (`deploy.sh`), Terraform, WireGuard, Ansible phases, retries, and errors stream line-by-line into the UI console with timestamps, **per-agent execution badges** (`lab_designer`, `spec_creator`, `lab_monitor`, `lab_validator`, etc.), and color-coded status levels (`OK`, `WARN`, `ERROR`, phase headers).
 - **Token & Run Accounting**: Every CrewAI run records input/output token usage per lab and globally in the navbar.
 
 ---
@@ -258,10 +258,11 @@ flowchart TD
 
 ## Deterministic Forge v3 Compiler
 
-`scripts/forge/` compiles `generated/<lab_id>/spec.yml` + a provider profile (`profiles/aws-default.yml`, `profiles/proxmox-default.yml`, etc.) into ready-to-run IaC with performance and reliability baked in:
+`scripts/forge/` compiles `generated/<lab_id>/spec.yml` + a provider profile (`profiles/aws-default.yml`, `profiles/gcp-default.yml`, `profiles/proxmox-default.yml`, etc.) into ready-to-run IaC with performance and reliability baked in:
 
-- **Offline Windows Bootstrap**: `user_data` enables WinRM HTTPS (self-signed cert + listener `5986` + firewall rule), RDP, and hostname configuration locally without relying on GitHub downloads or NAT race conditions.
-- **Fast Storage & Parallel Execution**: `gp3` EBS root volumes (`3000 IOPS`, `125 MB/s`) on AWS, `strategy = free` in Ansible, consolidated per-host playbooks (`02-artifacts.yml`, `05-vulnerabilities.yml`, `06-flags.yml`), and parallel Docker `pf-ansible` image startup during `terraform apply`.
+- **Offline Windows Bootstrap**: `user_data` (AWS) and `sysprep-specialize-script-ps1` (GCP) enable WinRM HTTPS (self-signed cert + listener `5986` + firewall rule), RDP, and hostname configuration locally without relying on GitHub downloads or NAT race conditions.
+- **Fast Storage, Cost-Minimal NAT & Parallel Execution**: `gp3` EBS volumes on AWS / `pd-balanced` disks + native Instance Schedule Policies on GCP, WireGuard NAT bastion (zero paid Cloud NAT / AWS NAT Gateway fees), `strategy = free` in Ansible, consolidated per-host playbooks (`02-artifacts.yml`, `05-vulnerabilities.yml`, `06-flags.yml`), and parallel Docker `pf-ansible` image startup during `terraform apply`.
+- **3-Level Live Validation (`pywinrm` HTTPS `5986`)**: Deterministic infrastructure, configuration, and exploitability probes run over WireGuard using `pywinrm` Basic auth over HTTPS `5986` (matching Ansible's transport on both DCs and hardened member servers).
 - **Native Hardening (`pf_controls`)**: Fast native Windows baseline hardening (`net accounts`, `auditpol`, UAC, `RestrictAnonymous`, Defender, SMB/LDAP signing) with automatic defense-vs-vulnerability conflict reconciliation (`exclude-control`).
 - **Deterministic Secrets**: All passwords (domain admin, Ansible WinRM, SSH, local users, AD accounts) and CTF flags are deterministically derived from the lab `seed`, making environments reproducible and resettable.
 
@@ -284,9 +285,10 @@ PurpleForge/
 ├── catalog/
 │   └── primitives/            # 22 atomic vulnerability & configuration primitives
 ├── docs/
-│   └── images/                # UI screenshots used in documentation
+│   ├── images/                # UI screenshots used in documentation
+│   └── runbooks/              # Operator deploy runbooks (AWS, GCP, Azure, Proxmox, Telemetry/BAS)
 ├── generated/                 # Self-contained per-lab workspaces (<lab_id>/spec.yml, Terraform, Ansible, lab-report.md)
-├── profiles/                  # Cloud/hypervisor overlays (aws-default.yml, proxmox-default.yml, ...)
+├── profiles/                  # Cloud/hypervisor overlays (aws-default.yml, gcp-default.yml, proxmox-default.yml, ...)
 ├── scripts/
 │   └── forge/                 # Deterministic Forge v3 compiler & CLI (models, spec, secrets, primitives, infra, ansible/)
 ├── src/
@@ -298,7 +300,7 @@ PurpleForge/
 │   └── ui/                    # HTMX + Tailwind dark terminal Web UI
 ├── templates/
 │   ├── ansible/               # Native Ansible playbooks & pf_controls hardening role
-│   ├── terraform/             # AWS, Azure, and Proxmox Terraform modules + WireGuard bastion cloud-init
+│   ├── terraform/             # AWS, GCP, Azure, and Proxmox Terraform modules + WireGuard bastion cloud-init
 │   └── deploy-*.sh.j2         # Lifecycle script templates (deploy, start, stop, reset, teardown)
 ├── tests/                     # Unit, API, cluster, and CrewAI architecture test suites
 ├── docker-compose.yml         # Full self-hosted stack (App + Postgres 17 + Redis 7)
