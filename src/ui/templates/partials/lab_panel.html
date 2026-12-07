@@ -9,6 +9,11 @@
     {% if lab.cloud %}<span class="badge border-term-line text-term-dim">{{ lab.cloud }}</span>{% endif %}
     {% if lab.state in INFRA_STATES %}<span class="text-xs text-orange-300">● live infrastructure may exist (incurring cost)</span>{% endif %}
     <div class="ml-auto flex flex-wrap items-center gap-2">
+      {% if st == "destroyed" and has_deploy_script and not busy %}
+      <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/redeploy" hx-disabled-elt="this"
+              hx-confirm="Redeploy {{ lab.name }}: runs existing deploy.sh directly (no AI) and creates real cloud infrastructure with cost. Continue?"
+              title="Redeploy existing validated scripts directly (forge deploy, no AI)">▶ Redeploy</button>
+      {% endif %}
       <a class="pf-btn-primary pf-btn-xs" href="/labs/{{ lab.id }}/create">phases / resume</a>
       {% if st in ("deployed", "validated") %}<a class="pf-btn-modify pf-btn-xs" href="/labs/{{ lab.id }}/modify">⚡ hot modify</a>{% endif %}
       {% if has_report %}<a class="pf-btn-secondary pf-btn-xs" href="/labs/{{ lab.id }}/report">📋 report</a>{% endif %}

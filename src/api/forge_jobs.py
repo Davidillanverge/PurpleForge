@@ -113,6 +113,17 @@ ACTIONS: dict[str, ForgeAction] = {
             outcome=lambda ev, _prev, _dir, _since: deploy_outcome(ev),
         ),
         ForgeAction(
+            name="redeploy",
+            label="redeploy",
+            allowed_states=frozenset({A.DESTROYED}),
+            running_state=A.DEPLOYING,
+            orphan_state=A.FAILED,
+            # existing validated scripts on disk: run forge deploy directly (guardrail + deploy.sh, no AI)
+            commands=lambda spec: [("deploy", [spec])],
+            outcome=lambda ev, _prev, _dir, _since: deploy_outcome(ev),
+            needs=("deploy.sh",),
+        ),
+        ForgeAction(
             name="stop",
             label="stop",
             allowed_states=frozenset({A.DEPLOYED, A.VALIDATED}),
@@ -201,6 +212,23 @@ class ForgeJobs:
                 raise ForgeActionError(f"generated/{lab.name}/ lacks {', '.join(missing)} — generate the lab first")
             previous = lab.state
             spec_path = lab.spec_path
+            if action.name == "redeploy" and lab.state is LabState.DESTROYED:
+                if not principal.actor.startswith("user:"):
+                    raise ForgeActionError("redeploy requires a human actor")
+                for st, actor_ in (
+                    (LabState.DESIGNED, "system"),
+                    (LabState.COMPILED, "system"),
+                    (LabState.READY, "system"),
+                    (LabState.APPROVED, principal.actor),
+                ):
+                    await repo.transition_lab(
+                        s,
+                        principal.tenant,
+                        lab,
+                        st,
+                        actor=actor_,
+                        reason="redeploy existing scripts (no AI)",
+                    )
             run = await repo.create_run(
                 s,
                 principal.tenant,

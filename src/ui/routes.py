@@ -137,6 +137,7 @@ async def _lab_ctx(request: Request, session: Any, principal: Principal, lab_id:
         "lab_usage_by_agent": await repo.usage_by_agent(session, principal.tenant, lab_id=lab_id),
         "forge_actions": {a.name: a for a in available_actions(lab.state)},
         "has_report": has_report,
+        "has_deploy_script": bool(lab.spec_path and (settings.repo_root / "generated" / lab.name / "deploy.sh").is_file()),
         "stages": lab_flow.stages(lab.state, transitions),
         "next": lab_flow.next_step(
             lab.state,
@@ -191,12 +192,21 @@ async def dashboard(request: Request, session: SessionDep, principal: UIPrincipa
         session, principal.tenant, request.app.state.cipher, settings
     )
     brains_list = await services.brains(session, principal, effective_settings)
+    labs_list = await repo.list_labs(session, principal.tenant)
+    deploy_ready_labs = {
+        lab.id
+        for lab in labs_list
+        if lab.state is LabState.DESTROYED
+        and lab.spec_path
+        and (settings.repo_root / "generated" / lab.name / "deploy.sh").is_file()
+    }
     return render(
         request,
         "dashboard.html",
         principal,
         nav_active="labs",
-        labs=await repo.list_labs(session, principal.tenant),
+        labs=labs_list,
+        deploy_ready_labs=deploy_ready_labs,
         pending_count=len(await repo.list_pending_approvals(session, principal.tenant)),
         active_runs=await repo.count_active_runs(session, principal.tenant),
         specs=specs,
@@ -210,12 +220,21 @@ async def dashboard(request: Request, session: SessionDep, principal: UIPrincipa
 
 
 @router.get("/ui/partials/labs", response_class=HTMLResponse)
-async def lab_rows(request: Request, session: SessionDep, principal: UIPrincipal):
+async def lab_rows(request: Request, session: SessionDep, principal: UIPrincipal, settings: SettingsDep):
+    labs_list = await repo.list_labs(session, principal.tenant)
+    deploy_ready_labs = {
+        lab.id
+        for lab in labs_list
+        if lab.state is LabState.DESTROYED
+        and lab.spec_path
+        and (settings.repo_root / "generated" / lab.name / "deploy.sh").is_file()
+    }
     return render(
         request,
         "partials/lab_rows.html",
         principal,
-        labs=await repo.list_labs(session, principal.tenant),
+        labs=labs_list,
+        deploy_ready_labs=deploy_ready_labs,
         usage_by_lab=await repo.usage_by_lab(session, principal.tenant),
     )
 

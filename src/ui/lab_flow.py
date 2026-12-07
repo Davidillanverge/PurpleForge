@@ -323,6 +323,7 @@ def row_actions(state: LabState) -> dict[str, bool]:
     """Deterministic & hot-modify button visibility for a lab row in the LABS window."""
     return {
         "deploy": state is S.APPROVED,
+        "redeploy": state is S.DESTROYED,
         "start": state is S.STOPPED,
         "stop": state in (S.DEPLOYED, S.VALIDATED),
         "teardown": state in (S.DEPLOYED, S.VALIDATED, S.STOPPED, S.FAILED),

@@ -326,3 +326,27 @@ async def test_a_lab_without_vulns_validates(client, jobs, repo_root, monkeypatc
     body = (await client.post(f"/api/labs/{lab.id}/forge/validate")).json()
     _, lab_out = await _finish(client, jobs, body["id"])
     assert lab_out["state"] == "validated"
+
+
+async def test_one_click_redeploy_from_destroyed_uses_existing_scripts_without_ai(client, jobs, repo_root, fake_forge):
+    lab_dir = _generated(repo_root)
+    (lab_dir / "deploy.sh").write_text("#!/bin/bash\nexit 0\n")
+    lab = await seed_lab(client.app, LAB, LabState.DEPLOYED)
+    await _to(client.app, lab, LabState.DESTROYING, LabState.DESTROYED)
+
+    ui = await login(client.app)
+    dash = (await ui.get("/")).text
+    detail = (await ui.get(f"/labs/{lab.id}")).text
+    assert f'hx-post="/ui/labs/{lab.id}/forge/redeploy"' in dash
+    assert f'hx-post="/ui/labs/{lab.id}/forge/redeploy"' in detail
+    r = await ui.post(f"/ui/labs/{lab.id}/forge/redeploy", headers=hx(ui))
+    await ui.aclose()
+    assert r.status_code == 200 and r.headers.get("HX-Redirect", "").startswith("/runs/")
+
+    run_id = r.headers["HX-Redirect"].rsplit("/", 1)[-1]
+    run, lab_out = await _finish(client, jobs, run_id)
+    assert run["status"] == "completed" and run["source"] == "forge" and run["input_tokens"] == 0
+    assert lab_out["state"] == "deployed"
+    # Ran forge deploy directly (no forge generate, no AI)
+    calls = fake_forge[1].read_text().strip().splitlines()
+    assert calls == [f"deploy generated/{LAB}/spec.yml"]

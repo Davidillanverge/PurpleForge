@@ -8,10 +8,12 @@
   </td>
   <td class="whitespace-nowrap">
     <div>{% include "partials/lab_badge.html" %}</div>
+    {% if lab.state.value != 'destroyed' %}
     <div class="mt-1">
       <a href="/labs/{{ lab.id }}/create"
          class="pf-next-chip {{ 'pf-next-chip-danger' if lab.state.value == 'failed' else ('pf-next-chip-busy' if lab.state.value.endswith('ing') else '') }}">→ {{ lab.state|short_next }}</a>
     </div>
+    {% endif %}
   </td>
   <td class="text-term-dim">{{ lab.cloud or "—" }}</td>
   <td>
@@ -20,13 +22,17 @@
       <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/deploy" hx-disabled-elt="this"
               hx-confirm="Deploy {{ lab.name }}: runs deploy.sh and creates real cloud infrastructure with cost. Continue?"
               title="Deploy lab (forge deploy)">▶ Deploy</button>
+      {% elif act.redeploy and deploy_ready_labs is defined and lab.id in deploy_ready_labs %}
+      <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/redeploy" hx-disabled-elt="this"
+              hx-confirm="Redeploy {{ lab.name }}: runs existing deploy.sh directly (no AI) and creates real cloud infrastructure with cost. Continue?"
+              title="Redeploy existing validated scripts directly (forge deploy, no AI)">▶ Redeploy</button>
       {% elif act.start %}
       <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab.id }}/forge/start" hx-disabled-elt="this"
               hx-confirm="Start {{ lab.name }}? Runs start.sh and resumes compute billing."
               title="Start stopped lab (forge start)">▶ Start</button>
       {% else %}
       <button class="pf-btn-secondary pf-btn-xs" type="button" disabled
-              title="Available when the lab is approved (deploy) or stopped (start)">▶ Deploy</button>
+              title="Available when the lab is approved (deploy), destroyed with existing scripts (redeploy), or stopped (start)">▶ Deploy</button>
       {% endif %}
 
       {% if act.stop %}
