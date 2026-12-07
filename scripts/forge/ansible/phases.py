@@ -304,14 +304,14 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
                 ns_fqdn = ps_quote(f"{peer_dc}.{peer_fqdn}")
                 dns_task_name = f"add DNS zone delegation for {peer_fqdn} in {host_fqdn}"
                 dns_cmd = (
-                    f"if (-not (Get-DnsServerZoneDelegation -Name '{hf}' -ChildZoneName '{child_label}' -ErrorAction SilentlyContinue)) "
-                    f"{{ Add-DnsServerZoneDelegation -Name '{hf}' -ChildZoneName '{child_label}' -NameServer '{ns_fqdn}' -IPAddress '{pi}' -ErrorAction Stop }}"
+                    f"$del = $null; try {{ $del = Get-DnsServerZoneDelegation -Name '{hf}' -ChildZoneName '{child_label}' -ErrorAction Stop }} catch {{ $del = $null }}; "
+                    f"if (-not $del) {{ Add-DnsServerZoneDelegation -Name '{hf}' -ChildZoneName '{child_label}' -NameServer '{ns_fqdn}' -IPAddress '{pi}' -ErrorAction Stop }}; exit 0"
                 )
             else:
                 dns_task_name = f"add DNS conditional forwarder for {peer_fqdn}"
                 dns_cmd = (
-                    f"if (-not (Get-DnsServerZone -Name '{pf}' -ErrorAction SilentlyContinue)) "
-                    f"{{ Add-DnsServerConditionalForwarderZone -Name '{pf}' -MasterServers '{pi}' -ReplicationScope Domain -ErrorAction Stop }}"
+                    f"$z = $null; try {{ $z = Get-DnsServerZone -Name '{pf}' -ErrorAction Stop }} catch {{ $z = $null }}; "
+                    f"if (-not $z) {{ Add-DnsServerConditionalForwarderZone -Name '{pf}' -MasterServers '{pi}' -ReplicationScope Domain -ErrorAction Stop }}; exit 0"
                 )
             plays.append(
                 {
