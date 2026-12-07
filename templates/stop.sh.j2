@@ -26,7 +26,13 @@ TF_DIR="$LAB_DIR/terraform/azure"
 preflight() {
   log "0. Preflight"
   for b in az python3; do need "$b"; done
-  if [ -z "${ARM_CLIENT_ID:-}" ]; then
+  if [ -n "${ARM_CLIENT_ID:-}" ] && [ -n "${ARM_CLIENT_SECRET:-}" ] && [ -n "${ARM_TENANT_ID:-}" ]; then
+    export AZURE_CONFIG_DIR="$(mktemp -d -t pf-az-XXXXXX)"
+    trap 'rm -rf "$AZURE_CONFIG_DIR"' EXIT
+    az login --service-principal -u "$ARM_CLIENT_ID" -p "$ARM_CLIENT_SECRET" --tenant "$ARM_TENANT_ID" -o none \
+      || die "az login --service-principal failed"
+    [ -n "${ARM_SUBSCRIPTION_ID:-}" ] && az account set --subscription "$ARM_SUBSCRIPTION_ID" >/dev/null 2>&1 || true
+  else
     az account show >/dev/null 2>&1 || die "not logged in: run 'az login', or export ARM_CLIENT_ID/ARM_CLIENT_SECRET/ARM_TENANT_ID/ARM_SUBSCRIPTION_ID"
   fi
   SUB="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv 2>/dev/null)}"

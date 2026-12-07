@@ -83,8 +83,15 @@ ANS_DIR="$LAB_DIR/ansible"
 preflight() {
   log "0. Preflight"
   for b in terraform az docker wg openssl curl python3; do need "$b"; done
-  # az auth: either a cached user login or an ARM service principal in the env.
-  if [ -z "${ARM_CLIENT_ID:-}" ]; then
+  # az auth: if a Service Principal is supplied via ARM_* env vars (UI Integrations),
+  # authenticate an isolated AZURE_CONFIG_DIR so az rest uses the SP without clobbering ~/.azure.
+  if [ -n "${ARM_CLIENT_ID:-}" ] && [ -n "${ARM_CLIENT_SECRET:-}" ] && [ -n "${ARM_TENANT_ID:-}" ]; then
+    export AZURE_CONFIG_DIR="$(mktemp -d -t pf-az-XXXXXX)"
+    trap 'rm -rf "$AZURE_CONFIG_DIR"' EXIT
+    az login --service-principal -u "$ARM_CLIENT_ID" -p "$ARM_CLIENT_SECRET" --tenant "$ARM_TENANT_ID" -o none \
+      || die "az login --service-principal failed — check ARM_CLIENT_ID/ARM_CLIENT_SECRET/ARM_TENANT_ID"
+    [ -n "${ARM_SUBSCRIPTION_ID:-}" ] && az account set --subscription "$ARM_SUBSCRIPTION_ID" >/dev/null 2>&1 || true
+  else
     az account show >/dev/null 2>&1 || die "not logged in: run 'az login' (a real user in the subscription's tenant), or export ARM_CLIENT_ID/ARM_CLIENT_SECRET/ARM_TENANT_ID/ARM_SUBSCRIPTION_ID"
   fi
   SUB="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv 2>/dev/null)}"
@@ -139,25 +146,37 @@ bootstrap_state() {
   [ -f "$TF_DIR/backend.hcl" ] || printf \
     'resource_group_name  = "%s"\nstorage_account_name = "purpleforgetfstate"\ncontainer_name       = "tfstate"\nkey                  = "%s.tfstate"\n' \
     "$TFSTATE_RG" "$LAB" > "$TF_DIR/backend.hcl"
-  az group create -n "$TFSTATE_RG" -l "$REGION" -o none
+  az rest --method put \
+    --url "https://management.azure.com/subscriptions/$SUB/resourceGroups/$TFSTATE_RG?api-version=2021-04-01" \
+    --body "{\"location\":\"$REGION\"}" -o none \
+    || die "could not create resource group $TFSTATE_RG"
   local SA
   SA="$(python3 -c "import re;print(re.search(r'storage_account_name\s*=\s*\"([^\"]+)\"', open('$TF_DIR/backend.hcl').read()).group(1))")"
-  if [ "$SA" = "purpleforgetfstate" ] || ! az storage account show -n "$SA" -g "$TFSTATE_RG" -o none 2>/dev/null; then
+  local sa_url="https://management.azure.com/subscriptions/$SUB/resourceGroups/$TFSTATE_RG/providers/Microsoft.Storage/storageAccounts"
+  if [ "$SA" = "purpleforgetfstate" ] || ! az rest --method get --url "$sa_url/$SA?api-version=2023-01-01" -o none 2>/dev/null; then
     SA="pf$(openssl rand -hex 6)"      # 14 chars, lowercase alnum, globally unique
     echo "  creating storage account $SA"
-    az storage account create -n "$SA" -g "$TFSTATE_RG" -l "$REGION" --sku Standard_LRS -o none \
+    az rest --method put \
+      --url "$sa_url/$SA?api-version=2023-01-01" \
+      --body "{\"location\":\"$REGION\",\"kind\":\"StorageV2\",\"sku\":{\"name\":\"Standard_LRS\"}}" -o none \
       || die "storage account create failed"
-    # patch backend.hcl so re-runs (and terraform init) reuse it. Rewrite the
-    # whole file with printf rather than `sed -i` — BSD/macOS sed needs a backup
-    # suffix arg for -i and misparses the script otherwise (portable this way).
+    local w=0 st=""
+    until [ "$st" = "Succeeded" ] || [ "$w" -ge 30 ]; do
+      st="$(az rest --method get --url "$sa_url/$SA?api-version=2023-01-01" --query 'properties.provisioningState' -o tsv 2>/dev/null || true)"
+      [ "$st" = "Succeeded" ] && break
+      w=$((w+1)); sleep 2
+    done
+    [ "$st" = "Succeeded" ] || die "storage account $SA did not reach Succeeded state (state=$st)"
     printf 'resource_group_name  = "%s"\nstorage_account_name = "%s"\ncontainer_name       = "tfstate"\nkey                  = "%s.tfstate"\n' \
       "$TFSTATE_RG" "$SA" "$LAB" > "$TF_DIR/backend.hcl"
   else
     echo "  reusing storage account $SA"
   fi
-  az storage container create -n tfstate --account-name "$SA" -o none 2>/dev/null || true
+  az rest --method put \
+    --url "$sa_url/$SA/blobServices/default/containers/tfstate?api-version=2023-01-01" \
+    --body '{"properties":{"publicAccess":"None"}}' -o none 2>/dev/null || true
   # Bind by account key so `init` doesn't hang for minutes waiting on fresh RBAC.
-  ARM_ACCESS_KEY="$(az storage account keys list -n "$SA" -g "$TFSTATE_RG" --query "[0].value" -o tsv)"
+  ARM_ACCESS_KEY="$(az rest --method post --url "$sa_url/$SA/listKeys?api-version=2023-01-01" --query 'keys[0].value' -o tsv)"
   export ARM_ACCESS_KEY
 }
 

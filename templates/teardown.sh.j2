@@ -61,6 +61,13 @@ purge_local() {
 }
 
 command -v az >/dev/null 2>&1 || die "missing prerequisite: az"
+if [ -n "${ARM_CLIENT_ID:-}" ] && [ -n "${ARM_CLIENT_SECRET:-}" ] && [ -n "${ARM_TENANT_ID:-}" ]; then
+  export AZURE_CONFIG_DIR="$(mktemp -d -t pf-az-XXXXXX)"
+  trap 'rm -rf "$AZURE_CONFIG_DIR"' EXIT
+  az login --service-principal -u "$ARM_CLIENT_ID" -p "$ARM_CLIENT_SECRET" --tenant "$ARM_TENANT_ID" -o none \
+    || die "az login --service-principal failed"
+  [ -n "${ARM_SUBSCRIPTION_ID:-}" ] && az account set --subscription "$ARM_SUBSCRIPTION_ID" >/dev/null 2>&1 || true
+fi
 SUB="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv 2>/dev/null)}"
 [ -n "$SUB" ] || die "could not resolve the subscription id (az login / ARM_SUBSCRIPTION_ID)"
 export ARM_SUBSCRIPTION_ID="$SUB"
