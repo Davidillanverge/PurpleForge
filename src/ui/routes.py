@@ -413,6 +413,15 @@ async def start_lab_creation(
                 pass
         prof_data.update(profile_hdr)
         prof_data["provider"] = provider
+        # In upload mode, derive telemetry/BAS from the uploaded spec itself (never from disabled form checkboxes)
+        prof_data.pop("telemetry", None)
+        prof_data.pop("bas", None)
+        if isinstance(doc.get("telemetry"), dict) and doc["telemetry"]:
+            prof_data["telemetry"] = doc["telemetry"]
+            profile_hdr["telemetry"] = doc["telemetry"]
+        if isinstance(doc.get("bas"), dict) and doc["bas"]:
+            prof_data["bas"] = doc["bas"]
+            profile_hdr["bas"] = doc["bas"]
         try:
             profile_obj = DeploymentProfile.model_validate(prof_data)
         except Exception as exc:
