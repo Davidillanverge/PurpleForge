@@ -15,10 +15,11 @@
 # Idempotent: win_feature / win_iis_* modules converge; the health probe at the
 # end re-runs harmlessly.
 
-- name: "iis-install | install the Web-Server role (+ mgmt console & scripting)"
+- name: "iis-install | install the Web-Server role (+ ASP.NET 4.5, mgmt console & scripting)"
   ansible.windows.win_feature:
     name:
       - Web-Server
+      - Web-Asp-Net45
       - Web-Mgmt-Console
       - Web-Scripting-Tools
     state: present

@@ -15,9 +15,8 @@ from forge.models import DeploymentProfile, LabSpecV2, MachineSpec, ParsedSpec
 from forge.primitives import (
     compile_primitive_step,
     normalize_ad_container,
-    normalize_ad_right,
+    ps_apply_ad_acl_lines,
     ps_quote,
-    ps_resolve_dn_lines,
     ps_set_spn_unique,
     wrap_block_rescue,
 )
@@ -249,18 +248,7 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
         for ace in ad.principals.acls:
             if ace.domain and ace.domain != d.fqdn:
                 continue
-            lines.append(f"$sid = (Get-ADObject -Filter \"SamAccountName -eq '{ps_quote(ace.principal)}'\" -Properties objectSid).objectSid")
-            lines.extend(ps_resolve_dn_lines(ace.target))
-            lines.append('$acl = Get-Acl ("AD:$targetDn")')
-            for right in ace.rights:
-                for enum_name, eff_guid in normalize_ad_right(str(right)):
-                    guid_arg = f", [Guid]'{ps_quote(eff_guid)}'" if eff_guid else ""
-                    lines.append(
-                        f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
-                        f"[System.DirectoryServices.ActiveDirectoryRights]::{ps_quote(enum_name)}, "
-                        f"[System.Security.AccessControl.AccessControlType]::Allow{guid_arg}); $acl.AddAccessRule($rule)"
-                    )
-            lines.append('Set-Acl -Path ("AD:$targetDn") -AclObject $acl')
+            lines.extend(ps_apply_ad_acl_lines(ace.principal, ace.target, list(ace.rights)))
 
         if len(lines) > 2:
             plays.append(
@@ -271,6 +259,84 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
                     "tasks": [{"name": f"configure AD principals for {d.fqdn}", "ansible.windows.win_shell": "\n".join(lines), "no_log": True}],
                 }
             )
+
+    # Multi-domain AD trusts + DNS conditional forwarders (explicit d.trust or
+    # inferred parent-child pairs when a domain FQDN is a subdomain of another).
+    domains_by_fqdn = {d.fqdn: d for d in ad.domains}
+    dc_ip_by_domain = {m.domain: m.ip for m in spec.machines if m.role == "domain-controller" and m.domain and m.ip}
+    trust_pairs: list[tuple[str, str, str, str]] = []  # (src_fqdn, tgt_fqdn, trust_type, direction)
+    seen_pairs: set[tuple[str, str]] = set()
+    for d in ad.domains:
+        if d.trust is not None and d.trust.target in domains_by_fqdn:
+            pair_key = tuple(sorted((d.fqdn, d.trust.target)))
+            if pair_key not in seen_pairs:
+                seen_pairs.add(pair_key)
+                trust_pairs.append((d.fqdn, d.trust.target, d.trust.type, d.trust.direction))
+        elif d.trust is None:
+            for other in ad.domains:
+                if other.fqdn != d.fqdn and d.fqdn.endswith("." + other.fqdn):
+                    pair_key = tuple(sorted((d.fqdn, other.fqdn)))
+                    if pair_key not in seen_pairs:
+                        seen_pairs.add(pair_key)
+                        trust_pairs.append((d.fqdn, other.fqdn, "forest", "bidirectional"))
+
+    admin_pw = ps_quote(secrets.get("admin_password", ""))
+    for src_fqdn, tgt_fqdn, trust_type, direction in trust_pairs:
+        src_dc, tgt_dc = dc_by_domain.get(src_fqdn), dc_by_domain.get(tgt_fqdn)
+        src_ip, tgt_ip = dc_ip_by_domain.get(src_fqdn), dc_ip_by_domain.get(tgt_fqdn)
+        if not (src_dc and tgt_dc and src_ip and tgt_ip):
+            continue
+        src_nb = ps_quote(domains_by_fqdn[src_fqdn].netbios)
+        tgt_nb = ps_quote(domains_by_fqdn[tgt_fqdn].netbios)
+        # 1. DNS conditional forwarders on both DCs so each forest resolves the other
+        for host_dc, peer_fqdn, peer_ip in ((src_dc, tgt_fqdn, tgt_ip), (tgt_dc, src_fqdn, src_ip)):
+            pf = ps_quote(peer_fqdn)
+            pi = ps_quote(peer_ip)
+            plays.append(
+                {
+                    "name": f"PurpleForge | ad-trust-dns | {host_dc} -> {peer_fqdn}",
+                    "hosts": host_dc,
+                    "gather_facts": False,
+                    "tasks": [
+                        {
+                            "name": f"add DNS conditional forwarder for {peer_fqdn}",
+                            "ansible.windows.win_shell": (
+                                f"if (-not (Get-DnsServerZone -Name '{pf}' -ErrorAction SilentlyContinue)) "
+                                f"{{ Add-DnsServerConditionalForwarderZone -Name '{pf}' -MasterServers '{pi}' -ReplicationScope Domain -ErrorAction SilentlyContinue }}"
+                            ),
+                        }
+                    ],
+                }
+            )
+        # 2. Idempotent AD trust via netdom
+        twoway = "/twoway" if direction == "bidirectional" else ""
+        forest_flag = "/foresttransitive:yes" if trust_type == "forest" else ""
+        sf, tf = ps_quote(src_fqdn), ps_quote(tgt_fqdn)
+        trust_ps = "\n".join(
+            [
+                "Import-Module ActiveDirectory",
+                f"if (-not (Get-ADTrust -Filter \"Name -eq '{tf}'\" -ErrorAction SilentlyContinue)) {{",
+                f"  netdom trust '{sf}' /domain:'{tf}' /add {twoway} {forest_flag} "
+                f"/userD:'{tgt_nb}\\Administrator' /passwordD:'{admin_pw}' "
+                f"/userO:'{src_nb}\\Administrator' /passwordO:'{admin_pw}'",
+                "  if ($LASTEXITCODE -ne 0) { throw \"netdom trust failed with exit $LASTEXITCODE\" }",
+                "}",
+            ]
+        )
+        plays.append(
+            {
+                "name": f"PurpleForge | ad-trust | {src_fqdn} <-> {tgt_fqdn}",
+                "hosts": src_dc,
+                "gather_facts": False,
+                "tasks": [
+                    {
+                        "name": f"configure AD trust {src_fqdn} <-> {tgt_fqdn} ({trust_type}/{direction})",
+                        "ansible.windows.win_shell": trust_ps,
+                        "no_log": True,
+                    }
+                ],
+            }
+        )
     return plays
 
 

@@ -265,30 +265,58 @@ def normalize_ad_right(right: str, guid: str | None = None) -> list[tuple[str, s
     return [(right.strip(), guid)]
 
 
-def _compile_set_ad_permission(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
-    principal = ps_quote(p.get("principal", ""))
-    target_dn = str(p.get("target_dn", ""))
-    access_type = ps_quote(p.get("access_type", "Allow"))
-    rights = p.get("rights") or ["GenericAll"]
-    guid = p.get("extended_right_guid")
-    lines = [
-        "Import-Module ActiveDirectory",
-        "$ErrorActionPreference = 'Stop'",
-        f"$sid = (Get-ADObject -Filter \"SamAccountName -eq '{principal}'\" -Properties objectSid).objectSid",
-        *ps_resolve_dn_lines(target_dn),
-        '$acl = Get-Acl ("AD:$targetDn")',
-    ]
+def ps_apply_ad_acl_lines(
+    principal: str,
+    target_dn: str,
+    rights: list[str],
+    *,
+    access_type: str = "Allow",
+    guid: str | None = None,
+) -> list[str]:
+    """Return PowerShell lines applying AD ACE(s) to target_dn (and AdminSDHolder if protected)."""
+    pr = ps_quote(principal)
+    acc = ps_quote(access_type)
+    rule_lines: list[str] = []
     for right in rights:
         for enum_name, eff_guid in normalize_ad_right(str(right), guid):
             r = ps_quote(enum_name)
             guid_arg = f", [Guid]'{ps_quote(eff_guid)}'" if eff_guid else ""
-            lines.append(
+            rule_lines.append(
                 f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
                 f"[System.DirectoryServices.ActiveDirectoryRights]::{r}, "
-                f"[System.Security.AccessControl.AccessControlType]::{access_type}{guid_arg})"
+                f"[System.Security.AccessControl.AccessControlType]::{acc}{guid_arg}); $acl.AddAccessRule($rule)"
             )
-            lines.append("$acl.AddAccessRule($rule)")
-    lines.append('Set-Acl -Path ("AD:$targetDn") -AclObject $acl')
+    return [
+        f"$sid = (Get-ADObject -Filter \"SamAccountName -eq '{pr}'\" -Properties objectSid).objectSid",
+        *ps_resolve_dn_lines(target_dn),
+        '$acl = Get-Acl ("AD:$targetDn")',
+        *rule_lines,
+        'Set-Acl -Path ("AD:$targetDn") -AclObject $acl',
+        # Protected AD groups/accounts (Domain Admins, Enterprise Admins, Schema Admins,
+        # krbtgt, etc.) have their DACL overwritten every 60m by SDProp from AdminSDHolder.
+        # Mirror the ACE onto AdminSDHolder when adminCount=1 or the CN is a known protected
+        # group so lab ACLs persist across SDProp cycles.
+        "$tObj = Get-ADObject -Identity $targetDn -Properties adminCount -ErrorAction SilentlyContinue",
+        "if (($tObj -and $tObj.adminCount -eq 1) -or ($targetDn -match '^CN=(Domain Admins|Enterprise Admins|Schema Admins|Administrators|Account Operators|Backup Operators|Server Operators|Print Operators|krbtgt),')) {",
+        '  $sdHolder = "CN=AdminSDHolder,CN=System,$((Get-ADDomain).DistinguishedName)"',
+        '  $acl = Get-Acl ("AD:$sdHolder")',
+        *(f"  {ln}" for ln in rule_lines),
+        '  Set-Acl -Path ("AD:$sdHolder") -AclObject $acl',
+        "}",
+    ]
+
+
+def _compile_set_ad_permission(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    principal = str(p.get("principal", ""))
+    target_dn = str(p.get("target_dn", ""))
+    access_type = str(p.get("access_type", "Allow"))
+    rights = [str(r) for r in (p.get("rights") or ["GenericAll"])]
+    guid = p.get("extended_right_guid")
+    lines = [
+        "Import-Module ActiveDirectory",
+        "$ErrorActionPreference = 'Stop'",
+        *ps_apply_ad_acl_lines(principal, target_dn, rights, access_type=access_type, guid=guid),
+    ]
     return [{"name": f"{label} | set_ad_permission {principal} -> {target_dn}", "ansible.windows.win_shell": "\n".join(lines)}]
 
 
