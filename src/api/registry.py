@@ -746,6 +746,7 @@ async def _creator_outcome(ctx: OutcomeContext) -> Outcome:
     deploy_approver: str | None = None
     deploy_status: str | None = None
     validation_status: str | None = None
+    teardown_completed = False
     for ev in ctx.events:
         d = ev.data or {}
         if ev.type == "approval_resolved" and d.get("approved") is True:
@@ -757,6 +758,8 @@ async def _creator_outcome(ctx: OutcomeContext) -> Outcome:
             st = d.get("phase_status")
             if ph == "deploy" and st:
                 deploy_status = str(st)
+                if d.get("detail") == "teardown_completed":
+                    teardown_completed = True
             elif ph == "validation" and st:
                 validation_status = str(st)
 
@@ -784,6 +787,14 @@ async def _creator_outcome(ctx: OutcomeContext) -> Outcome:
 
     if deploy_status != "done" or (ctx.result and ctx.result.status is not RunStatus.COMPLETED):
         err = ctx.result.error if ctx.result and ctx.result.error else "deploy phase failed"
+        if teardown_completed:
+            await repo.transition_lab(
+                ctx.session, lab.tenant_id, lab, LabState.FAILED, actor="system", reason=err, error=err
+            )
+            await repo.transition_lab(
+                ctx.session, lab.tenant_id, lab, LabState.DESTROYING, actor="system", reason="Approved teardown after failed deploy"
+            )
+            return Outcome(LabState.DESTROYED, f"BuildLabFlow deploy failed; teardown completed to cost-zero: {err}", error=err)
         return Outcome(LabState.FAILED, f"BuildLabFlow deploy failed: {err}", error=err)
 
     # Deploy succeeded — check validation

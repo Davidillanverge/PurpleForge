@@ -20,6 +20,9 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
+import subprocess
+import sys
 import time
 from collections.abc import Callable, Mapping
 from pathlib import Path
@@ -708,6 +711,97 @@ class BuildLabFlow(Flow[BuildFlowState]):
     def route_after_translate(self, next_step: str) -> str:
         return "do_validation_crew" if next_step == "monitor" else "do_report"
 
+    def _fail_deploy(self, error_msg: str) -> str:
+        """Mark deploy failed and, if an approval gate is active, offer human-approved teardown."""
+        self.state.status = "failed"
+        self.state.error = error_msg
+        self._emit_phase("deploy", "failed", error_msg)
+        self._offer_teardown_on_deploy_failure(error_msg)
+        return "done"
+
+    def _offer_teardown_on_deploy_failure(self, failure_reason: str) -> None:
+        """Ask human confirmation to destroy partial cloud resources when deployment fails."""
+        if self._approval_gate is None or not self.state.spec_path:
+            return
+        gen_dir = self._repo_root / (self.state.generated_dir or f"generated/{self._lab_id}")
+        if not (gen_dir / "teardown.sh").is_file():
+            return
+
+        self._emit_phase(
+            "deploy",
+            "waiting_approval",
+            f"Deploy failed for {self._lab_id}. Waiting for human approval to destroy partial resources...",
+        )
+        decision = self._approval_gate.request_sync(
+            call_id=f"build-teardown-on-fail-{self._lab_id}",
+            tool_name="phase_teardown",
+            arguments={
+                "phase": "teardown",
+                "lab_id": self._lab_id,
+                "provider": self._profile.provider,
+                "region": self._profile.region,
+                "spec_path": self.state.spec_path,
+                "reason": "deploy_failed",
+                "error": failure_reason,
+            },
+            reason=(
+                f"Deploy failed for {self._lab_id} ({self._profile.provider}/{self._profile.region}): "
+                f"{failure_reason[:220]}. Approve teardown to destroy partial resources to cost-zero?"
+            ),
+        )
+        if not decision.approved:
+            self._emit_phase(
+                "deploy",
+                "failed",
+                f"{failure_reason} (teardown declined by {decision.by} — partial resources may remain)",
+            )
+            return
+
+        self._emit_phase(
+            "deploy",
+            "running",
+            f"Running teardown for {self._lab_id} (approved by {decision.by})...",
+        )
+        env = dict(os.environ)
+        if self._environ:
+            env.update({str(k): str(v) for k, v in self._environ.items()})
+        cmd = [
+            sys.executable,
+            "-m",
+            "forge",
+            "teardown",
+            self.state.spec_path,
+            "--force",
+            "--out-dir",
+            str(gen_dir),
+        ]
+        try:
+            proc = subprocess.run(
+                cmd,
+                cwd=str(self._repo_root),
+                env=env,
+                capture_output=True,
+                text=True,
+                timeout=2700,
+            )
+        except Exception as exc:  # noqa: BLE001
+            self.state.error = f"{failure_reason} (teardown error: {exc})"
+            self._emit_phase("deploy", "failed", self.state.error)
+            return
+
+        if proc.returncode == 0:
+            self.state.error = f"{failure_reason} (teardown completed to cost-zero)"
+            self._emit_phase(
+                "deploy",
+                "failed",
+                self.state.error,
+                detail="teardown_completed",
+            )
+        else:
+            tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-600:]
+            self.state.error = f"{failure_reason} (teardown failed with exit {proc.returncode})"
+            self._emit_phase("deploy", "failed", self.state.error, detail=tail)
+
     @listen("do_validation_crew")
     def run_validation_crew(self) -> str:
         """lab_monitor (deploy + root-cause diagnosis with bounded remediation loop) -> lab_validator."""
@@ -781,10 +875,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                     )
                 self.state.monitor_diagnosis = diag.model_dump(mode="json")
             except Exception as exc:  # noqa: BLE001
-                self.state.status = "failed"
-                self.state.error = f"lab_monitor crashed: {exc}"
-                self._emit_phase("deploy", "failed", self.state.error)
-                return "done"
+                return self._fail_deploy(f"lab_monitor crashed: {exc}")
 
             if diag.deployed_ok:
                 self._save_checkpoint("deploy")
@@ -830,31 +921,19 @@ class BuildLabFlow(Flow[BuildFlowState]):
                             f"Restarting deploy for {self._lab_id} after timeout (approved by {retry_decision.by})...",
                         )
                         continue
-                    self.state.status = "failed"
-                    self.state.error = (
+                    return self._fail_deploy(
                         f"deploy timed out and restart denied by {retry_decision.by}: {diag.root_cause}"
                     )
-                    self._emit_phase("deploy", "failed", self.state.error)
-                    return "done"
 
-                self.state.status = "failed"
-                self.state.error = f"deploy timed out ({diag.failed_phase or 'deploy'}): {diag.root_cause}"
-                self._emit_phase("deploy", "failed", self.state.error)
-                return "done"
+                return self._fail_deploy(f"deploy timed out ({diag.failed_phase or 'deploy'}): {diag.root_cause}")
 
             if diag.failure_category == "translator_error":
-                self.state.status = "failed"
-                self.state.error = f"translator_error ({diag.failed_phase}): {diag.root_cause}"
-                self._emit_phase("deploy", "failed", self.state.error)
-                return "done"
+                return self._fail_deploy(f"translator_error ({diag.failed_phase}): {diag.root_cause}")
 
             if self.state.monitor_attempt > self.state.max_monitor_retries:
-                self.state.status = "failed"
-                self.state.error = (
+                return self._fail_deploy(
                     f"{diag.failure_category} persisted after {self.state.monitor_attempt} attempt(s): {diag.root_cause}"
                 )
-                self._emit_phase("deploy", "failed", self.state.error)
-                return "done"
 
             # Bounded automated remediation loop -> fix spec or vuln primitives, then re-translate
             self.state.fix_context = json.dumps(diag.model_dump(mode="json"))
@@ -869,14 +948,10 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 elif diag.failure_category == "vulnerability_error":
                     self._run_vuln_creator()
             except Exception as exc:  # noqa: BLE001
-                self.state.status = "failed"
-                self.state.error = f"remediation ({diag.failure_category}) failed: {exc}"
-                self._emit_phase("deploy", "failed", self.state.error)
-                return "done"
+                return self._fail_deploy(f"remediation ({diag.failure_category}) failed: {exc}")
 
             if not self._run_pure_translator():
-                self._emit_phase("deploy", "failed", self.state.error)
-                return "done"
+                return self._fail_deploy(self.state.error or "translator failed during deploy remediation")
 
         return self._run_validation_phase()
 

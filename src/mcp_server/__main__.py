@@ -13,7 +13,7 @@ from mcp_server.server import mcp
 
 def main() -> None:
     configure_logging("INFO")
-    mcp.run(transport="stdio", show_banner=False)
+    mcp.run(transport="stdio")
 
 
 if __name__ == "__main__":

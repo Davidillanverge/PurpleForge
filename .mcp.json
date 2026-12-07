@@ -16,7 +16,7 @@
       "command": "bash",
       "args": [
         "-c",
-        "PYTHONPATH=src:scripts exec .venv/bin/python -m mcp_server"
+        "export PYTHONPATH=src:scripts; for py in .venv-crew/bin/python .venv/bin/python python3.13 python3.12 python3; do command -v \"$py\" >/dev/null 2>&1 && \"$py\" -c 'import mcp.server.fastmcp' 2>/dev/null && exec \"$py\" -m mcp_server; done; echo 'PurpleForge MCP requires Python 3.12/3.13 with pip install -e \".[app,mcp]\" -c constraints.txt' >&2; exit 1"
       ]
     }
   }

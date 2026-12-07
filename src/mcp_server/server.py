@@ -14,7 +14,7 @@ in the shared table; a human decides it in the dashboard/API (actor ``user:…``
 
 from __future__ import annotations
 
-from fastmcp import FastMCP
+from mcp.server.fastmcp import FastMCP
 
 from agents.definitions import load_agent_definition
 from core.policies import Mode
@@ -25,7 +25,7 @@ from mcp_server.context import get_context
 mcp = FastMCP(
     "purpleforge",
     instructions=(
-        "PurpleForge builds isolated purple-team Active Directory labs from specs/<lab>.yml. "
+        "PurpleForge builds isolated purple-team Active Directory labs from generated/<lab>/spec.yml. "
         "Use the lab_* tools for every lab operation so the lab state machine, the deterministic "
         "forge gates and the human approval gate apply. NEVER run `forge deploy`, `forge teardown`, "
         "`terraform apply/destroy` or cloud CLIs that change resources through your shell: use "
@@ -41,7 +41,7 @@ def _err(exc: Exception) -> str:
 # --------------------------------------------------------------------------- read
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_list() -> str:
     """List every lab with its state, cloud, spec and tokens consumed by agents."""
     return await _lab_list_text()
@@ -62,7 +62,7 @@ async def _lab_list_text() -> str:
     return "\n".join(rows)
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_status(lab: str) -> str:
     """State, spec, recent timeline, runs (engine or MCP), pending approvals and the next step for a lab."""
     return await _lab_status_text(lab)
@@ -115,11 +115,11 @@ def _next_step(state: str) -> str:
         "validated": "lab_teardown when done (cost!)",
         "destroying": "wait — check lab_status / the dashboard",
         "destroyed": "lab_design_start to redesign, or leave it",
-        "failed": "lab_teardown — the only way out of failed (resources may remain)",
+        "failed": "lab_teardown (to destroy partial resources) or lab_design_start / resume from a saved checkpoint",
     }.get(state, "see the dashboard")
 
 
-@mcp.tool
+@mcp.tool()
 async def approvals_pending() -> str:
     """Pending human approvals (decided by a human in the dashboard, never by you)."""
     ctx = await get_context()
@@ -135,9 +135,9 @@ async def approvals_pending() -> str:
 # --------------------------------------------------------------------------- deterministic
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_create(name: str, description: str = "", spec_path: str | None = None) -> str:
-    """Create a lab. Lowercase name (letters, digits, '-'). If specs/<name>.yml exists it is
+    """Create a lab. Lowercase name (letters, digits, '-'). If generated/<name>/spec.yml exists it is
     picked up and the lab starts DESIGNED; otherwise it starts as a DRAFT. The description is
     what the designer will build."""
     ctx = await get_context()
@@ -148,7 +148,7 @@ async def lab_create(name: str, description: str = "", spec_path: str | None = N
     return f"Lab {lab.name} created in state {lab.state.value}. Dashboard: {ctx.mcp.dashboard_url}/labs/{lab.id}"
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_check(lab: str) -> str:
     """`forge check`: validate a LabSpec v2 spec. Writes nothing, changes no state."""
     ctx = await get_context()
@@ -159,7 +159,7 @@ async def lab_check(lab: str) -> str:
     return ("OK" if out.ok else "FAILED") + "\n" + out.steps[0].output
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_compile(lab: str) -> str:
     """`forge generate` + `forge guardrail` (deterministic). DESIGNED → COMPILED → READY on a PASS.
     Recompiling drops any approval. READY then needs a HUMAN approval in the dashboard."""
@@ -172,7 +172,7 @@ async def lab_compile(lab: str) -> str:
     return f"Lab {obj.name} is now {obj.state.value}.\n\n{body}"
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_generate(lab: str) -> str:
     """`forge generate`: Terraform + Ansible + lifecycle scripts into generated/<lab>/. Cloud-free,
     deterministic, changes no state. generated/ contains lab secrets — don't paste them anywhere."""
@@ -189,7 +189,7 @@ async def lab_generate(lab: str) -> str:
 # --------------------------------------------------------------------------- design
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_design_start(lab: str, request: str = "") -> str:
     """Start designing a lab (DRAFT/DESIGNED/… → DESIGNING). Returns the exact task: which spec
     file to write with your own file tools, the schema to follow and the checks to pass.
@@ -202,7 +202,7 @@ async def lab_design_start(lab: str, request: str = "") -> str:
     return f"Design run {run.id} started.\n\n{task}\n\nWhen the spec is written, call lab_design_finish('{lab}')."
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_design_finish(lab: str) -> str:
     """Close the design: forge checks the spec on disk and decides the state (DESIGNED, or back
     to DRAFT if no valid spec exists). Your own judgement of the spec doesn't count."""
@@ -217,7 +217,7 @@ async def lab_design_finish(lab: str) -> str:
 # --------------------------------------------------------------------------- gated / long-running
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_deploy(lab: str) -> str:
     """Deploy an APPROVED lab. Runs `forge generate`, then requests a HUMAN approval for
     `forge deploy` and returns immediately. After approval the deploy runs in the background
@@ -234,7 +234,7 @@ async def lab_deploy(lab: str) -> str:
     )
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_teardown(lab: str) -> str:
     """Tear a lab down to cost-zero (`forge teardown --force` + verification). Requests a HUMAN
     approval and returns immediately; runs in the background after approval."""
@@ -249,7 +249,7 @@ async def lab_teardown(lab: str) -> str:
     )
 
 
-@mcp.tool
+@mcp.tool()
 async def lab_validate(lab: str) -> str:
     """Validate a DEPLOYED lab: 3-level `forge validate <spec>` over the tunnel, in the background.
     VALIDATED only if forge exits 0. Follow it with lab_status; then write lab-report.md as the
@@ -286,7 +286,7 @@ The instructions below were written for the PurpleForge agents; apply them like 
 
 - Lab operations go through the MCP tools: lab_status, lab_create, lab_design_start / lab_design_finish,
   lab_check, lab_compile, lab_generate, lab_deploy, lab_teardown, lab_validate, approvals_pending.
-- You may read the repo and write the spec (`specs/<lab>.yml`) / catalog files with your own file tools.
+- You may read the repo and write the spec (`generated/<lab>/spec.yml`) / catalog files with your own file tools.
 - NEVER run `forge deploy|teardown|destroy|reset`, `terraform apply|destroy` or resource-changing cloud
   CLIs from your shell — use lab_deploy / lab_teardown: they enforce the guardrail, the spec lock and a
   HUMAN approval in the dashboard, and record the lab state. You cannot approve anything yourself.
@@ -309,9 +309,9 @@ def _agent_prompt(agent: str, task: str) -> str:
     return f"{_PREAMBLE}{body}\n\n## Your task\n\n{task}\n"
 
 
-@mcp.prompt
+@mcp.prompt()
 def lab_designer(lab: str, request: str = "") -> str:
-    """Design a lab: natural-language request → specs/<lab>.yml (via lab_design_start / _finish)."""
+    """Design a lab: natural-language request → generated/<lab>/spec.yml (via lab_design_start / _finish)."""
     return _agent_prompt(
         "lab-designer",
         f"Design the lab `{lab}`{': ' + request if request else ''}. Create it with lab_create if it doesn't "
@@ -320,7 +320,7 @@ def lab_designer(lab: str, request: str = "") -> str:
     )
 
 
-@mcp.prompt
+@mcp.prompt()
 def deploy_operator(lab: str) -> str:
     """Deploy an approved lab (human approval required for the actual deploy)."""
     return _agent_prompt(
@@ -330,7 +330,7 @@ def deploy_operator(lab: str) -> str:
     )
 
 
-@mcp.prompt
+@mcp.prompt()
 def purple_validator(lab: str) -> str:
     """Validate a deployed lab (3-level: infra, config, scenario)."""
     return _agent_prompt(
