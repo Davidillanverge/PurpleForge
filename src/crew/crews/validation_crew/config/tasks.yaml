@@ -34,6 +34,9 @@ validate_laboratory:
     2. **Level 1 — Infrastructure & Services**:
        - Verify every host IP is reachable over WireGuard and every required service/port is listening
          (ADWS/LDAP 389, Kerberos 88, SMB 445, WinRM 5986, HTTP/IIS 80/443, SSH 22, Elastic Agent, Caldera).
+       - ALWAYS pass short timeouts to network commands (e.g. `nc -zv -w 3 ...`, `timeout 15 ...`,
+         `curl --max-time 10 ...`) so filtered/DROP ports never hang for minutes.
+       - Prefer `validation_probe` first (it runs WinRM PowerShell over HTTPS 5986 matching Ansible).
     3. **Level 2 — Configuration, AD & Hardening Verification**:
        - Verify Active Directory domain promotion, domain join (`PartOfDomain=True` on member servers),
          all declared OUs, groups, group memberships, SPNs, and ACLs (e.g. via `netexec`, `ldapsearch`,

@@ -157,9 +157,6 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
         )
 
     if probe.driver == "winrm_ps":
-        nxc = shutil.which("nxc") or shutil.which("netexec")
-        if not nxc:
-            return done("unable_to_verify", "nxc/netexec not installed on host")
         if not target_ip or not probe.command:
             return done("unable_to_verify", "winrm_ps requires target and command")
         secrets_file = lab_dir / "ansible" / "inventory" / "group_vars" / "all" / "secrets.yml"
@@ -167,6 +164,37 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
             return done("unable_to_verify", f"credentials not found at {secrets_file}")
         creds = json.loads(secrets_file.read_text(encoding="utf-8"))
         pw = creds.get("pf_ansible_password") or creds.get("pf_admin_password") or ""
+        # Prefer pywinrm over HTTPS 5986 (basic auth) — matches Ansible inventory settings
+        # and works reliably on both DCs and hardened Windows member servers.
+        try:
+            import winrm  # type: ignore[import-untyped]
+        except ImportError:
+            winrm = None
+        if winrm is not None:
+            try:
+                session = winrm.Session(
+                    f"https://{target_ip}:5986/wsman",
+                    auth=("ansible", pw),
+                    transport="basic",
+                    server_cert_validation="ignore",
+                    read_timeout_sec=50,
+                    operation_timeout_sec=40,
+                )
+                res = session.run_ps(probe.command)
+                stdout = (res.std_out or b"").decode("utf-8", errors="replace")
+                stderr = (res.std_err or b"").decode("utf-8", errors="replace")
+                out = (stdout + ("\n" + stderr if stderr else "")).strip()
+                if res.status_code != 0:
+                    return done("failed", f"winrm_ps exited {res.status_code}", raw=out, error=f"exit {res.status_code}")
+                if probe.expect_output_contains and probe.expect_output_contains not in out:
+                    return done("failed", f"expected output {probe.expect_output_contains!r} not found", raw=out)
+                return done("passed", "winrm_ps check matched", raw=out)
+            except Exception as exc:
+                return done("failed", f"winrm_ps HTTPS 5986 error: {exc}", error=str(exc))
+        # Fallback to nxc/netexec if pywinrm is not installed
+        nxc = shutil.which("nxc") or shutil.which("netexec")
+        if not nxc:
+            return done("unable_to_verify", "neither pywinrm nor nxc/netexec is installed on host")
         cmd = [nxc, "winrm", target_ip, "-u", "ansible", "-p", pw, "-X", probe.command]
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         out = (proc.stdout or "") + "\n" + (proc.stderr or "")
