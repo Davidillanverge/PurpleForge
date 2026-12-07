@@ -24,19 +24,22 @@
     - C:\setup\mssql\media
 
 - name: "mssql-install | render the unattended install config"
-  ansible.windows.win_template:
-    src: "{{ service_files_dir }}/mssql/sql_conf.ini.MSSQL_2019.j2"
+  ansible.windows.win_copy:
     dest: C:\setup\mssql\sql_conf.ini
-  vars:
-    sql_instance_name: MSSQLSERVER
-    SQLSVCACCOUNT: "NT AUTHORITY\\NETWORK SERVICE"
-    SQLSVCPASSWORD: ""
-    sa_password: "{{ mssql_baseline_sa_password }}"
-    # domain_username is already NETBIOS-qualified in the inventory (e.g.
-    # "CORP\Administrator") — don't re-prefix it. Also member-servers only
-    # carry member_domain, not domain (that's DC-only), so {{ domain }} was
-    # undefined here regardless.
-    SQLYSADMIN: "{{ domain_username }}"
+    content: |
+      [OPTIONS]
+      ACTION="Install"
+      FEATURES=SQLENGINE
+      INSTANCENAME="MSSQLSERVER"
+      INSTANCEID="MSSQLSERVER"
+      SQLSVCACCOUNT="NT AUTHORITY\NETWORK SERVICE"
+      SQLSYSADMINACCOUNTS="{{ domain_username }}"
+      ADDCURRENTUSERASSQLADMIN="True"
+      TCPENABLED="1"
+      NPENABLED="0"
+      BROWSERSVCSTARTUPTYPE="Automatic"
+      SQLSVCSTARTUPTYPE="Automatic"
+      UPDATEENABLED="False"
 
 - name: "mssql-install | enable strong crypto for .NET Framework (SSEI bootstrap needs TLS 1.2)"
   ansible.windows.win_regedit:
