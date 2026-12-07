@@ -111,18 +111,23 @@ bootstrap_state() {
 }
 
 pick_sizes() {
-  log "2. Machine types"
-  if [ -n "${PF_VM_SIZE:-}" ]; then
-    python3 -c '
-import json, sys
-roles = json.loads(sys.argv[1]); sz = sys.argv[2]
-print(json.dumps({"machine_type_overrides": {r: sz for r in roles}}, indent=2))
-' '{{ roles_json }}' "$PF_VM_SIZE" > "$TF_DIR/sizes.auto.tfvars.json"
-    echo "  PF_VM_SIZE override: $PF_VM_SIZE"
-  else
-    rm -f "$TF_DIR/sizes.auto.tfvars.json"
-    echo "  using default GCP machine types (e2-standard-2 Windows / e2-small Linux / e2-micro bastion)"
-  fi
+  log "2. Machine types + bastion SSH allow-list"
+  local sizes_file="$TF_DIR/sizes.auto.tfvars.json"
+  local MY_IP
+  MY_IP="$(curl -s https://api.ipify.org || true)"
+  [ -n "$MY_IP" ] || warn "could not detect your public IP; bastion SSH will be closed — set bastion_ssh_allowed_cidrs manually"
+
+  SIZE="${PF_VM_SIZE:-}" MY_IP="$MY_IP" ROLES_JSON='{{ roles_json }}' python3 - "$sizes_file" <<'PY'
+import json, os, sys
+size = os.environ.get("SIZE", "").strip()
+ip = os.environ.get("MY_IP", "").strip()
+roles = json.loads(os.environ["ROLES_JSON"])
+doc = {"bastion_ssh_allowed_cidrs": ([f"{ip}/32"] if ip else [])}
+if size:
+    doc["machine_type_overrides"] = {r: size for r in roles}
+open(sys.argv[1], "w").write(json.dumps(doc, indent=2) + "\n")
+PY
+  echo "  wrote $sizes_file (bastion SSH: ${MY_IP:-none}, machine type: ${PF_VM_SIZE:-per-role defaults})"
 }
 
 pick_images() {
