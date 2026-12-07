@@ -309,15 +309,14 @@ tf_apply() {
   log "3. terraform init + apply"
   terraform -chdir="$TF_DIR" init -backend-config=backend.hcl -input=false -reconfigure \
     || die "terraform init failed"
-  local tries=0 max=6 applog par="$PF_TF_PARALLELISM"
+  local tries=0 max=6 applog par="$PF_TF_PARALLELISM" refresh_flag="-refresh=false"
   applog="$(mktemp)"
-  # First attempt at high concurrency (-parallelism=$PF_TF_PARALLELISM). ARM's
-  # read-after-write lag can fail some creates under load; every RETRY therefore
-  # drops to -parallelism=$PF_TF_RETRY_PARALLELISM (default 1, the setting the
-  # runbook proved reliable). -refresh=false skips the slow per-resource GETs;
-  # retrying makes real progress (created resources persist) — it is not spinning.
-  until terraform -chdir="$TF_DIR" apply -auto-approve -input=false -refresh=false -parallelism="$par" 2>&1 | tee "$applog"; do
+  # First attempt at high concurrency (-parallelism=$PF_TF_PARALLELISM, -refresh=false).
+  # Every retry drops parallelism AND re-enables state refresh so out-of-band RG deletes
+  # (ResourceGroupNotFound) are reconciled cleanly instead of looping on stale state.
+  until terraform -chdir="$TF_DIR" apply -auto-approve -input=false $refresh_flag -parallelism="$par" 2>&1 | tee "$applog"; do
     tries=$((tries+1))
+    refresh_flag=""
     par="$PF_TF_RETRY_PARALLELISM"   # retries: low concurrency is what cures API lag/locks
     [ "$tries" -ge "$max" ] && { rm -f "$applog"; die "terraform apply still failing after $tries tries — see the error above (AZURE-DEPLOY-RUNBOOK.md step 4)"; }
     # Self-heal the recurring 'already exists' state drift: a resource that lives
