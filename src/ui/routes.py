@@ -498,7 +498,8 @@ async def resume_lab_creation(
     if not avail.get(phase):
         return flash_response(f"no saved checkpoint to resume from phase '{phase}'")
 
-    # On an already deployed/validated lab, dispatch validation/reporting to their dedicated agents
+    # On an already deployed/validated lab, dispatch validation/reporting to their dedicated agents,
+    # and allow re-running deploy idempotently via lab-creator (still behind human deploy approval).
     if lab.state in (LabState.DEPLOYED, LabState.VALIDATED):
         if phase == "validation":
             run = await runner.start(principal, "purple-validator", lab_id=lab.id)
@@ -506,9 +507,10 @@ async def resume_lab_creation(
         if phase == "reporting":
             run = await runner.start(principal, "report-writer", lab_id=lab.id, instructions="current_state")
             return hx_redirect(f"/labs/{lab.id}/create?run={run.id}")
-        return flash_response(
-            f"lab is in state '{lab.state.value}': you can only resume Validation or Reporting (or use Hot Modification)"
-        )
+        if phase != "deploy":
+            return flash_response(
+                f"lab is in state '{lab.state.value}': you can resume Deploy, Validation, or Reporting (or use Hot Modification)"
+            )
 
     ck = load_build_checkpoint(settings.repo_root, lab.name) or {}
     prof = ck.get("profile") if isinstance(ck.get("profile"), dict) else {}

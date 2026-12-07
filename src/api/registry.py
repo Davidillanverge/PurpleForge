@@ -816,6 +816,8 @@ CREATOR = AgentSpec(
             LabState.COMPILED,
             LabState.READY,
             LabState.APPROVED,
+            LabState.DEPLOYED,
+            LabState.VALIDATED,
             LabState.DESTROYED,
             LabState.FAILED,
         }
