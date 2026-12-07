@@ -95,12 +95,13 @@
     ansible_become_flags: logon_type=new_credentials logon_flags=netcredentials_only
 
 - name: "mssql-install | Firewall | allow MSSQL (TCP 1433) through the firewall"
-  ansible.windows.win_dsc:
-    resource_name: xFirewall
-    Name: "Access for MSSQL (TCP-In)"
-    Ensure: present
-    Enabled: True
-    # NOT "Domain": confirmed live that a freshly domain-joined Azure member-
+  community.windows.win_firewall_rule:
+    name: "Access for MSSQL (TCP-In)"
+    localport: 1433
+    protocol: tcp
+    direction: in
+    action: allow
+    # NOT "domain": confirmed live that a freshly domain-joined Azure member-
     # server's NIC can stay classified NetworkCategory=Public well after
     # domain-join (NLA misclassification, a known cloud-VM quirk) — a
     # Domain-only rule then silently never applies to real traffic even
@@ -108,11 +109,10 @@
     # Isolation is enforced at the NSG layer (deny-by-default, reachable
     # only from the management subnet) — the guest firewall being open on
     # all profiles doesn't weaken that.
-    Profile: "Domain, Private, Public"
-    Direction: "Inbound"
-    Localport: "1433"
-    Protocol: "TCP"
-    Description: "Opens the listener port for MSSQL"
+    profiles: [domain, private, public]
+    state: present
+    enabled: true
+    description: "Opens the listener port for MSSQL"
 
 - name: "mssql-install | be sure the MSSQLSERVER service is started"
   ansible.windows.win_service:

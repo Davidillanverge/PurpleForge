@@ -64,22 +64,22 @@
   # a deterministic 200 that does not depend on IIS's default welcome page.
 
 - name: "iis-install | Firewall | allow HTTP (TCP 80) through the firewall"
-  ansible.windows.win_dsc:
-    resource_name: xFirewall
-    Name: "Access for IIS HTTP (TCP-In)"
-    Ensure: present
-    Enabled: True
-    # NOT "Domain"-only: a freshly domain-joined cloud member-server's NIC can
+  community.windows.win_firewall_rule:
+    name: "Access for IIS HTTP (TCP-In)"
+    localport: 80
+    protocol: tcp
+    direction: in
+    action: allow
+    # NOT "domain"-only: a freshly domain-joined cloud member-server's NIC can
     # stay NetworkCategory=Public (NLA misclassification) so a Domain-only rule
     # silently never applies — same live finding as mssql-install.yml. Isolation
     # is enforced at the NSG/SG layer (deny-by-default, reachable only from the
     # management subnet), so opening the guest firewall on all profiles does not
     # weaken anything.
-    Profile: "Domain, Private, Public"
-    Direction: "Inbound"
-    Localport: "80"
-    Protocol: "TCP"
-    Description: "Opens the IIS HTTP listener port"
+    profiles: [domain, private, public]
+    state: present
+    enabled: true
+    description: "Opens the IIS HTTP listener port"
 
 - name: "iis-install | be sure the W3SVC (World Wide Web Publishing) service is started"
   ansible.windows.win_service:
