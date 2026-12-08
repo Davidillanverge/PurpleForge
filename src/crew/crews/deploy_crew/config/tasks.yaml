@@ -8,12 +8,23 @@ plan_laboratory_changes:
 
     Steps:
     1. Call `state_diff` on `{spec_rel}` and `list_primitives` / `get_primitive_schema` to
-       evaluate feasibility and identify exact atomic primitives needed.
+       evaluate feasibility and identify exact atomic primitives needed. Also read `{spec_rel}`
+       to get exact machine IDs, domain FQDNs, existing accounts, and SPNs.
     2. Assess whether the request is feasible (`feasible: true/false`), what conflicts or
        side effects it could cause (hardening controls, existing attack chains, VM downtime),
        and whether it is a `hot_only` change or requires `infra_and_config`.
-    3. Emit a structured `ChangePlan` with concrete ordered `steps` (using `primitive` +
-       `params` for hot changes), `expected_post_state`, and `required_post_validations`.
+       NOTE: If `state_diff` shows VMs unreachable only because the local WireGuard tunnel is
+       down while `terraform-outputs.json` exists, do NOT add a `terraform_apply` step — treat
+       the configuration change as `hot_only` (the operator/tunnel brings up WireGuard).
+    3. Emit a structured `ChangePlan` with concrete ordered `steps`, `expected_post_state`,
+       and `required_post_validations`.
+       STRICT REQUIREMENT for every `hot_change` step:
+       - `target` MUST be an exact machine ID from `{spec_rel}` (e.g. `avg-dc01`, `stk-sql01`).
+       - `primitive` MUST be a valid primitive ID from `list_primitives`.
+       - `params` MUST be a COMPLETE, non-empty JSON object containing EVERY required parameter
+         from `get_primitive_schema` with concrete values (exact domain FQDN, account/computer
+         name, SPN, or complete PowerShell/Bash `script` + `justification`). NEVER emit
+         `params: {}` or placeholder values for a `hot_change` step.
     4. NEVER execute any change yourself.
   expected_output: >
     A structured ChangePlan JSON stating feasibility, conflicts_and_risks, ordered steps,

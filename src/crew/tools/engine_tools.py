@@ -22,6 +22,7 @@ from core.events import EventEmitter, EventType
 from core.security import PathGuard, truncate
 from forge.artifacts import ArtifactResolutionError, ArtifactResolver
 from forge.config import HotChangeStep, generate_hot_change_playbook
+from forge.secrets import derive_secrets
 from forge.spec import SpecValidationError, parse_spec
 from forge.state import discover_actual_state, load_actual_state, reconcile_states
 from forge.translator import load_spec_unvalidated
@@ -280,9 +281,34 @@ class PFHotChangeTool(BaseTool):
 
         try:
             parsed = load_spec_unvalidated((self._repo_root / spec_path).resolve())
-            typed_steps = [HotChangeStep.model_validate(s) for s in steps]
+            typed_steps: list[HotChangeStep] = []
+            for idx, s in enumerate(steps, 1):
+                if isinstance(s, HotChangeStep):
+                    typed_steps.append(s)
+                    continue
+                if not isinstance(s, dict):
+                    raise ValueError(f"step #{idx} must be a dict, got {type(s).__name__}")
+                target_machine = str(s.get("target_machine") or s.get("target") or "").strip()
+                primitive = str(s.get("primitive") or "").strip()
+                if not target_machine:
+                    raise ValueError(f"step #{idx} missing required 'target_machine' (or 'target')")
+                if not primitive:
+                    raise ValueError(f"step #{idx} missing required 'primitive'")
+                typed_steps.append(
+                    HotChangeStep(
+                        id=str(s.get("id") or f"step-{idx}"),
+                        target_machine=target_machine,
+                        primitive=primitive,
+                        params=dict(s.get("params") or {}),
+                        rollback_params=dict(s["rollback_params"]) if s.get("rollback_params") is not None else None,
+                        description=str(s.get("description") or ""),
+                    )
+                )
             lab_dir = self._repo_root / "generated" / parsed.spec.metadata.id
-            apply_pb, rollback_pb = generate_hot_change_playbook(plan_id, typed_steps, parsed, lab_dir)
+            secrets = derive_secrets(parsed.spec)
+            apply_pb, rollback_pb = generate_hot_change_playbook(
+                plan_id, typed_steps, parsed, lab_dir, secrets=secrets
+            )
         except Exception as exc:  # noqa: BLE001
             msg = f"error compiling hot-change: {exc}"
             if self._emitter is not None:
@@ -293,12 +319,19 @@ class PFHotChangeTool(BaseTool):
                 )
             return msg
 
+        rel_apply = str(apply_pb.relative_to(self._repo_root))
+        rel_rollback = str(rollback_pb.relative_to(self._repo_root))
         out = json.dumps(
             {
                 "plan_id": plan_id,
-                "apply_playbook": str(apply_pb.relative_to(self._repo_root)),
-                "rollback_playbook": str(rollback_pb.relative_to(self._repo_root)),
+                "apply_playbook": rel_apply,
+                "rollback_playbook": rel_rollback,
                 "step_count": len(typed_steps),
+                "run_hint": (
+                    f"docker exec pf-ansible ansible-playbook "
+                    f"-i /repo/generated/{parsed.spec.metadata.id}/ansible/inventory.ini "
+                    f"/repo/{rel_apply}"
+                ),
             },
             indent=2,
         )
