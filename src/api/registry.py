@@ -418,11 +418,15 @@ def _prepare_manager(ctx: AgentContext) -> PreparedRun:
 async def _manager_outcome(ctx: OutcomeContext) -> Outcome:
     prev = ctx.previous_state if ctx.previous_state in (LabState.DEPLOYED, LabState.VALIDATED) else LabState.DEPLOYED
     if ctx.result is None:
-        return Outcome(LabState.FAILED, "lab-manager run crashed or was cancelled", error="modification failed")
-    if ctx.result.status is RunStatus.REFUSED:
-        return Outcome(prev, "modification plan denied by human approval gate — lab unchanged")
+        return Outcome(prev, "lab-manager run cancelled or interrupted — lab still deployed")
+    if ctx.result.status in (RunStatus.REFUSED, RunStatus.CANCELLED):
+        return Outcome(prev, "modification denied or cancelled — lab unchanged")
     if ctx.result.status is not RunStatus.COMPLETED:
-        return Outcome(LabState.FAILED, f"modification failed: {ctx.result.error}", error=ctx.result.error)
+        return Outcome(
+            LabState.DEPLOYED,
+            f"modification failed (lab still deployed): {ctx.result.error}",
+            error=ctx.result.error,
+        )
 
     val_file = ctx.repo_root / "generated" / ctx.lab.name / "validation-final.json"
     if val_file.is_file():
@@ -445,7 +449,7 @@ MANAGER = AgentSpec(
     prepare=_prepare_manager,
     allowed_states=frozenset({LabState.DEPLOYED, LabState.VALIDATED}),
     running_state=LabState.MODIFYING,
-    failure_state=LabState.FAILED,
+    failure_state=LabState.DEPLOYED,
     outcome=_manager_outcome,
     deploy_env=True,
 )
