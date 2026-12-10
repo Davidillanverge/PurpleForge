@@ -6,7 +6,7 @@ Strict security lanes enforced by tool construction (never by prompt alone):
    - ctf_designer:     read-only + allowlisted https web_fetch (no write, no shell, no cloud creds)
 2. architect_crew:
    - design_validator: read-only + list_primitives (evaluates defense vs vuln compatibility)
-   - spec_creator:     write confined ONLY to specs/<lab>.spec.* (no shell, no cloud creds)
+   - spec_creator:     list_primitives + get_primitive_schema + write confined ONLY to specs/<lab>.spec.* (no shell, no cloud creds)
    - vuln_creator:     list_primitives + get_primitive_schema + edit confined ONLY to specs/<lab>.spec.*
 3. validation_crew:
    - lab_monitor:      initial deploy (`generate`/`deploy` behind fail-closed ApprovalGate) + READONLY_BASH + read-only logs/forge
@@ -161,6 +161,8 @@ def spec_creator_tools(repo_root: Path, lab_id: str) -> list[BaseTool]:
         repo_root / f"generated/{lab_id}/spec.json",
     ]
     return [
+        PFListPrimitivesTool(repo_root),
+        PFGetPrimitiveSchemaTool(repo_root),
         PFFileReadTool(repo_root, [repo_root]),
         PFFileWriteTool(repo_root, writable),
         PFFileEditTool(repo_root, writable),

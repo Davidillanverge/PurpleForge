@@ -155,6 +155,11 @@ create_lab_specification:
     5. Write `generated/{lab_id}/spec.yml` via `write_file` (or `edit_file` if repairing specific fields from `fix_context`).
     6. Call `spec_schema_check` on `generated/{lab_id}/spec.yml` and fix EVERY reported error until it returns `schema_ok: true`.
     7. NEVER delete or empty `vulnerabilities`, `attack_chains`, `machines`, or `active_directory.principals` to satisfy `spec_schema_check` — always fix the invalid field in place while preserving the full scenario design.
+    8. If writing `custom_configs` on any machine, first call `list_primitives` to verify available
+       primitive names and `get_primitive_schema` for each primitive's exact parameter schema.
+       NEVER invent primitive names — only use primitives returned by `list_primitives`.
+       WinRM, DNS host entries, and similar OS plumbing are handled automatically by the platform
+       and do NOT need `custom_configs` entries.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.
