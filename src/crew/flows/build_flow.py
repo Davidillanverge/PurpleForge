@@ -850,12 +850,12 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 "deploy",
                 "failed",
                 self.state.error,
-                detail="teardown_completed",
+                extra_detail="teardown_completed",
             )
         else:
             tail = ((proc.stdout or "") + "\n" + (proc.stderr or "")).strip()[-600:]
             self.state.error = f"{failure_reason} (teardown failed with exit {proc.returncode})"
-            self._emit_phase("deploy", "failed", self.state.error, detail=tail)
+            self._emit_phase("deploy", "failed", self.state.error, extra_detail=tail)
 
     @listen("do_validation_crew")
     def run_validation_crew(self) -> str:
