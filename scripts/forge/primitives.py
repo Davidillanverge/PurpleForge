@@ -433,11 +433,17 @@ def _compile_configure_firewall(p: dict[str, Any], label: str, os_family: str, *
     raw_port = p.get("local_port") if p.get("local_port") is not None else (p.get("port") if p.get("port") is not None else p.get("localport"))
     port = str(raw_port).strip() if raw_port is not None else ""
     proto = str(p.get("protocol", "tcp"))
-    direction = str(p.get("direction", "in"))
-    action = str(p.get("action", "allow"))
+    proto = proto.lower()
+    direction = {"inbound": "in", "outbound": "out"}.get(str(p.get("direction", "in")).lower(), str(p.get("direction", "in")).lower())
+    action = str(p.get("action", "allow")).lower()
     state = str(p.get("state", "present"))
     remote = str(p.get("remote_ip") or supernet)
-    profiles = list(p.get("profiles") or ["domain", "private", "public"])
+    raw_profiles = p.get("profiles") or p.get("profile") or ["domain", "private", "public"]
+    if isinstance(raw_profiles, str):
+        raw_profiles = [s.strip() for s in raw_profiles.split(",")]
+    profiles = [s.lower() for s in raw_profiles]
+    if "all" in profiles or "any" in profiles:
+        profiles = ["domain", "private", "public"]
     if os_family == "windows":
         rule_args: dict[str, Any] = {
             "name": name, "direction": direction, "action": action, "protocol": proto,
