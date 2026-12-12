@@ -1184,8 +1184,6 @@ async def agents_page(request: Request, session: SessionDep, principal: UIPrinci
     provider_names = [p.name for p in providers_list]
     raw = await repo.list_agent_provider_mappings(session, principal.tenant)
     mappings = {m.agent_name: m for m in raw}
-    int_configs = await repo.list_integration_configs(session, principal.tenant)
-    agent_rows = integrations.status(int_configs, catalog=integrations.AGENT_INTEGRATIONS)
     return render(
         request,
         "agents.html",
@@ -1195,8 +1193,6 @@ async def agents_page(request: Request, session: SessionDep, principal: UIPrinci
         providers=providers_list,
         provider_names=provider_names,
         mappings=mappings,
-        agent_rows=agent_rows,
-        cipher_ready=request.app.state.cipher is not None,
     )
 
 
