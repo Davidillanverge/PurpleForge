@@ -37,7 +37,8 @@ create_lab_specification:
     Design validation adjustments / schema or monitor fix context (if any):
     {fix_context}
 
-    EXACT LabSpecV2 YAML SKELETON (ONLY use these field names — extra fields are FORBIDDEN):
+    EXACT LabSpecV2 YAML SKELETON (ONLY these top-level keys are allowed — any extra key
+    such as `flags` or `validation_criteria` will FAIL schema validation):
     ```yaml
     schema_version: "2.0"
     metadata:
@@ -143,6 +144,12 @@ create_lab_specification:
     ```
 
     MANDATORY rules:
+    0. The ONLY allowed top-level keys are: `schema_version`, `metadata`, `network`,
+       `active_directory`, `machines`, `artifacts`, `defense`, `vulnerabilities`, `attack_chains`,
+       `validation_criteria`. NEVER add `flags`, `users`, `groups`, or any other top-level key.
+       `validation_criteria` is a dict with keys `infrastructure`, `configuration`, `scenario`
+       (each a list of probes) — NEVER write it as a bare list `[]`.
+       `flags` belong INSIDE `attack_chains[].flags`, never at the top level.
     1. Keep `generated/{lab_id}/spec.yml` CONCISE (~150-260 lines). Do NOT embed huge inline scripts; use atomic primitives in `vulnerabilities[].steps`.
     2. Use single-quoted strings or escaped `\\` for Windows paths / `DOMAIN\\user`.
     3. Keep the spec 100% independent of Terraform, Ansible, and cloud providers.
@@ -160,6 +167,12 @@ create_lab_specification:
        NEVER invent primitive names — only use primitives returned by `list_primitives`.
        WinRM, DNS host entries, and similar OS plumbing are handled automatically by the platform
        and do NOT need `custom_configs` entries.
+    9. **Infra-only labs (no CTFDesign)**: When `ctf_design` is empty/null, write
+       `vulnerabilities: []` and `attack_chains: []`. Omit `active_directory` unless the
+       InfraDesign explicitly includes domain controllers. Do NOT invent services, artifacts,
+       or custom_configs for tools that the deployment profile already provisions (Elastic,
+       Caldera, MDE, WireGuard are deployed by the platform from profile settings, not from
+       the spec).
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.
@@ -179,9 +192,10 @@ create_primitive_vulnerabilities:
     MANDATORY rules:
     1. First call `read_file` on `generated/{lab_id}/spec.yml` to inspect the existing valid `LabSpecV2` document.
     2. PRESERVE all existing top-level sections (`schema_version`, `metadata`, `network`,
-       `active_directory`, `machines`, `artifacts`, `defense`, `attack_chains`, `flags`,
-       `validation_criteria`) verbatim — NEVER replace the file with a different schema or
-       remove `metadata`, `network`, or `machines`.
+       `active_directory`, `machines`, `artifacts`, `defense`, `vulnerabilities`,
+       `attack_chains`, `validation_criteria`) verbatim — NEVER replace the file with a
+       different schema or remove `metadata`, `network`, or `machines`. Do NOT add `flags`
+       as a top-level key (flags belong inside `attack_chains[].flags`).
     3. Call `list_primitives` and `get_primitive_schema` to verify exact primitive names and
        parameter schemas for the target OS families (Windows/Linux).
     4. For each entry in `vulnerabilities:` (using exact LabSpecV2 fields: `id`, `targets`,

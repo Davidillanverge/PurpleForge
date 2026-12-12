@@ -21,7 +21,7 @@ spec_creator:
     Consolidate `InfraDesign`, `CTFDesign`, and `design_validator`'s adjustments into a
     clean, provider-independent LabSpec v2 file at `generated/{lab_id}/spec.yml`. Ensure all
     networks, segments, AD domains/OUs/users/groups, machines, services, artifacts, defense
-    settings, attack chains, flags, and validation criteria are complete and consistent.
+    settings, vulnerabilities, and attack chains are complete and consistent.
   backstory: >
     You are a systems specification architect. You materialize validated laboratory designs
     into versioned, machine-readable YAML completely decoupled from Terraform, Ansible, and
