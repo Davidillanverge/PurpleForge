@@ -26,7 +26,7 @@ from db.states import ProviderKind
 #: CLI providers: default binary + fixed extra args (the prompt always goes after ``-p``).
 #: In the UI, ``base_url`` overrides the binary path.
 CLI_COMMANDS: dict[ProviderKind, tuple[str, list[str]]] = {
-    ProviderKind.CLAUDE_CODE: ("claude", ["--tools", ""]),  # pure LLM: no built-in tools
+    ProviderKind.CLAUDE_CODE: ("claude", ["--tools", "", "--strict-mcp-config"]),  # pure LLM: no built-in or user MCP tools
     ProviderKind.COPILOT: ("copilot", ["-s"]),  # -s: print only the answer
     ProviderKind.ANTIGRAVITY: ("agy", []),
 }

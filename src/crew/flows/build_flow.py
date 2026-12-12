@@ -37,6 +37,7 @@ from core.checkpoints import BUILD_PHASES, BuildPhase, load_build_checkpoint, sa
 from core.events import EventEmitter, EventType
 from crew.agents.report_writer import generate_report
 from crew.crews.architect_crew import ArchitectCrew
+from crew.text_authoring import author_spec, is_text_llm
 from crew.crews.design_crew.design_crew import DesignCrew
 from crew.crews.validation_crew import ValidationCrew
 from crew.tools.engine_tools import format_schema_errors
@@ -506,6 +507,25 @@ class BuildLabFlow(Flow[BuildFlowState]):
             res = self._spec_creator_runner(
                 self.state.infra_design or {}, self.state.ctf_design or {}, self.state.fix_context
             )
+        elif is_text_llm(self._agent_llms.get("spec_creator", self._llm)):
+            res = SpecCreationResult(
+                **self._kickoff_with_transient_retry(
+                    lambda: author_spec(
+                        self._agent_llms.get("spec_creator", self._llm),
+                        self._repo_root,
+                        self._lab_id,
+                        "create_lab_specification",
+                        {
+                            "infra_design": json.dumps(self.state.infra_design or {}),
+                            "ctf_design": json.dumps(self.state.ctf_design or {}),
+                            "fix_context": self.state.fix_context or "none",
+                        },
+                        spec_rel=f"generated/{self._lab_id}/spec.yml",
+                    ),
+                    phase="architecture",
+                    crew_agent="spec_creator",
+                )
+            )
         else:
             out = self._kickoff_with_transient_retry(
                 lambda: ArchitectCrew(
@@ -548,6 +568,24 @@ class BuildLabFlow(Flow[BuildFlowState]):
         )
         if self._vuln_creator_runner is not None:
             res = self._vuln_creator_runner(self.state.ctf_design or {}, self.state.fix_context)
+        elif is_text_llm(self._agent_llms.get("vuln_creator", self._llm)):
+            res = VulnCreationResult(
+                **self._kickoff_with_transient_retry(
+                    lambda: author_spec(
+                        self._agent_llms.get("vuln_creator", self._llm),
+                        self._repo_root,
+                        self._lab_id,
+                        "create_primitive_vulnerabilities",
+                        {
+                            "ctf_design": json.dumps(self.state.ctf_design or {}),
+                            "fix_context": self.state.fix_context or "none",
+                        },
+                        spec_rel=self.state.spec_path,
+                    ),
+                    phase="architecture",
+                    crew_agent="vuln_creator",
+                )
+            )
         else:
             out = self._kickoff_with_transient_retry(
                 lambda: ArchitectCrew(
