@@ -4,7 +4,7 @@ A run's effect on its lab is decided by a deterministic **outcome** computed fro
 what actually happened (the persisted tool calls/results, approvals, and files on
 disk) — never from the agent's own claim of success.
 
-This registry wires the redesigned CrewAI Flows + Crews (DesignFlow, DeployFlow,
+This registry wires the CrewAI Flows + Crews (BuildLabFlow, OperateLabFlow,
 lab-manager, report-writer) into the existing FastAPI/DB/FSM/SSE/Approval plumbing,
 while keeping CLI brains (claude-subscription, copilot-subscription) operational.
 """
@@ -176,7 +176,7 @@ def _status_from_flow(state_status: str) -> RunStatus:
     return RunStatus.FAILED
 
 
-# --------------------------------------------------------------------------- lab-designer (DesignFlow)
+# --------------------------------------------------------------------------- lab-designer (BuildLabFlow)
 
 
 def _prepare_designer(ctx: AgentContext) -> PreparedRun:
@@ -236,7 +236,7 @@ async def _designer_outcome(ctx: OutcomeContext) -> Outcome:
             lab.spec_path = rel
             return Outcome(
                 LabState.DESIGNED,
-                f"DesignFlow wrote valid LabSpec v2 {rel} (hash {parsed.spec_hash[:10]})",
+                f"BuildLabFlow wrote valid LabSpec v2 {rel} (hash {parsed.spec_hash[:10]})",
             )
     back = LabState.DESIGNED if lab.spec_path else LabState.DRAFT
     return Outcome(back, f"lab-designer produced no LabSpec v2 at generated/{lab.name}/spec.yml", error="spec not found")
@@ -263,7 +263,7 @@ DESIGNER = AgentSpec(
 )
 
 
-# --------------------------------------------------------------------------- deploy-operator (DeployFlow)
+# --------------------------------------------------------------------------- deploy-operator (OperateLabFlow)
 
 
 def _prepare_deploy(mode: str) -> Callable[[AgentContext], PreparedRun]:
@@ -316,7 +316,7 @@ def _prepare_deploy(mode: str) -> Callable[[AgentContext], PreparedRun]:
 
 
 async def _deploy_outcome(ctx: OutcomeContext) -> Outcome:
-    # Check both forge tool events AND DeployFlow actual-state evidence
+    # Check both forge tool events AND OperateLabFlow actual-state evidence
     out = deploy_outcome(ctx.events, ctx.result.error if ctx.result else None)
     if out.target is LabState.DEPLOYED:
         return out
@@ -325,7 +325,7 @@ async def _deploy_outcome(ctx: OutcomeContext) -> Outcome:
         try:
             snap = json.loads(actual_file.read_text(encoding="utf-8"))
             if snap.get("deployed") is True:
-                return Outcome(LabState.DEPLOYED, "DeployFlow deployed and verified actual-state.json")
+                return Outcome(LabState.DEPLOYED, "OperateLabFlow deployed and verified actual-state.json")
         except (OSError, ValueError):
             pass
     return out
@@ -340,7 +340,7 @@ async def _teardown_outcome(ctx: OutcomeContext) -> Outcome:
         try:
             snap = json.loads(actual_file.read_text(encoding="utf-8"))
             if snap.get("deployed") is False:
-                return Outcome(LabState.DESTROYED, "DeployFlow teardown confirmed deployed=false")
+                return Outcome(LabState.DESTROYED, "OperateLabFlow teardown confirmed deployed=false")
         except (OSError, ValueError):
             pass
     return out
@@ -359,7 +359,7 @@ DEPLOYER = AgentSpec(
 
 TEARDOWN = AgentSpec(
     name="deploy-operator-teardown",
-    description="Tear a lab down to cost-zero via CrewAI DeployFlow (approval-gated)",
+    description="Tear a lab down to cost-zero via CrewAI OperateLabFlow (approval-gated)",
     prepare=_prepare_deploy("teardown"),
     allowed_states=frozenset({LabState.DEPLOYED, LabState.VALIDATED, LabState.STOPPED, LabState.FAILED}),
     running_state=LabState.DESTROYING,
@@ -445,7 +445,7 @@ async def _manager_outcome(ctx: OutcomeContext) -> Outcome:
 
 MANAGER = AgentSpec(
     name="lab-manager",
-    description="Plan & apply incremental hot/infra changes via CrewAI DeployFlow (reconciles Desired vs Actual state)",
+    description="Plan & apply incremental hot/infra changes via CrewAI OperateLabFlow (reconciles Desired vs Actual state)",
     prepare=_prepare_manager,
     allowed_states=frozenset({LabState.DEPLOYED, LabState.VALIDATED}),
     running_state=LabState.MODIFYING,

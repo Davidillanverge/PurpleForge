@@ -13,7 +13,7 @@ import yaml
 from _appkit import ALICE, wait_for
 
 from api.registry import default_registry
-from crew.flows import DeployFlow, DesignFlow
+from crew.flows import BuildLabFlow, OperateLabFlow
 from crew.schemas import (
     ChangePlan,
     ChangeStep,
@@ -212,7 +212,7 @@ async def test_design_flow_via_api_uses_tenant_db_llm_and_emits_events(crew_clie
             rel = _write_v2_spec(root, name)
             return SpecCreationResult(lab_id=name, spec_path=rel, summary="designed via crew")
 
-        flow = DesignFlow(
+        flow = BuildLabFlow(
             root,
             name,
             request,
@@ -240,7 +240,7 @@ async def test_design_flow_via_api_uses_tenant_db_llm_and_emits_events(crew_clie
 
     await crew_client.app.state.runner.wait(run_id)
 
-    # Tenant DB ProviderConfig was decrypted and passed into DesignFlow!
+    # Tenant DB ProviderConfig was decrypted and passed into BuildLabFlow!
     assert seen_llm["llm"] is not None
     assert seen_llm["llm"].provider == "anthropic"
     assert seen_llm["llm"].api_key == "sk-ant-tenant-secret-123"
@@ -329,7 +329,7 @@ async def test_lab_manager_hot_change_with_human_approval_gate_end_to_end(crew_c
                 summary="hot change applied",
             )
 
-        flow = DeployFlow(
+        flow = OperateLabFlow(
             root,
             spec_path,
             change_request=change_request,
