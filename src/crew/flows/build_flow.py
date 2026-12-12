@@ -524,11 +524,14 @@ class BuildLabFlow(Flow[BuildFlowState]):
         self.state.vuln_result = res.model_dump(mode="json")
 
     def _sync_profile_telemetry_and_bas(self, spec_file: Path) -> None:
-        """Auto-enable telemetry (Elastic/MDE/WARP) and BAS (Caldera) from prompt or spec."""
+        """Declaratively derive telemetry/BAS from the user request + spec.
+
+        Rebuilds ``telemetry`` and ``bas`` from scratch each time so stale
+        entries from earlier runs or checkpoints don't persist.
+        """
         corpus_parts = [self._request or ""]
         try:
             raw_spec = spec_file.read_text(encoding="utf-8")
-            # Only inspect metadata/defense/services text (not mitigation prose)
             import yaml as _yaml
 
             doc = _yaml.safe_load(raw_spec) or {}
@@ -547,27 +550,19 @@ class BuildLabFlow(Flow[BuildFlowState]):
             pass
 
         text = " ".join(corpus_parts).lower()
-        tel = dict(self._profile.telemetry or {})
-        bas = dict(self._profile.bas or {})
-        changed = False
+        tel: dict[str, Any] = {}
+        bas: dict[str, Any] = {}
 
-        if ("elastic" in text or "fleet" in text) and "siem" not in tel and not (
-            isinstance(tel.get("edr"), dict) and tel["edr"].get("provider") == "elastic"
-        ):
+        if "elastic" in text or "fleet" in text:
             tel["siem"] = {"provider": "elastic", "enabled": True}
-            changed = True
-        if ("defender for endpoint" in text or "microsoft-defender" in text or " mde" in text) and "edr" not in tel:
+        if "defender for endpoint" in text or "microsoft-defender" in text or " mde" in text:
             tel["edr"] = {"provider": "microsoft-defender", "enabled": True}
-            changed = True
-        if ("cloudflare warp" in text or "warp" in text) and "swg" not in tel:
+        if "cloudflare warp" in text or "warp" in text:
             tel["swg"] = {"provider": "cloudflare", "enabled": True}
-            changed = True
-        if ("caldera" in text or "sandcat" in text) and "caldera" not in bas:
+        if "caldera" in text or "sandcat" in text:
             bas["caldera"] = {"enabled": True}
-            changed = True
 
-        if changed:
-            self._profile = self._profile.model_copy(update={"telemetry": tel, "bas": bas})
+        self._profile = self._profile.model_copy(update={"telemetry": tel or None, "bas": bas or None})
 
     def _merge_missing_vulns_from_result(self, spec_file: Path) -> None:
         """If vuln_creator returned vulnerabilities in JSON but left spec.yml empty, merge them."""

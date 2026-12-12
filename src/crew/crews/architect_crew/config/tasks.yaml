@@ -104,6 +104,7 @@ create_lab_specification:
         baseline: baseline-controls
         apply_to: all
         controls: {{ laps: true, smb_signing: enable, ldap_signing: enable }}
+      edr: []                       # ONLY host-local products (defender-av, sysmon); Elastic/MDE/Caldera come from the deploy profile, NOT here
     vulnerabilities:
       - id: vuln-1
         name: "..."
@@ -173,6 +174,14 @@ create_lab_specification:
        or custom_configs for tools that the deployment profile already provisions (Elastic,
        Caldera, MDE, WireGuard are deployed by the platform from profile settings, not from
        the spec).
+    10. **`defense.edr` vs platform telemetry**: The `defense.edr` list is ONLY for
+       host-local security products baked into the spec (e.g. `defender-av`, `sysmon`).
+       Use short machine-readable slugs for `product` — NEVER human-readable names like
+       "Microsoft Defender for Endpoint" or "Elastic Security".
+       Elastic Agent, MDE telemetry, Caldera agent, and Cloudflare WARP are provisioned
+       automatically by the platform from deployment-profile settings — do NOT add them
+       to `defense.edr`. If the lab request mentions Elastic or Caldera, those belong in
+       the deployment profile, not in the spec's `defense` section.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.
