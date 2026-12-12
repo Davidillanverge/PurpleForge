@@ -168,6 +168,9 @@ create_lab_specification:
        NEVER invent primitive names — only use primitives returned by `list_primitives`.
        WinRM, DNS host entries, and similar OS plumbing are handled automatically by the platform
        and do NOT need `custom_configs` entries.
+       NEVER write an `exec_script` that touches WinRM/WSMan, PSRemoting (`Enable-/Disable-PSRemoting`),
+       `winrm set`, or the host firewall policy (`netsh advfirewall set allprofiles`): it cuts Ansible off
+       mid-deploy and `spec_schema_check` rejects it. Hardening belongs in `defense.*`, not custom scripts.
     9. **Infra-only labs (no CTFDesign)**: When `ctf_design` is empty/null, write
        `vulnerabilities: []` and `attack_chains: []`. Omit `active_directory` unless the
        InfraDesign explicitly includes domain controllers. Do NOT invent services, artifacts,

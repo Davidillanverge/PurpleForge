@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -41,6 +42,25 @@ class SpecValidationError(SpecError):
     def __init__(self, errors: list[str]) -> None:
         self.errors = errors
         super().__init__("LabSpec v2 validation failed:\n  - " + "\n  - ".join(errors))
+
+
+# Scripts that reconfigure WinRM or the host firewall policy cut Ansible off mid-deploy (the platform owns
+# that plumbing: WinRM HTTPS + Basic, RDP and firewall rules are set at first boot).
+_CONTROL_PLANE_SCRIPT = re.compile(
+    r"WSMan:|Disable-PSRemoting|\bwinrm\s+(set|delete|quickconfig)|Disable-NetFirewall|advfirewall\s+set\s+allprofiles",
+    re.IGNORECASE,
+)
+
+
+def _check_control_plane_script(errors: list[str], where: str, step: Any) -> None:
+    if step.primitive != "exec_script":
+        return
+    script = str((step.params or {}).get("script", ""))
+    if _CONTROL_PLANE_SCRIPT.search(script):
+        errors.append(
+            f"{where}: exec_script must not change WinRM/WSMan, PSRemoting or the host firewall policy "
+            "(the platform manages them; doing so locks Ansible out) — remove it"
+        )
 
 
 def load_raw_spec(source: Path | str | dict[str, Any]) -> dict[str, Any]:
@@ -122,6 +142,13 @@ def _validate_semantics(spec: LabSpecV2, errors: list[str]) -> None:
     for m in spec.machines:
         if m.domain and m.domain not in domain_fqdns:
             errors.append(f"machine '{m.id}' references unknown AD domain '{m.domain}'")
+
+    for m in spec.machines:
+        for step in m.custom_configs:
+            _check_control_plane_script(errors, f"machine '{m.id}' custom_configs", step)
+    for v in spec.vulnerabilities:
+        for step in v.steps:
+            _check_control_plane_script(errors, f"vulnerability '{v.id}'", step)
 
     for v in spec.vulnerabilities:
         if v.id in vuln_ids:
