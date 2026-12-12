@@ -108,15 +108,22 @@ def _segment_map(parsed: ParsedSpec, *, include_vlan: bool = False) -> dict[str,
     return out
 
 
+def _normalize_os_distro(distro: str) -> str:
+    """Strip spec-only edition suffixes (-dc, -std) that have no image-map key."""
+    import re
+    return re.sub(r"-(dc|std)$", "", distro)
+
+
 def _machine_payloads(
     parsed: ParsedSpec, profile: DeploymentProfile
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     windows: list[dict[str, Any]] = []
     linux: list[dict[str, Any]] = []
     for m in parsed.spec.machines:
-        img = profile.image_overrides.get(m.id) or profile.image_overrides.get(m.os.distro)
+        os_key = _normalize_os_distro(m.os.distro)
+        img = profile.image_overrides.get(m.id) or profile.image_overrides.get(os_key)
         size = profile.sizing_overrides.get(m.id) or profile.sizing_overrides.get(m.role)
-        base = {"name": m.id, "domain": m.segment, "role": m.role, "os": m.os.distro, "ip": parsed.resolved_ips[m.id]}
+        base = {"name": m.id, "domain": m.segment, "role": m.role, "os": os_key, "ip": parsed.resolved_ips[m.id]}
         if m.os.family == "windows":
             if profile.provider == "aws":
                 windows.append({**base, "image_id": img})
