@@ -13,14 +13,18 @@ from pydantic import AliasChoices, Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from llm import anthropic_provider, gemini_provider, ollama_provider, openai_provider
+from llm import antigravity_provider, claude_code_provider, copilot_provider
+from llm.antigravity_provider import AntigravityProvider
 from llm.anthropic_provider import AnthropicProvider
+from llm.claude_code_provider import ClaudeCodeProvider
+from llm.copilot_provider import CopilotProvider
 from llm.gemini_provider import GeminiProvider
 from llm.ollama_provider import OllamaProvider
 from llm.openai_provider import OpenAIProvider
 from llm.pool import FailoverCallback, LLMPool
 from llm.provider import LLMProvider
 
-KNOWN_PROVIDERS = ("anthropic", "openai", "gemini", "ollama")
+KNOWN_PROVIDERS = ("anthropic", "openai", "gemini", "ollama", "claude_code", "copilot", "antigravity")
 
 
 class LLMSettings(BaseSettings):
@@ -54,6 +58,18 @@ class LLMSettings(BaseSettings):
     ollama_model: str = ollama_provider.DEFAULT_MODEL
     ollama_timeout: float = 300.0
     ollama_num_ctx: int = ollama_provider.DEFAULT_NUM_CTX
+
+    claude_code_model: str = claude_code_provider.DEFAULT_MODEL
+    claude_code_timeout: float = claude_code_provider.DEFAULT_TIMEOUT
+    claude_code_bin: str | None = None
+
+    copilot_model: str = copilot_provider.DEFAULT_MODEL
+    copilot_timeout: float = copilot_provider.DEFAULT_TIMEOUT
+    copilot_bin: str | None = None
+
+    antigravity_model: str = antigravity_provider.DEFAULT_MODEL
+    antigravity_timeout: float = antigravity_provider.DEFAULT_TIMEOUT
+    antigravity_bin: str | None = None
 
     max_retries: int = 2
     backoff_base: float = 1.0
@@ -106,6 +122,24 @@ def build_provider(name: str, settings: LLMSettings) -> LLMProvider:
             timeout=settings.ollama_timeout,
             num_ctx=settings.ollama_num_ctx,
         )
+    if name == "claude_code":
+        return ClaudeCodeProvider(
+            model=settings.claude_code_model,
+            timeout=settings.claude_code_timeout,
+            claude_bin=settings.claude_code_bin,
+        )
+    if name == "copilot":
+        return CopilotProvider(
+            model=settings.copilot_model,
+            timeout=settings.copilot_timeout,
+            copilot_bin=settings.copilot_bin,
+        )
+    if name == "antigravity":
+        return AntigravityProvider(
+            model=settings.antigravity_model,
+            timeout=settings.antigravity_timeout,
+            gemini_bin=settings.antigravity_bin,
+        )
     raise ValueError(f"unknown LLM provider {name!r}")
 
 
@@ -119,7 +153,20 @@ def build_pool(settings: LLMSettings | None = None, *, on_failover: FailoverCall
         "openai": settings.openai_api_key,
         "gemini": settings.gemini_api_key,
     }
-    names = [n for n in settings.providers if n not in keyed or keyed[n]]
+    import shutil
+
+    cli_bins = {
+        "claude_code": settings.claude_code_bin or "claude",
+        "copilot": settings.copilot_bin or "copilot",
+        "antigravity": settings.antigravity_bin or "gemini",
+    }
+    skip = set()
+    for n in settings.providers:
+        if n in keyed and not keyed[n]:
+            skip.add(n)
+        elif n in cli_bins and not shutil.which(cli_bins[n]):
+            skip.add(n)
+    names = [n for n in settings.providers if n not in skip]
     if not names:
         raise ValueError(
             "no usable LLM provider: configure one in UI (/settings/providers) or set ANTHROPIC_API_KEY / OPENAI_API_KEY / GEMINI_API_KEY"
