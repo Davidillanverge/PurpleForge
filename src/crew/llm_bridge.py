@@ -97,6 +97,8 @@ def build_crew_llm_from_config(
         kwargs["base_url"] = cfg.base_url
     if cfg.timeout_seconds:
         kwargs["timeout"] = cfg.timeout_seconds
+    if cfg.context_window:
+        kwargs["context_window_size"] = cfg.context_window
 
     return ResolvedCrewLLM(provider=cfg.name, model=effective_model, llm=LLM(**kwargs))
 

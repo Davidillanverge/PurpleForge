@@ -1093,6 +1093,7 @@ async def save_provider(
     priority: Annotated[int, Form()] = 100,
     base_url: Annotated[str, Form()] = "",
     timeout_seconds: Annotated[str, Form()] = "",
+    context_window: Annotated[str, Form()] = "",
     api_key: Annotated[str, Form()] = "",
     clear_api_key: Annotated[str, Form()] = "",
     enabled: Annotated[str, Form()] = "",
@@ -1113,6 +1114,10 @@ async def save_provider(
         timeout = float(timeout_seconds) if timeout_seconds.strip() else None
     except ValueError:
         return flash_response("invalid timeout")
+    try:
+        ctx_window = int(context_window) if context_window.strip() else None
+    except ValueError:
+        return flash_response("invalid context window")
     await repo.upsert_provider_config(
         session,
         principal.tenant,
@@ -1123,6 +1128,7 @@ async def save_provider(
         priority=priority,
         base_url=base_url.strip() or None,
         timeout_seconds=timeout,
+        context_window=ctx_window,
         cipher=cipher,
         **kwargs,
     )
@@ -1151,6 +1157,7 @@ async def toggle_provider(name: str, session: SessionDep, principal: UIPrincipal
         priority=cfg.priority,
         base_url=cfg.base_url,
         timeout_seconds=cfg.timeout_seconds,
+        context_window=cfg.context_window,
         options=cfg.options,
     )
     return hx_redirect("/settings/providers")

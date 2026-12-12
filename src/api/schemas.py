@@ -189,6 +189,7 @@ class ProviderIn(BaseModel):
     priority: int = 100
     base_url: str | None = None
     timeout_seconds: float | None = Field(default=None, gt=0)
+    context_window: int | None = Field(default=None, gt=0)
     options: dict[str, Any] = Field(default_factory=dict)
     #: omitted → keep the stored key; null/"" → clear it; string → replace it
     api_key: str | None = None
@@ -203,6 +204,7 @@ class ProviderOut(_ORM):
     priority: int
     base_url: str | None
     timeout_seconds: float | None
+    context_window: int | None
     options: dict[str, Any]
     has_api_key: bool
     created_at: datetime

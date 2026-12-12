@@ -396,6 +396,7 @@ async def upsert_provider_config(
     priority: int = 100,
     base_url: str | None = None,
     timeout_seconds: float | None = None,
+    context_window: int | None = None,
     options: dict[str, Any] | None = None,
     api_key: str | None = _UNSET,
     cipher: SecretCipher | None = None,
@@ -412,6 +413,7 @@ async def upsert_provider_config(
     cfg.priority = priority
     cfg.base_url = base_url
     cfg.timeout_seconds = timeout_seconds
+    cfg.context_window = context_window
     cfg.options = options or {}
     if api_key is not _UNSET:
         if api_key:

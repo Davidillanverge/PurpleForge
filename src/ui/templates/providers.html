@@ -29,7 +29,7 @@
       {% else %}<span class="normal-case tracking-normal text-term-dim">○ not configured (uses .env if present)</span>{% endif %}
     </div>
     <table class="table">
-      <thead><tr><th>prio</th><th>name</th><th>type</th><th>model</th><th>endpoint</th><th>key</th><th></th></tr></thead>
+      <thead><tr><th>prio</th><th>name</th><th>type</th><th>model</th><th>ctx</th><th>endpoint</th><th>key</th><th></th></tr></thead>
       <tbody id="provider-rows">
         {% for p in providers %}
         <tr class="{{ '' if p.enabled else 'opacity-50' }}">
@@ -37,6 +37,7 @@
           <td class="text-term-fg">{{ p.name }}{% if not p.enabled %} <span class="text-xs text-term-dim">(off)</span>{% endif %}</td>
           <td>{{ p.kind.value }}</td>
           <td>{{ p.model }}</td>
+          <td class="text-term-dim">{% if p.context_window %}{{ "{}K".format(p.context_window // 1024) if p.context_window >= 1024 else p.context_window }}{% else %}auto{% endif %}</td>
           <td class="text-term-dim">{{ p.base_url or "default" }}</td>
           <td>{% if p.has_api_key %}<span class="text-green-300">✓ encrypted</span>{% else %}<span class="text-term-dim">—</span>{% endif %}</td>
           <td class="whitespace-nowrap text-right">
@@ -46,9 +47,9 @@
             <button class="btn-danger" hx-post="/ui/providers/{{ p.name }}/delete" hx-confirm="Delete provider {{ p.name }}?">delete</button>
           </td>
         </tr>
-        <tr><td colspan="7" id="test-{{ p.name }}" class="border-0 p-0"></td></tr>
+        <tr><td colspan="8" id="test-{{ p.name }}" class="border-0 p-0"></td></tr>
         {% else %}
-        <tr><td colspan="7" class="py-6 text-center text-term-dim">Add a provider on the right panel to get started without editing <code>.env</code>.</td></tr>
+        <tr><td colspan="8" class="py-6 text-center text-term-dim">Add a provider on the right panel to get started without editing <code>.env</code>.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -81,7 +82,7 @@
           value="{{ editing.model if editing else '' }}"
           placeholder="gpt-4o · sonnet · gemini-flash-latest · qwen3:8b">
       </div>
-      <div class="grid grid-cols-2 gap-3">
+      <div class="grid grid-cols-3 gap-3">
         <div>
           <label class="label" for="priority">priority</label>
           <input class="input" id="priority" name="priority" type="number" value="{{ editing.priority if editing else 100 }}">
@@ -90,6 +91,11 @@
           <label class="label" for="timeout">timeout (s)</label>
           <input class="input" id="timeout" name="timeout_seconds" type="number" step="any" min="1"
             value="{{ editing.timeout_seconds if editing and editing.timeout_seconds is not none else '' }}" placeholder="default">
+        </div>
+        <div>
+          <label class="label" for="context_window">context window</label>
+          <input class="input" id="context_window" name="context_window" type="number" min="1024"
+            value="{{ editing.context_window if editing and editing.context_window is not none else '' }}" placeholder="auto">
         </div>
       </div>
       <div>

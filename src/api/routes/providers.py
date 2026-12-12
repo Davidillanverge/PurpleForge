@@ -42,6 +42,7 @@ async def put_provider(name: str, body: ProviderIn, request: Request, session: S
         priority=body.priority,
         base_url=body.base_url,
         timeout_seconds=body.timeout_seconds,
+        context_window=body.context_window,
         options=body.options,
         cipher=request.app.state.cipher,
         **kwargs,

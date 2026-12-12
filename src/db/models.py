@@ -147,6 +147,7 @@ class ProviderConfig(TenantMixin, TimestampMixin, Base):
     model: Mapped[str] = mapped_column(String(128))
     base_url: Mapped[str | None] = mapped_column(String(512))
     timeout_seconds: Mapped[float | None] = mapped_column(Float)
+    context_window: Mapped[int | None] = mapped_column(Integer)
     #: Fernet token (db.crypto); never the plaintext key
     api_key_encrypted: Mapped[str | None] = mapped_column(Text)
     options: Mapped[dict[str, Any]] = mapped_column(default=dict)
