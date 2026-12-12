@@ -114,11 +114,14 @@ def resolve_tenant_crew_llms(
     """Return ordered list of usable ``ResolvedCrewLLM`` for a tenant (DB first, then .env fallback)."""
     enabled = sorted((c for c in configs if c.enabled), key=lambda c: (c.priority, c.name))
     out: list[ResolvedCrewLLM] = []
-    _KEYLESS_KINDS = (ProviderKind.OLLAMA, ProviderKind.CLAUDE_CODE, ProviderKind.COPILOT, ProviderKind.ANTIGRAVITY)
+    _CLI_KINDS = (ProviderKind.CLAUDE_CODE, ProviderKind.COPILOT, ProviderKind.ANTIGRAVITY)
     for cfg in enabled:
-        # Skip cloud providers that require a key if none is stored (custom OpenAI-compatible base_url may be keyless)
-        if cfg.kind in _KEYLESS_KINDS:
-            pass  # CLI/local providers need no key
+        # CLI providers are pipe-based (claude -p, copilot -p, gemini -p) — they work
+        # with the standalone LLMPool, not with CrewAI's native LLM class.
+        if cfg.kind in _CLI_KINDS:
+            continue
+        if cfg.kind is ProviderKind.OLLAMA:
+            pass  # local, no key needed
         elif cfg.kind in (ProviderKind.ANTHROPIC, ProviderKind.GEMINI) and not cfg.api_key_encrypted:
             continue
         elif cfg.kind is ProviderKind.OPENAI and not cfg.api_key_encrypted and not cfg.base_url:
@@ -168,30 +171,8 @@ def resolve_tenant_crew_llms(
                     ),
                 )
             )
-        elif name == "claude_code":
-            out.append(
-                ResolvedCrewLLM(
-                    provider="claude_code",
-                    model=st.claude_code_model,
-                    llm=LLM(model=_crewai_model_id("claude_code", st.claude_code_model), timeout=st.claude_code_timeout),
-                )
-            )
-        elif name == "copilot":
-            out.append(
-                ResolvedCrewLLM(
-                    provider="copilot",
-                    model=st.copilot_model,
-                    llm=LLM(model=_crewai_model_id("copilot", st.copilot_model), timeout=st.copilot_timeout),
-                )
-            )
-        elif name == "antigravity":
-            out.append(
-                ResolvedCrewLLM(
-                    provider="antigravity",
-                    model=st.antigravity_model,
-                    llm=LLM(model=_crewai_model_id("antigravity", st.antigravity_model), timeout=st.antigravity_timeout),
-                )
-            )
+        # claude_code, copilot, antigravity: CLI pipe providers — skipped here,
+        # they work with the standalone LLMPool, not CrewAI's native LLM class.
     if not out:
         raise TenantLLMConfigError(
             "no LLM provider configured for tenant (configure one in UI/DB providers or set PF_LLM_* / API keys in .env)"
