@@ -15,11 +15,16 @@ design_infrastructure:
       and hostnames so `ctf_designer` can build themed OUs, groups, and users on top.
     - Base services, packages, applications, and infrastructure artifacts.
     - Defense/hardening baseline profile and deployment constraints.
+    - `needs_offensive`: set to `false` when the request asks ONLY for infrastructure
+      (bare lab, test environment, sandbox, no vulnerabilities, no CTF, no attack
+      scenario). Set to `true` (the default) when the request mentions or implies
+      vulnerabilities, attacks, CTF, pentest, red team, purple team, or any offensive
+      scenario — even implicitly.
 
     STRICT RULE: Do NOT design vulnerabilities, misconfigurations, or attack chains.
   expected_output: >
     A structured InfraDesign JSON object covering network, machines, AD, services,
-    defense baseline, and deployment constraints (zero vulnerabilities).
+    defense baseline, deployment constraints, and `needs_offensive` (zero vulnerabilities).
   agent: lab_designer
 
 design_ctf_scenario:

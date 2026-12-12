@@ -46,6 +46,10 @@ class InfraDesign(BaseModel):
     base_artifacts: list[ArtifactSpec] = Field(default_factory=list)
     defense: DefenseSpec = Field(default_factory=DefenseSpec)
     deployment_constraints: list[str] = Field(default_factory=list)
+    needs_offensive: bool = Field(
+        default=True,
+        description="False when the request asks only for infrastructure with no vulnerabilities, CTF, or attack scenario.",
+    )
 
 
 class ConceptualVulnerability(BaseModel):

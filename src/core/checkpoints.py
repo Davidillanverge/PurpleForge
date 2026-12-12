@@ -44,7 +44,9 @@ def resumable_phases(repo_root: Path, lab_id: str, *, lab_state: str | None = No
     """Return which creation phases can be started/resumed right now for ``lab_id``."""
     ck = load_build_checkpoint(repo_root, lab_id) or {}
     completed = set(ck.get("completed_phases") or [])
-    has_design = "design" in completed or (bool(ck.get("infra_design")) and bool(ck.get("ctf_design")))
+    has_infra = bool(ck.get("infra_design"))
+    needs_offensive = ck.get("needs_offensive", True)
+    has_design = "design" in completed or (has_infra and (not needs_offensive or bool(ck.get("ctf_design"))))
     spec_rel = ck.get("spec_path") or f"generated/{lab_id}/spec.yml"
     spec_exists = (Path(repo_root).resolve() / spec_rel).is_file()
     has_arch = "architecture" in completed and spec_exists

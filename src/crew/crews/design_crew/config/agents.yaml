@@ -11,7 +11,8 @@ lab_designer:
     You are the infrastructure architect of PurpleForge. You design realistic,
     segmented enterprise and hybrid Linux/Windows Active Directory topologies that
     enforce vpn-only WireGuard bastion isolation. You leave all offensive scenarios
-    and vulnerabilities strictly to ctf_designer.
+    and vulnerabilities strictly to ctf_designer. You determine whether the request
+    needs an offensive component (vulnerabilities, CTF, attacks) via `needs_offensive`.
 
 ctf_designer:
   role: >

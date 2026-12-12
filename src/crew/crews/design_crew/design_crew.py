@@ -98,13 +98,36 @@ class DesignCrew:
             output_pydantic=CTFDesign,
         )
 
+    def _cb_kwargs(self) -> dict:
+        return {
+            "step_callback": make_step_callback(self._emitter, self._event_loop, phase="design"),
+            "task_callback": make_task_callback(self._emitter, self._event_loop, phase="design"),
+        }
+
+    def lab_designer_crew(self) -> Crew:
+        return Crew(
+            agents=[self.lab_designer()],
+            tasks=[self.design_infrastructure()],
+            process=Process.sequential,
+            verbose=False,
+            **self._cb_kwargs(),
+        )
+
+    def ctf_designer_crew(self) -> Crew:
+        return Crew(
+            agents=[self.ctf_designer()],
+            tasks=[self.design_ctf_scenario()],
+            process=Process.sequential,
+            verbose=False,
+            **self._cb_kwargs(),
+        )
+
     @crew
     def crew(self) -> Crew:
         return Crew(
             agents=[self.lab_designer(), self.ctf_designer()],
             tasks=[self.design_infrastructure(), self.design_ctf_scenario()],
             process=Process.sequential,
-            step_callback=make_step_callback(self._emitter, self._event_loop, phase="design"),
-            task_callback=make_task_callback(self._emitter, self._event_loop, phase="design"),
             verbose=False,
+            **self._cb_kwargs(),
         )

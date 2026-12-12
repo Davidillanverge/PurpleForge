@@ -58,6 +58,7 @@ class BuildFlowState(BaseModel):
     start_from_phase: BuildPhase = "design"
     completed_phases: list[str] = Field(default_factory=list)
     auto_deploy: bool = False
+    needs_offensive: bool = True
     deploy_skipped: bool = False
     validation_skipped: bool = False
     spec_path: str = ""
@@ -214,6 +215,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
             "request": self.state.request,
             "profile": self._profile.model_dump(mode="json"),
             "completed_phases": list(self.state.completed_phases),
+            "needs_offensive": self.state.needs_offensive,
             "spec_path": self.state.spec_path,
             "spec_hash": self.state.spec_hash,
             "fix_context": self.state.fix_context,
@@ -238,6 +240,8 @@ class BuildLabFlow(Flow[BuildFlowState]):
         if not self.state.request and ck.get("request"):
             self.state.request = str(ck["request"])
             self._request = self.state.request
+        if "needs_offensive" in ck:
+            self.state.needs_offensive = bool(ck["needs_offensive"])
         for fld in (
             "spec_path",
             "spec_hash",
@@ -298,55 +302,99 @@ class BuildLabFlow(Flow[BuildFlowState]):
             "reporting": "do_report",
         }.get(phase, "do_report")
 
+    def _make_design_crew(self) -> DesignCrew:
+        return DesignCrew(
+            self._repo_root,
+            self._lab_id,
+            llm=self._llm,
+            agent_llms=self._agent_llms,
+            emitter=self._emitter,
+            event_loop=self._event_loop,
+        )
+
     @listen("do_design")
-    def run_design_and_validate(self) -> str:
-        """Run design_crew -> architect_crew.design_validator with bounded conflict-resolution loop."""
+    def run_lab_design(self) -> str:
+        """Run lab_designer only, then decide whether offensive design is needed."""
+        self._emit_phase("design", "running", f"Running lab_designer for {self._lab_id}...")
+        try:
+            if self._design_runner is not None:
+                infra, ctf = self._design_runner(self._lab_id, self._request, self.state.design_feedback)
+                self.state.infra_design = infra.model_dump(mode="json")
+                self.state.ctf_design = ctf.model_dump(mode="json")
+                self.state.needs_offensive = infra.needs_offensive
+            else:
+                out = self._make_design_crew().lab_designer_crew().kickoff(
+                    inputs={
+                        "lab_id": self._lab_id,
+                        "request": self._request,
+                        "feedback": self.state.design_feedback or "none",
+                    }
+                )
+                infra_pydantic = getattr(out, "pydantic", None)
+                if infra_pydantic is not None:
+                    self.state.infra_design = infra_pydantic.model_dump(mode="json")
+                    self.state.needs_offensive = infra_pydantic.needs_offensive
+        except Exception as exc:  # noqa: BLE001
+            self.state.status = "failed"
+            self.state.error = f"lab_designer failed: {exc}"
+            self._emit_phase("design", "failed", self.state.error)
+            return "failed"
+
+        self._emit_phase(
+            "design",
+            "running",
+            f"Lab infrastructure designed (needs_offensive={self.state.needs_offensive})",
+        )
+        return "offensive" if self.state.needs_offensive else "infra_only"
+
+    @router(run_lab_design)
+    def route_design_scope(self, scope: str) -> str:
+        if scope == "failed":
+            return "do_report"
+        return "do_offensive_design" if scope == "offensive" else "do_architect_and_translate"
+
+    def _run_design_pair(self) -> None:
+        """Run lab_designer + ctf_designer together (for feedback-loop retries)."""
+        if self._design_runner is not None:
+            infra, ctf = self._design_runner(self._lab_id, self._request, self.state.design_feedback)
+            self.state.infra_design = infra.model_dump(mode="json")
+            self.state.ctf_design = ctf.model_dump(mode="json")
+        else:
+            crew_out = self._make_design_crew().crew().kickoff(
+                inputs={
+                    "lab_id": self._lab_id,
+                    "request": self._request,
+                    "feedback": self.state.design_feedback or "none",
+                }
+            )
+            tasks_out = getattr(crew_out, "tasks_output", []) or []
+            if len(tasks_out) >= 1 and getattr(tasks_out[0], "pydantic", None):
+                self.state.infra_design = tasks_out[0].pydantic.model_dump(mode="json")
+            if len(tasks_out) >= 2 and getattr(tasks_out[1], "pydantic", None):
+                self.state.ctf_design = tasks_out[1].pydantic.model_dump(mode="json")
+
+    @listen("do_offensive_design")
+    def run_offensive_design(self) -> str:
+        """Run ctf_designer + design_validator with bounded conflict-resolution loop."""
         while True:
             self.state.design_attempt += 1
-            self._emit_phase(
-                "design",
-                "running",
-                f"Running design_crew (attempt {self.state.design_attempt}) for {self._lab_id}...",
-            )
-            try:
-                if self._design_runner is not None:
-                    infra, ctf = self._design_runner(self._lab_id, self._request, self.state.design_feedback)
-                    self.state.infra_design = infra.model_dump(mode="json")
-                    self.state.ctf_design = ctf.model_dump(mode="json")
-                else:
-                    crew_out = (
-                        DesignCrew(
-                            self._repo_root,
-                            self._lab_id,
-                            llm=self._llm,
-                            agent_llms=self._agent_llms,
-                            emitter=self._emitter,
-                            event_loop=self._event_loop,
-                        )
-                        .crew()
-                        .kickoff(
-                            inputs={
-                                "lab_id": self._lab_id,
-                                "request": self._request,
-                                "feedback": self.state.design_feedback or "none",
-                            }
-                        )
-                    )
-                    tasks_out = getattr(crew_out, "tasks_output", []) or []
-                    if len(tasks_out) >= 1 and getattr(tasks_out[0], "pydantic", None):
-                        self.state.infra_design = tasks_out[0].pydantic.model_dump(mode="json")
-                    if len(tasks_out) >= 2 and getattr(tasks_out[1], "pydantic", None):
-                        self.state.ctf_design = tasks_out[1].pydantic.model_dump(mode="json")
-            except Exception as exc:  # noqa: BLE001
-                self.state.status = "failed"
-                self.state.error = f"design_crew failed: {exc}"
-                self._emit_phase("design", "failed", self.state.error)
-                return "failed"
+            if not self.state.ctf_design:
+                self._emit_phase(
+                    "design",
+                    "running",
+                    f"Running design pair (attempt {self.state.design_attempt}) for {self._lab_id}...",
+                )
+                try:
+                    self._run_design_pair()
+                except Exception as exc:  # noqa: BLE001
+                    self.state.status = "failed"
+                    self.state.error = f"design_crew failed: {exc}"
+                    self._emit_phase("design", "failed", self.state.error)
+                    return "failed"
 
             self._emit_phase("design", "done", f"Design completed for {self._lab_id}")
             self._emit_phase("architecture", "running", "Validating design ⟷ defenses compatibility (design_validator)...")
 
-            # Semantic compatibility validation via architect_crew.design_validator
             try:
                 if self._design_validator_runner is not None:
                     val_rep = self._design_validator_runner(self.state.infra_design or {}, self.state.ctf_design or {})
@@ -394,6 +442,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 return "failed"
 
             self.state.design_feedback = json.dumps(val_rep.model_dump(mode="json"))
+            self.state.ctf_design = None  # force re-run design pair with feedback
 
     def _run_spec_creator(self) -> None:
         self._emit_phase(
@@ -550,29 +599,30 @@ class BuildLabFlow(Flow[BuildFlowState]):
         if missing_machines:
             errs.append(f"spec.yml is missing designed machine(s): {missing_machines}")
 
-        designed_vulns = ctf.get("conceptual_vulnerabilities") or ctf.get("vulnerabilities") or []
-        if designed_vulns and not spec.vulnerabilities:
-            errs.append(
-                f"spec.yml has empty vulnerabilities[] despite CTFDesign defining {len(designed_vulns)} vulnerability(ies)"
-            )
+        if self.state.needs_offensive:
+            designed_vulns = ctf.get("conceptual_vulnerabilities") or ctf.get("vulnerabilities") or []
+            if designed_vulns and not spec.vulnerabilities:
+                errs.append(
+                    f"spec.yml has empty vulnerabilities[] despite CTFDesign defining {len(designed_vulns)} vulnerability(ies)"
+                )
 
-        designed_chains = ctf.get("attack_chains") or []
-        if designed_chains and not spec.attack_chains:
-            errs.append(
-                f"spec.yml has empty attack_chains[] despite CTFDesign defining {len(designed_chains)} attack chain(s)"
-            )
+            designed_chains = ctf.get("attack_chains") or []
+            if designed_chains and not spec.attack_chains:
+                errs.append(
+                    f"spec.yml has empty attack_chains[] despite CTFDesign defining {len(designed_chains)} attack chain(s)"
+                )
 
-        themed = ctf.get("themed_directory") if isinstance(ctf.get("themed_directory"), dict) else None
-        if themed and themed.get("users") and spec.active_directory is not None:
-            designed_users = {
-                str(u["username"]).lower()
-                for u in (themed.get("users") or [])
-                if isinstance(u, dict) and u.get("username")
-            }
-            spec_users = {u.username.lower() for u in spec.active_directory.principals.users}
-            missing_users = sorted(designed_users - spec_users)
-            if missing_users:
-                errs.append(f"spec.yml is missing themed AD user(s) from CTFDesign: {missing_users}")
+            themed = ctf.get("themed_directory") if isinstance(ctf.get("themed_directory"), dict) else None
+            if themed and themed.get("users") and spec.active_directory is not None:
+                designed_users = {
+                    str(u["username"]).lower()
+                    for u in (themed.get("users") or [])
+                    if isinstance(u, dict) and u.get("username")
+                }
+                spec_users = {u.username.lower() for u in spec.active_directory.principals.users}
+                missing_users = sorted(designed_users - spec_users)
+                if missing_users:
+                    errs.append(f"spec.yml is missing themed AD user(s) from CTFDesign: {missing_users}")
         return errs
 
     def _run_pure_translator(self) -> bool:
@@ -625,16 +675,17 @@ class BuildLabFlow(Flow[BuildFlowState]):
         self.state.artifacts = [a.model_dump() for a in res.artifacts]
         return True
 
-    @router(run_design_and_validate)
-    def route_after_design(self, verdict: str) -> str:
+    @router(run_offensive_design)
+    def route_after_offensive_design(self, verdict: str) -> str:
         return "do_architect_and_translate" if verdict == "compatible" else "do_report"
 
     @listen("do_architect_and_translate")
     def architect_and_translate(self) -> str:
-        self._emit_phase("architecture", "running", "Generating LabSpec v2, vulnerabilities, and Terraform/Ansible artifacts...")
+        self._emit_phase("architecture", "running", "Generating LabSpec v2 and Terraform/Ansible artifacts...")
         try:
             self._run_spec_creator()
-            self._run_vuln_creator()
+            if self.state.needs_offensive:
+                self._run_vuln_creator()
         except Exception as exc:  # noqa: BLE001
             self.state.status = "failed"
             self.state.error = f"architect_crew failed: {exc}"
@@ -651,8 +702,10 @@ class BuildLabFlow(Flow[BuildFlowState]):
             if self.state.translate_attempt > self.state.max_translate_retries:
                 self._emit_phase("architecture", "failed", self.state.error)
                 return "done"
-            # Feed exact errors back to vuln_creator (for primitive errors) or spec_creator (for schema errors)
-            is_prim_error = "unknown primitive" in self.state.error.lower() or "primitive" in self.state.error.lower() and "available:" in self.state.error.lower()
+            is_prim_error = self.state.needs_offensive and (
+                "unknown primitive" in self.state.error.lower()
+                or "primitive" in self.state.error.lower() and "available:" in self.state.error.lower()
+            )
             self._emit_phase(
                 "architecture",
                 "running",
