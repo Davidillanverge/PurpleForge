@@ -75,8 +75,9 @@ resource "google_compute_instance" "windows" {
 
       # Enable WinRM HTTPS (5986) locally with self-signed certificate
       Enable-PSRemoting -Force -SkipNetworkProfileCheck
-      winrm set winrm/config/service '@{AllowUnencrypted="false"}'
-      winrm set winrm/config/service/auth '@{Basic="true"}'
+      # Native WSMan provider: `winrm set ... '@{Basic="true"}'` loses its inner quotes here and Basic stayed off
+      Set-Item -Path WSMan:\localhost\Service\AllowUnencrypted -Value $false
+      Set-Item -Path WSMan:\localhost\Service\Auth\Basic -Value $true
       $cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME,"${each.value.name}" -CertStoreLocation Cert:\LocalMachine\My
       Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains "Transport=HTTPS" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
       New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force | Out-Null
