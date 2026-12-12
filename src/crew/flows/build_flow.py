@@ -21,6 +21,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 import subprocess
 import sys
 import time
@@ -154,7 +155,25 @@ class BuildLabFlow(Flow[BuildFlowState]):
         base_delay: float = 5.0,
     ) -> Any:
         """Retry CrewAI kickoff briefly on transient LLM provider errors (empty response, 429, 502, 503)."""
-        transient_tokens = ("returned no content", "rate limit", "429", "502", "503", "overloaded", "timed out")
+        transient_tokens = (
+            "returned no content",
+            "none or empty",
+            "empty response",
+            "no structured output",
+            "rate limit",
+            "ratelimit",
+            "429",
+            "500",
+            "502",
+            "503",
+            "504",
+            "overloaded",
+            "timed out",
+            "timeout",
+            "connection",
+            "provider returned error",
+            "service unavailable",
+        )
         for attempt in range(1, max_attempts + 1):
             try:
                 return fn()
@@ -171,6 +190,21 @@ class BuildLabFlow(Flow[BuildFlowState]):
                     crew_agent=crew_agent,
                 )
                 time.sleep(delay)
+
+    @staticmethod
+    def _structured(out: Any, model: type[BaseModel]) -> Any:
+        """Task output as ``model``; recovers JSON from raw text (``<think>`` blocks, ```json fences) that
+        weaker models emit instead of clean structured output. Raises a retryable error when nothing parses."""
+        parsed = getattr(out, "pydantic", None)
+        if parsed is not None:
+            return parsed
+        raw = re.sub(r"<think>.*?</think>", "", str(getattr(out, "raw", "") or ""), flags=re.DOTALL)
+        for cand in (*re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", raw, flags=re.DOTALL), raw[raw.find("{") : raw.rfind("}") + 1]):
+            try:
+                return model.model_validate_json(cand)
+            except ValueError:
+                continue
+        raise RuntimeError(f"{model.__name__}: no structured output from the LLM")
 
     def _emit_phase(
         self,
@@ -323,17 +357,24 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 self.state.ctf_design = ctf.model_dump(mode="json")
                 self.state.needs_offensive = infra.needs_offensive
             else:
-                out = self._make_design_crew().lab_designer_crew().kickoff(
-                    inputs={
-                        "lab_id": self._lab_id,
-                        "request": self._request,
-                        "feedback": self.state.design_feedback or "none",
-                    }
+                out = self._kickoff_with_transient_retry(
+                    lambda: self._structured(
+                        self._make_design_crew()
+                        .lab_designer_crew()
+                        .kickoff(
+                            inputs={
+                                "lab_id": self._lab_id,
+                                "request": self._request,
+                                "feedback": self.state.design_feedback or "none",
+                            }
+                        ),
+                        InfraDesign,
+                    ),
+                    phase="design",
+                    crew_agent="lab_designer",
                 )
-                infra_pydantic = getattr(out, "pydantic", None)
-                if infra_pydantic is not None:
-                    self.state.infra_design = infra_pydantic.model_dump(mode="json")
-                    self.state.needs_offensive = infra_pydantic.needs_offensive
+                self.state.infra_design = out.model_dump(mode="json")
+                self.state.needs_offensive = out.needs_offensive
         except Exception as exc:  # noqa: BLE001
             self.state.status = "failed"
             self.state.error = f"lab_designer failed: {exc}"
@@ -360,18 +401,24 @@ class BuildLabFlow(Flow[BuildFlowState]):
             self.state.infra_design = infra.model_dump(mode="json")
             self.state.ctf_design = ctf.model_dump(mode="json")
         else:
-            crew_out = self._make_design_crew().crew().kickoff(
-                inputs={
-                    "lab_id": self._lab_id,
-                    "request": self._request,
-                    "feedback": self.state.design_feedback or "none",
-                }
+            crew_out = self._kickoff_with_transient_retry(
+                lambda: self._make_design_crew()
+                .crew()
+                .kickoff(
+                    inputs={
+                        "lab_id": self._lab_id,
+                        "request": self._request,
+                        "feedback": self.state.design_feedback or "none",
+                    }
+                ),
+                phase="design",
+                crew_agent="lab_designer",
             )
             tasks_out = getattr(crew_out, "tasks_output", []) or []
-            if len(tasks_out) >= 1 and getattr(tasks_out[0], "pydantic", None):
-                self.state.infra_design = tasks_out[0].pydantic.model_dump(mode="json")
-            if len(tasks_out) >= 2 and getattr(tasks_out[1], "pydantic", None):
-                self.state.ctf_design = tasks_out[1].pydantic.model_dump(mode="json")
+            if len(tasks_out) < 2:
+                raise RuntimeError("design crew: no structured output from the LLM")
+            self.state.infra_design = self._structured(tasks_out[0], InfraDesign).model_dump(mode="json")
+            self.state.ctf_design = self._structured(tasks_out[1], CTFDesign).model_dump(mode="json")
 
     @listen("do_offensive_design")
     def run_offensive_design(self) -> str:
@@ -399,25 +446,29 @@ class BuildLabFlow(Flow[BuildFlowState]):
                 if self._design_validator_runner is not None:
                     val_rep = self._design_validator_runner(self.state.infra_design or {}, self.state.ctf_design or {})
                 else:
-                    out = (
-                        ArchitectCrew(
-                            self._repo_root,
-                            self._lab_id,
-                            llm=self._llm,
-                            agent_llms=self._agent_llms,
-                            emitter=self._emitter,
-                            event_loop=self._event_loop,
-                        )
-                        .validator_crew()
-                        .kickoff(
-                            inputs={
-                                "lab_id": self._lab_id,
-                                "infra_design": json.dumps(self.state.infra_design or {}),
-                                "ctf_design": json.dumps(self.state.ctf_design or {}),
-                            }
-                        )
+                    val_rep = self._kickoff_with_transient_retry(
+                        lambda: self._structured(
+                            ArchitectCrew(
+                                self._repo_root,
+                                self._lab_id,
+                                llm=self._llm,
+                                agent_llms=self._agent_llms,
+                                emitter=self._emitter,
+                                event_loop=self._event_loop,
+                            )
+                            .validator_crew()
+                            .kickoff(
+                                inputs={
+                                    "lab_id": self._lab_id,
+                                    "infra_design": json.dumps(self.state.infra_design or {}),
+                                    "ctf_design": json.dumps(self.state.ctf_design or {}),
+                                }
+                            ),
+                            DesignValidationReport,
+                        ),
+                        phase="architecture",
+                        crew_agent="design_validator",
                     )
-                    val_rep = getattr(out, "pydantic", None) or DesignValidationReport(lab_id=self._lab_id, compatible=True)
                 self.state.design_validation = val_rep.model_dump(mode="json")
             except Exception as exc:  # noqa: BLE001
                 self.state.status = "failed"

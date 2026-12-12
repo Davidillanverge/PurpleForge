@@ -31,6 +31,8 @@ CLI_COMMANDS: dict[ProviderKind, tuple[str, list[str]]] = {
     ProviderKind.ANTIGRAVITY: ("agy", []),
 }
 DEFAULT_TIMEOUT = 600.0
+DEFAULT_LLM_PARAMS: dict[str, Any] = {"temperature": 0.2, "max_tokens": 8192}
+_LLM_OPTION_KEYS = frozenset({"temperature", "max_tokens", "max_retries", "top_p", "reasoning_effort", "seed"})
 #: model ids that already carry a LiteLLM/CrewAI route are kept as-is (e.g. "openrouter/...")
 _ROUTED = ("openai/", "anthropic/", "gemini/", "ollama/", "ollama_chat/", "openrouter/", "azure/", "bedrock/")
 
@@ -108,6 +110,12 @@ def build_llm(cfg: ProviderConfig, *, cipher: SecretCipher | None = None, model:
         kwargs["base_url"] = cfg.base_url
     if cfg.context_window:
         kwargs["context_window_size"] = cfg.context_window
+    # Defaults tuned for open/free models (OpenRouter, NIM, Ollama): deterministic output, enough room for
+    # reasoning + a full spec, and provider-side retries on 429/5xx. Per-provider ``options`` override them.
+    kwargs.update(DEFAULT_LLM_PARAMS)
+    if cfg.kind is ProviderKind.OPENAI:  # native OpenAI SDK client (OpenRouter/NIM/compatible); not every SDK takes it
+        kwargs["max_retries"] = 3
+    kwargs.update({k: v for k, v in (cfg.options or {}).items() if k in _LLM_OPTION_KEYS})
     return LLM(**kwargs)
 
 

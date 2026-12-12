@@ -99,7 +99,7 @@ resource "google_compute_instance" "windows" {
 
   lifecycle {
     precondition {
-      condition     = local.effective_image_id[each.key] != null || local.os_image_map[local.effective_os[each.key]] != ""
+      condition     = local.effective_image_id[each.key] != null || lookup(local.os_image_map, local.effective_os[each.key], "") != ""
       error_message = "Machine '${each.key}' uses OS '${local.effective_os[each.key]}' which has no stock GCP image — supply machines[].image_id or PF_IMAGE_ID."
     }
   }

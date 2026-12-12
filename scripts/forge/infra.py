@@ -109,9 +109,9 @@ def _segment_map(parsed: ParsedSpec, *, include_vlan: bool = False) -> dict[str,
 
 
 def _normalize_os_distro(distro: str) -> str:
-    """Strip spec-only edition suffixes (-dc, -std) that have no image-map key."""
+    """Strip spec-only edition suffixes (-dc, -std, -datacenter, -standard) that have no image-map key."""
     import re
-    return re.sub(r"-(dc|std)$", "", distro)
+    return re.sub(r"-(dc|std|datacenter|standard)$", "", distro)
 
 
 def _machine_payloads(
