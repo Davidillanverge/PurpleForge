@@ -1,4 +1,4 @@
-"""Minimal agent tool-execution runtime for CLI subscription brains (Claude Code / Copilot) and MCP.
+"""Minimal agent tool-execution runtime (used by the MCP agent-tools server).
 
 The primary agentic orchestration engine lives in ``src/crew/`` (CrewAI Flows + Crews).
 Shared event/approval/policy contracts live in ``src/core/``.
@@ -12,7 +12,6 @@ from agents.engine import (
     ApprovalRequest,
     Approver,
     RunStatus,
-    relay_failover,
 )
 from agents.events import AgentEvent, EventType
 from agents.tools import BashTool, FileReadTool, FileWriteTool, ForgeTool, Tool, ToolResult
@@ -34,5 +33,4 @@ __all__ = [
     "RunStatus",
     "Tool",
     "ToolResult",
-    "relay_failover",
 ]

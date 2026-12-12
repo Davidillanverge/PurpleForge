@@ -27,7 +27,7 @@ from core.events import EventEmitter, EventType
 from crew.agents.report_writer import render_deterministic_report
 from crew.crews import ArchitectCrew, DeployCrew, DesignCrew, ValidationCrew
 from crew.flows import BuildLabFlow, OperateLabFlow
-from crew.llm_bridge import primary_tenant_crew_llm, resolve_tenant_crew_llms
+from crew.llm_bridge import CliLLM, build_llm, resolve_run_llms
 from crew.schemas import (
     CTFDesign,
     ChangePlan,
@@ -201,7 +201,7 @@ def test_web_fetch_blocks_http_and_evil_redirect():
 # --------------------------------------------------------------------------- Per-Tenant LLM Bridge
 
 
-def test_tenant_llm_bridge_resolves_priority_and_decrypts_key():
+def test_tenant_llm_bridge_resolves_priority_and_decrypts_key(tmp_path):
     cipher = SecretCipher("test-secret-key-at-least-32-characters-long!")
     c_ollama = ProviderConfig(
         tenant_id="t1",
@@ -231,14 +231,36 @@ def test_tenant_llm_bridge_resolves_priority_and_decrypts_key():
         api_key_encrypted=cipher.encrypt("gm-disabled"),
     )
 
-    resolved = resolve_tenant_crew_llms([c_ollama, c_anth, c_disabled], cipher=cipher)
-    assert [r.provider for r in resolved] == ["corp-claude", "local-ollama"]
-    assert resolved[0].llm.provider == "anthropic"
-    assert resolved[0].llm.model == "claude-sonnet-4-5"
-    assert resolved[0].llm.api_key == "sk-ant-tenant-key"
+    run_llms = resolve_run_llms([c_ollama, c_anth, c_disabled], cipher=cipher)
+    assert run_llms.provider == "corp-claude"
+    assert run_llms.model == "claude-sonnet-4-5"
+    assert run_llms.llm.provider == "anthropic"
+    assert run_llms.llm.api_key == "sk-ant-tenant-key"
 
-    primary = primary_tenant_crew_llm([c_ollama, c_anth], cipher=cipher)
-    assert primary.provider == "corp-claude"
+    # CLI providers follow the exact same build_llm path, calling <bin> -p <prompt>
+    fake_cli = tmp_path / "fake-cli"
+    fake_cli.write_text("#!/bin/sh\necho \"args:$*\"\n", encoding="utf-8")
+    fake_cli.chmod(0o755)
+    for kind, expected_extra in [
+        (ProviderKind.CLAUDE_CODE, ["--tools", ""]),
+        (ProviderKind.COPILOT, ["-s"]),
+        (ProviderKind.ANTIGRAVITY, []),
+    ]:
+        cfg = ProviderConfig(
+            tenant_id="t1",
+            name=f"cli-{kind.value}",
+            kind=kind,
+            enabled=True,
+            priority=1,
+            model="sonnet",
+            base_url=str(fake_cli),
+        )
+        cli_llm = build_llm(cfg)
+        assert isinstance(cli_llm, CliLLM)
+        assert cli_llm.extra_args == expected_extra
+        assert cli_llm.supports_function_calling() is False
+        out = cli_llm.call([{"role": "user", "content": "ping"}])
+        assert "-p ping" in out and "--model sonnet" in out
 
 
 # --------------------------------------------------------------------------- Exact 4-Crew Instantiation

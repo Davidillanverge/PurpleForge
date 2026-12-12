@@ -23,8 +23,6 @@ from db import repository as repo
 from db.crypto import SecretCipher
 from db.models import Lab
 from db.states import INFRA_STATES, LabState
-from llm.provider import LLMProvider, Message, ProviderError
-from llm.settings import LLMSettings, build_provider
 
 __all__ = ["SpecError"]
 
@@ -268,90 +266,24 @@ class ProviderTestOutcome(BaseModel):
     error: str | None = None
 
 
-async def ping_provider(provider: LLMProvider, label: str) -> ProviderTestOutcome:
-    """One tiny completion against a single provider (no pool, no failover); closes it.
-    max_tokens leaves room for thinking models, whose reasoning counts as output."""
-    started = time.monotonic()
-    try:
-        resp = await provider.complete([Message.user("Reply with the single word: pong")], max_tokens=256)
-        return ProviderTestOutcome(
-            ok=True, provider=label, model=resp.model, latency_ms=int((time.monotonic() - started) * 1000)
-        )
-    except ProviderError as exc:
-        return ProviderTestOutcome(ok=False, provider=label, error=str(exc))
-    finally:
-        await provider.aclose()
-
-
 async def test_provider(
     session: AsyncSession, principal: Principal, name: str, cipher: SecretCipher | None
 ) -> ProviderTestOutcome:
-    """Test a tenant provider configured in the DB (the UI's providers table)."""
+    """One tiny call through the exact LLM object a run would use (API or CLI)."""
+    import asyncio
+
+    from crew.llm_bridge import build_llm
+
     cfg = await repo.get_provider_config(session, principal.tenant, name)
+    started = time.monotonic()
     try:
-        provider = repo.provider_from_config(cfg, cipher)
-    except ValueError as exc:
-        return ProviderTestOutcome(ok=False, provider=name, error=str(exc))
-    return await ping_provider(provider, name)
-
-
-class EnvProvider(BaseModel):
-    name: str
-    model: str
-    endpoint: str | None = None
-    key_set: bool | None = None  # None: this kind needs no key (ollama)
-
-
-def env_providers() -> tuple[list[EnvProvider], str | None]:
-    """The PF_LLM_* / .env providers, as the fallback pool would build them.
-    Returns (rows, error) — a bad env value is shown instead of crashing the page."""
-    try:
-        st = LLMSettings()
-    except ValueError as exc:
-        return [], str(exc).splitlines()[0]
-    rows = []
-    for name in st.providers:
-        if name == "anthropic":
-            rows.append(
-                EnvProvider(
-                    name=name,
-                    model=st.anthropic_model,
-                    endpoint=st.anthropic_base_url,
-                    key_set=bool(st.anthropic_api_key),
-                )
-            )
-        elif name == "openai":
-            rows.append(
-                EnvProvider(
-                    name=name,
-                    model=st.openai_model,
-                    endpoint=st.openai_base_url,
-                    key_set=bool(st.openai_api_key),
-                )
-            )
-        elif name == "gemini":
-            rows.append(
-                EnvProvider(
-                    name=name, model=st.gemini_model, endpoint=st.gemini_base_url, key_set=bool(st.gemini_api_key)
-                )
-            )
-        elif name == "ollama":
-            rows.append(EnvProvider(name=name, model=st.ollama_model, endpoint=st.ollama_base_url))
-        elif name == "claude_code":
-            rows.append(EnvProvider(name=name, model=st.claude_code_model, endpoint=st.claude_code_bin))
-        elif name == "copilot":
-            rows.append(EnvProvider(name=name, model=st.copilot_model, endpoint=st.copilot_bin))
-        elif name == "antigravity":
-            rows.append(EnvProvider(name=name, model=st.antigravity_model, endpoint=st.antigravity_bin))
-    return rows, None
-
-
-async def test_env_provider(name: str) -> ProviderTestOutcome:
-    """Test one of the .env providers exactly as the fallback pool would build it."""
-    st = LLMSettings()
-    if name not in st.providers:
-        return ProviderTestOutcome(ok=False, provider=name, error=f"{name!r} is not in PF_LLM_PROVIDERS")
-    return await ping_provider(build_provider(name, st), f"{name} (.env)")
+        llm = build_llm(cfg, cipher=cipher)
+        await asyncio.to_thread(llm.call, "Reply with the single word: pong")
+    except Exception as exc:  # noqa: BLE001 - shown in the UI
+        return ProviderTestOutcome(ok=False, provider=name, model=cfg.model, error=f"{type(exc).__name__}: {exc}")
+    return ProviderTestOutcome(
+        ok=True, provider=name, model=cfg.model, latency_ms=int((time.monotonic() - started) * 1000)
+    )
 
 
 def load_manifest_summary(repo_root: Path, lab_name: str) -> dict[str, Any] | None:
@@ -397,37 +329,6 @@ def load_manifest_summary(repo_root: Path, lab_name: str) -> dict[str, Any] | No
             "warnings": recon.get("warnings") or [],
         },
     }
-
-
-class BrainInfo(BaseModel):
-    name: str
-    label: str
-    available: bool
-    reason: str | None = None
-
-
-async def brains(session: AsyncSession, principal: Principal, settings: AppSettings) -> list[BrainInfo]:
-    """Which brains can run an agent on this install right now (shown in the launch forms)."""
-    crew_reason = None
-    if not await repo.list_provider_configs(session, principal.tenant, enabled_only=True):
-        try:
-            st = LLMSettings()
-            keyed = {
-                "anthropic": st.anthropic_api_key,
-                "openai": st.openai_api_key,
-                "gemini": st.gemini_api_key,
-            }
-            if not [n for n in st.providers if n not in keyed or keyed[n]]:
-                crew_reason = "no LLM API provider configured (set a key in .env or add one under providers)"
-        except ValueError as exc:
-            crew_reason = f"invalid LLM settings: {exc}"
-    from api.runner import CLI_BRAINS
-
-    out = [BrainInfo(name="crewai", label="CrewAI (API LLM)", available=crew_reason is None, reason=crew_reason)]
-    for name, cli in CLI_BRAINS.items():
-        reason = cli.availability(settings)
-        out.append(BrainInfo(name=name, label=cli.label, available=reason is None, reason=reason))
-    return out
 
 
 async def lab_state_and_drift(

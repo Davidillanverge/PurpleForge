@@ -1,189 +1,139 @@
-"""Per-tenant LLM bridge: translates PurpleForge DB ``ProviderConfig`` rows into ``crewai.LLM``.
+"""LLM providers: one ``ProviderConfig`` row (configured in the UI) → one CrewAI LLM.
 
-Resolution order:
-1. Explicit ``crewai.LLM`` or model string override (e.g. CLI or tests).
-2. Enabled ``ProviderConfig`` rows for the tenant in PostgreSQL/SQLite (ordered
-   by ``priority`` asc), decrypting API keys with ``SecretCipher``.
-3. Fallback to ``llm.settings.LLMSettings`` (``.env`` / environment variables).
+Every provider follows the same pattern; only the transport differs:
 
-This ensures CrewAI agents always use the exact provider, model, base_url, and
-API key configured per tenant in the PurpleForge UI/DB.
+- API (anthropic, openai, gemini, ollama) → ``crewai.LLM("<kind>/<model>", api_key, base_url)``
+- CLI (claude_code, copilot, antigravity) → ``CliLLM``: ``<bin> -p "<prompt>" [--model <model>]``
+
+The same object serves agent runs and the UI "test" button. Tools stay in CrewAI
+(text ReAct protocol for CLI LLMs), so approvals and lanes work identically.
 """
 
 from __future__ import annotations
 
+import subprocess
+import tempfile
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
-from crewai import LLM
+from crewai import LLM, BaseLLM
 
 from db.crypto import SecretCipher
-from db.models import ProviderConfig
+from db.models import AgentProviderMapping, ProviderConfig
 from db.states import ProviderKind
-from llm.settings import LLMSettings
+
+#: CLI providers: default binary + fixed extra args (the prompt always goes after ``-p``).
+#: In the UI, ``base_url`` overrides the binary path.
+CLI_COMMANDS: dict[ProviderKind, tuple[str, list[str]]] = {
+    ProviderKind.CLAUDE_CODE: ("claude", ["--tools", ""]),  # pure LLM: no built-in tools
+    ProviderKind.COPILOT: ("copilot", ["-s"]),  # -s: print only the answer
+    ProviderKind.ANTIGRAVITY: ("agy", []),
+}
+DEFAULT_TIMEOUT = 600.0
+#: model ids that already carry a LiteLLM/CrewAI route are kept as-is (e.g. "openrouter/...")
+_ROUTED = ("openai/", "anthropic/", "gemini/", "ollama/", "ollama_chat/", "openrouter/", "azure/", "bedrock/")
 
 
 class TenantLLMConfigError(RuntimeError):
     """No enabled/usable LLM provider could be resolved for this tenant."""
 
 
-@dataclass(frozen=True)
-class ResolvedCrewLLM:
-    provider: str
-    model: str
-    llm: LLM
+class CliLLM(BaseLLM):
+    """A CLI used as a plain text LLM: ``<binary> -p <prompt> [--model m] <extra_args>``."""
 
+    binary: str
+    extra_args: list[str] = []
+    timeout: float = DEFAULT_TIMEOUT
 
-_KNOWN_CREWAI_PREFIXES = (
-    "openai/",
-    "anthropic/",
-    "claude/",
-    "gemini/",
-    "google/",
-    "ollama/",
-    "ollama_chat/",
-    "openrouter/",
-    "azure/",
-    "azure_openai/",
-    "bedrock/",
-    "aws/",
-    "deepseek/",
-    "hosted_vllm/",
-    "cerebras/",
-    "dashscope/",
-    "snowflake/",
-    "deepinfra/",
-)
+    def supports_function_calling(self) -> bool:
+        return False
 
-
-def _crewai_model_id(kind: ProviderKind | str, model: str) -> str:
-    k = kind.value if isinstance(kind, ProviderKind) else str(kind).lower()
-    # Only keep model verbatim if it already carries a known CrewAI provider prefix;
-    # org/model names (e.g. OpenRouter's "nvidia/nemotron-3-ultra-550b-a55b:free")
-    # must still be prefixed with the configured provider kind ("openai/...").
-    if model.lower().startswith(_KNOWN_CREWAI_PREFIXES):
-        return model
-    if k == "anthropic":
-        return f"anthropic/{model}"
-    if k == "openai":
-        return f"openai/{model}"
-    if k == "gemini":
-        return f"gemini/{model}"
-    if k == "ollama":
-        return f"ollama/{model}"
-    if k in ("claude_code", "copilot", "antigravity"):
-        return f"anthropic/{model}"
-    return f"{k}/{model}"
-
-
-def build_crew_llm_from_config(
-    cfg: ProviderConfig,
-    *,
-    cipher: SecretCipher | None = None,
-    model_override: str | None = None,
-) -> ResolvedCrewLLM:
-    """Convert one ``ProviderConfig`` DB row into a ``crewai.LLM`` instance."""
-    api_key: str | None = None
-    if cfg.api_key_encrypted:
-        if cipher is None:
-            raise TenantLLMConfigError(f"provider '{cfg.name}' has an encrypted API key but no SecretCipher was given")
-        api_key = cipher.decrypt(cfg.api_key_encrypted)
-
-    effective_model = model_override.strip() if model_override and model_override.strip() else cfg.model
-    model_id = _crewai_model_id(cfg.kind, effective_model)
-    kwargs: dict[str, Any] = {"model": model_id}
-    if api_key:
-        kwargs["api_key"] = api_key
-    if cfg.base_url:
-        kwargs["base_url"] = cfg.base_url
-    if cfg.timeout_seconds:
-        kwargs["timeout"] = cfg.timeout_seconds
-    if cfg.context_window:
-        kwargs["context_window_size"] = cfg.context_window
-
-    return ResolvedCrewLLM(provider=cfg.name, model=effective_model, llm=LLM(**kwargs))
-
-
-def resolve_tenant_crew_llms(
-    configs: Sequence[ProviderConfig],
-    *,
-    cipher: SecretCipher | None = None,
-    env_fallback: LLMSettings | None = None,
-) -> list[ResolvedCrewLLM]:
-    """Return ordered list of usable ``ResolvedCrewLLM`` for a tenant (DB first, then .env fallback)."""
-    enabled = sorted((c for c in configs if c.enabled), key=lambda c: (c.priority, c.name))
-    out: list[ResolvedCrewLLM] = []
-    _CLI_KINDS = (ProviderKind.CLAUDE_CODE, ProviderKind.COPILOT, ProviderKind.ANTIGRAVITY)
-    for cfg in enabled:
-        # CLI providers are pipe-based (claude -p, copilot -p, gemini -p) — they work
-        # with the standalone LLMPool, not with CrewAI's native LLM class.
-        if cfg.kind in _CLI_KINDS:
-            continue
-        if cfg.kind is ProviderKind.OLLAMA:
-            pass  # local, no key needed
-        elif cfg.kind in (ProviderKind.ANTHROPIC, ProviderKind.GEMINI) and not cfg.api_key_encrypted:
-            continue
-        elif cfg.kind is ProviderKind.OPENAI and not cfg.api_key_encrypted and not cfg.base_url:
-            continue
-        out.append(build_crew_llm_from_config(cfg, cipher=cipher))
-
-    if out:
+    def call(self, messages: Any, *args: Any, **kwargs: Any) -> str:  # type: ignore[override]
+        cmd = [self.binary, "-p", flatten_messages(messages)]
+        if self.model and self.model != "default":
+            cmd += ["--model", self.model]
+        cmd += self.extra_args
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                timeout=self.timeout,
+                stdin=subprocess.DEVNULL,
+                cwd=tempfile.gettempdir(),  # never let the CLI pick up this repo as its workspace
+            )
+        except FileNotFoundError as exc:
+            raise RuntimeError(f"{self.binary!r} not found: install it or set its path in the provider") from exc
+        except subprocess.TimeoutExpired as exc:
+            raise RuntimeError(f"{self.binary} -p timed out after {self.timeout:.0f}s") from exc
+        out = proc.stdout.strip()
+        if proc.returncode != 0 or not out:
+            detail = (proc.stderr or proc.stdout).strip()[-500:]
+            raise RuntimeError(f"{self.binary} -p exited {proc.returncode}: {detail or 'no output'}")
+        for stop in self.stop or []:  # ReAct stop words ("\nObservation:")
+            out = out.split(stop, 1)[0]
         return out
 
-    # Fallback to .env / LLMSettings when tenant has no DB provider rows configured
-    st = env_fallback or LLMSettings()
-    for name in st.providers:
-        if name == "anthropic" and st.anthropic_api_key:
-            kwargs: dict[str, Any] = {
-                "model": _crewai_model_id("anthropic", st.anthropic_model),
-                "api_key": st.anthropic_api_key.get_secret_value(),
-                "timeout": st.anthropic_timeout,
-            }
-            if st.anthropic_base_url:
-                kwargs["base_url"] = st.anthropic_base_url
-            out.append(ResolvedCrewLLM(provider="anthropic", model=st.anthropic_model, llm=LLM(**kwargs)))
-        elif name == "openai" and st.openai_api_key:
-            kwargs = {
-                "model": _crewai_model_id("openai", st.openai_model),
-                "api_key": st.openai_api_key.get_secret_value(),
-                "timeout": st.openai_timeout,
-            }
-            if st.openai_base_url:
-                kwargs["base_url"] = st.openai_base_url
-            out.append(ResolvedCrewLLM(provider="openai", model=st.openai_model, llm=LLM(**kwargs)))
-        elif name == "gemini" and st.gemini_api_key:
-            kwargs = {
-                "model": _crewai_model_id("gemini", st.gemini_model),
-                "api_key": st.gemini_api_key.get_secret_value(),
-                "timeout": st.gemini_timeout,
-            }
-            out.append(ResolvedCrewLLM(provider="gemini", model=st.gemini_model, llm=LLM(**kwargs)))
-        elif name == "ollama":
-            out.append(
-                ResolvedCrewLLM(
-                    provider="ollama",
-                    model=st.ollama_model,
-                    llm=LLM(
-                        model=_crewai_model_id("ollama", st.ollama_model),
-                        base_url=st.ollama_base_url,
-                        timeout=st.ollama_timeout,
-                    ),
-                )
-            )
-        # claude_code, copilot, antigravity: CLI pipe providers — skipped here,
-        # they work with the standalone LLMPool, not CrewAI's native LLM class.
-    if not out:
-        raise TenantLLMConfigError(
-            "no LLM provider configured for tenant (configure one in UI/DB providers or set PF_LLM_* / API keys in .env)"
-        )
-    return out
+
+def flatten_messages(messages: str | list[dict[str, Any]]) -> str:
+    """Chat messages → one prompt for a single ``-p`` call."""
+    if isinstance(messages, str):
+        return messages
+    if len(messages) == 1:
+        return str(messages[0].get("content", ""))
+    return "\n\n".join(f"[{m.get('role', 'user')}]\n{m.get('content', '')}" for m in messages)
 
 
-def primary_tenant_crew_llm(
+def build_llm(cfg: ProviderConfig, *, cipher: SecretCipher | None = None, model: str | None = None) -> BaseLLM:
+    """One provider row → its LLM. ``model`` overrides ``cfg.model`` (per-agent mapping)."""
+    model = (model or cfg.model or "").strip()
+    timeout = cfg.timeout_seconds or DEFAULT_TIMEOUT
+
+    if cfg.kind in CLI_COMMANDS:
+        binary, extra = CLI_COMMANDS[cfg.kind]
+        return CliLLM(model=model or "default", binary=cfg.base_url or binary, extra_args=extra, timeout=timeout)
+
+    if not model:
+        raise TenantLLMConfigError(f"provider {cfg.name!r} has no model")
+    kwargs: dict[str, Any] = {
+        "model": model if model.lower().startswith(_ROUTED) else f"{cfg.kind.value}/{model}",
+        "timeout": timeout,
+    }
+    if cfg.api_key_encrypted:
+        if cipher is None:
+            raise TenantLLMConfigError(f"provider {cfg.name!r} has a stored key but PF_SECRET_KEY is not set")
+        kwargs["api_key"] = cipher.decrypt(cfg.api_key_encrypted)
+    if cfg.base_url:
+        kwargs["base_url"] = cfg.base_url
+    if cfg.context_window:
+        kwargs["context_window_size"] = cfg.context_window
+    return LLM(**kwargs)
+
+
+@dataclass
+class RunLLMs:
+    """What a run needs: the default LLM (first enabled provider) + per-agent overrides."""
+
+    llm: BaseLLM | None = None
+    provider: str | None = None
+    model: str | None = None
+    per_agent: dict[str, BaseLLM] = field(default_factory=dict)
+
+
+def resolve_run_llms(
     configs: Sequence[ProviderConfig],
+    mappings: Sequence[AgentProviderMapping] = (),
     *,
     cipher: SecretCipher | None = None,
-    env_fallback: LLMSettings | None = None,
-) -> ResolvedCrewLLM:
-    return resolve_tenant_crew_llms(configs, cipher=cipher, env_fallback=env_fallback)[0]
+) -> RunLLMs:
+    enabled = sorted((c for c in configs if c.enabled), key=lambda c: (c.priority, c.name))
+    out = RunLLMs()
+    if enabled:
+        first = enabled[0]
+        out.llm, out.provider, out.model = build_llm(first, cipher=cipher), first.name, first.model
+    by_name = {c.name: c for c in enabled}
+    for m in mappings:
+        if m.provider_name in by_name:
+            out.per_agent[m.agent_name] = build_llm(by_name[m.provider_name], cipher=cipher, model=m.model)
+    return out

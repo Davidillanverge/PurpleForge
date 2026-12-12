@@ -16,9 +16,8 @@ from agents import (
     RunStatus,
     Tool,
     ToolResult,
-    relay_failover,
 )
-from llm import LLMPool, ProviderConfigError, Role, StopReason, TransientProviderError
+from llm import ProviderConfigError, Role, StopReason, TransientProviderError
 
 
 class EchoInput(BaseModel):
@@ -217,29 +216,6 @@ async def test_cancellation_emits_event():
     with pytest.raises(asyncio.CancelledError):
         await task
     assert events[-1].type is EventType.RUN_CANCELLED
-
-
-async def test_pool_failover_lands_in_run_events():
-    class Down:
-        name, model = "anthropic", "m"
-
-        async def complete(self, *a, **k):
-            raise TransientProviderError("overloaded")
-
-        async def aclose(self):
-            pass
-
-    async def no_sleep(_):
-        pass
-
-    pool = LLMPool(
-        [Down(), ScriptedLLM(reply("from ollama"))], max_retries=0, on_failover=relay_failover, sleep=no_sleep
-    )
-    eng, events = engine(pool)
-    res = await eng.run("x")
-    assert res.output == "from ollama"
-    fo = next(e for e in events if e.type is EventType.PROVIDER_FAILOVER)
-    assert fo.data["from_provider"] == "anthropic" and fo.data["to_provider"] == "fake"
 
 
 async def test_unexpected_llm_exception_is_a_visible_failure():

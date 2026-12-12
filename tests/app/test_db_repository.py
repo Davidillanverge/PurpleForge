@@ -21,7 +21,7 @@ from db.states import (
     ProviderKind,
     RunState,
 )
-from llm import AnthropicProvider, OllamaProvider, ToolCall
+from llm import ToolCall
 
 T1, T2 = "tenant-a", "tenant-b"
 KEY = "k" * 40
@@ -230,7 +230,7 @@ def test_cipher_roundtrip_and_requires_key():
         SecretCipher("short")
 
 
-async def test_provider_configs_build_tenant_pool(session):
+async def test_provider_configs_persist_priority_and_encrypt_key(session):
     cipher = SecretCipher(KEY)
     await repo.upsert_provider_config(
         session,
@@ -259,23 +259,11 @@ async def test_provider_configs_build_tenant_pool(session):
     assert cfg.has_api_key
     await repo.upsert_provider_config(session, T1, name="off", kind=ProviderKind.OLLAMA, model="x", enabled=False)
 
-    pool = await repo.build_tenant_pool(session, T1, cipher=cipher)
-    assert [p.name for p in pool.providers] == ["claude", "local"]
-    assert isinstance(pool.providers[0], AnthropicProvider) and pool.providers[0].model == "claude-opus-5-5"
-    assert isinstance(pool.providers[1], OllamaProvider)
-    await pool.aclose()
+    enabled = await repo.list_provider_configs(session, T1, enabled_only=True)
+    assert [p.name for p in enabled] == ["claude", "local"]
+    assert enabled[0].model == "opus"
 
     with pytest.raises(ValueError):
         await repo.upsert_provider_config(
             session, T1, name="nokey", kind=ProviderKind.ANTHROPIC, model="m", api_key="sk"
         )
-
-
-async def test_tenant_without_configs_falls_back_to_env(session, monkeypatch):
-    from llm.settings import LLMSettings
-
-    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
-    monkeypatch.delenv("PF_LLM_ANTHROPIC_API_KEY", raising=False)
-    pool = await repo.build_tenant_pool(session, T2, settings=LLMSettings(_env_file=None))
-    assert [p.name for p in pool.providers] == ["ollama"]
-    await pool.aclose()

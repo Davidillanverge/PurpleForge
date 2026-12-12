@@ -8,28 +8,27 @@
     <a href="/settings/integrations" class="text-cyan-300 hover:underline">→ integrations (cloud, telemetry)</a>
   </div>
 </div>
-<p class="mb-6 max-w-3xl text-term-dim">Configure your LLM providers and API keys here.
-  Agents use enabled providers in priority order with automatic failover.
-  API keys are encrypted at rest with <span class="text-term-fg">PF_SECRET_KEY</span> and never shown again.</p>
+<p class="mb-6 max-w-3xl text-term-dim">Configure LLM providers here — APIs (<span class="text-term-fg">anthropic, openai, gemini, ollama</span>) or local CLIs via <code class="text-term-fg">-p</code> (<span class="text-term-fg">claude_code, copilot, antigravity</span>).
+  The lowest-priority enabled provider is used by default; override per agent in <a href="/settings/agents" class="text-cyan-300 hover:underline">agents</a>.
+  API keys are encrypted at rest with <span class="text-term-fg">PF_SECRET_KEY</span>.</p>
 
 {% if not cipher_ready %}
 <div class="mb-6 rounded border border-amber-500/60 bg-amber-500/5 px-4 py-3 text-amber-200">
   <p class="font-bold">⚠ PF_SECRET_KEY is not configured on the server</p>
-  <p class="mt-1 text-xs">Encrypted API keys cannot be saved until <code class="text-term-fg">PF_SECRET_KEY</code> is set in the environment (≥ 32 random characters). Generate a key with:</p>
+  <p class="mt-1 text-xs">Encrypted API keys cannot be saved until <code class="text-term-fg">PF_SECRET_KEY</code> is set in the environment (≥ 32 random characters). CLI providers and Ollama work without a key. Generate a key with:</p>
   <pre class="mt-2 overflow-x-auto rounded bg-black/40 px-3 py-1.5 text-xs text-term-fg">python3 -c "import secrets; print('PF_SECRET_KEY=' + secrets.token_urlsafe(48))"</pre>
 </div>
 {% endif %}
 
-{# ── LLM providers (UI DB) ─────────────────────────────────────────── #}
+{% set cli_kinds = ['claude_code', 'copilot', 'antigravity'] %}
 <div class="mb-8 grid gap-6 lg:grid-cols-[1fr_25rem]">
   <section class="panel overflow-x-auto">
     <div class="panel-title flex items-center justify-between">
-      <span>LLM providers (database)</span>
-      {% if providers %}<span class="normal-case tracking-normal text-green-300">● overrides .env</span>
-      {% else %}<span class="normal-case tracking-normal text-term-dim">○ not configured (uses .env if present)</span>{% endif %}
+      <span>LLM providers</span>
+      <span class="normal-case tracking-normal text-term-dim">{{ providers|length }} configured</span>
     </div>
     <table class="table">
-      <thead><tr><th>prio</th><th>name</th><th>type</th><th>model</th><th>ctx</th><th>endpoint</th><th>key</th><th></th></tr></thead>
+      <thead><tr><th>prio</th><th>name</th><th>type</th><th>model</th><th>ctx</th><th>endpoint / bin</th><th>key</th><th></th></tr></thead>
       <tbody id="provider-rows">
         {% for p in providers %}
         <tr class="{{ '' if p.enabled else 'opacity-50' }}">
@@ -39,7 +38,7 @@
           <td>{{ p.model }}</td>
           <td class="text-term-dim">{% if p.context_window %}{{ "{}K".format(p.context_window // 1024) if p.context_window >= 1024 else p.context_window }}{% else %}auto{% endif %}</td>
           <td class="text-term-dim">{{ p.base_url or "default" }}</td>
-          <td>{% if p.has_api_key %}<span class="text-green-300">✓ encrypted</span>{% else %}<span class="text-term-dim">—</span>{% endif %}</td>
+          <td>{% if p.kind.value in cli_kinds %}<span class="text-term-dim">cli</span>{% elif p.has_api_key %}<span class="text-green-300">✓ encrypted</span>{% else %}<span class="text-term-dim">—</span>{% endif %}</td>
           <td class="whitespace-nowrap text-right">
             <a class="btn-ghost" href="/settings/providers?edit={{ p.name }}">edit</a>
             <button class="btn-ghost" hx-post="/ui/providers/{{ p.name }}/toggle">{{ "off" if p.enabled else "on" }}</button>
@@ -49,7 +48,7 @@
         </tr>
         <tr><td colspan="8" id="test-{{ p.name }}" class="border-0 p-0"></td></tr>
         {% else %}
-        <tr><td colspan="8" class="py-6 text-center text-term-dim">Add a provider on the right panel to get started without editing <code>.env</code>.</td></tr>
+        <tr><td colspan="8" class="py-6 text-center text-term-dim">Add an API or CLI provider on the right panel to get started.</td></tr>
         {% endfor %}
       </tbody>
     </table>
@@ -65,22 +64,30 @@
         <div>
           <label class="label" for="pname">name</label>
           <input class="input" id="pname" name="name" required pattern="[a-z][a-z0-9_\-]{0,63}"
-            value="{{ editing.name if editing else '' }}" placeholder="openai-main · claude · local">
+            value="{{ editing.name if editing else '' }}" placeholder="openai-main · claude-cli · local">
         </div>
         <div>
           <label class="label" for="kind">type</label>
-          <select class="input" id="kind" name="kind">
-            {% for k in kinds %}
-            <option value="{{ k }}" {% if editing and editing.kind.value == k %}selected{% endif %}>{{ k }}</option>
-            {% endfor %}
+          <select class="input" id="kind" name="kind" onchange="updateKindHints()">
+            <optgroup label="API">
+              {% for k in ['anthropic', 'openai', 'gemini', 'ollama'] %}
+              <option value="{{ k }}" {% if editing and editing.kind.value == k %}selected{% endif %}>{{ k }}</option>
+              {% endfor %}
+            </optgroup>
+            <optgroup label="CLI (-p)">
+              {% for k in cli_kinds %}
+              <option value="{{ k }}" {% if editing and editing.kind.value == k %}selected{% endif %}>{{ k }}</option>
+              {% endfor %}
+            </optgroup>
           </select>
         </div>
       </div>
       <div>
         <label class="label" for="model">model</label>
-        <input class="input" id="model" name="model" required
+        <input class="input" id="model" name="model"
           value="{{ editing.model if editing else '' }}"
-          placeholder="gpt-4o · sonnet · gemini-flash-latest · qwen3:8b">
+          placeholder="claude-sonnet-4-5 · gpt-4o · gemini-2.5-flash · qwen3:8b">
+        <p id="model-hint" class="mt-1 text-[11px] text-term-dim">Required for API providers; optional for CLI providers (empty = CLI default).</p>
       </div>
       <div class="grid grid-cols-3 gap-3">
         <div>
@@ -90,7 +97,7 @@
         <div>
           <label class="label" for="timeout">timeout (s)</label>
           <input class="input" id="timeout" name="timeout_seconds" type="number" step="any" min="1"
-            value="{{ editing.timeout_seconds if editing and editing.timeout_seconds is not none else '' }}" placeholder="default">
+            value="{{ editing.timeout_seconds if editing and editing.timeout_seconds is not none else '' }}" placeholder="600">
         </div>
         <div>
           <label class="label" for="context_window">context window</label>
@@ -99,16 +106,16 @@
         </div>
       </div>
       <div>
-        <label class="label" for="base_url">base url (optional)</label>
+        <label class="label" id="base-url-label" for="base_url">base url / binary path (optional)</label>
         <input class="input" id="base_url" name="base_url"
           value="{{ editing.base_url or '' if editing else '' }}"
-          placeholder="OpenRouter / Groq / vLLM / LM Studio / http://localhost:11434">
-        <p class="mt-1 text-[11px] text-term-dim">With type <code class="text-term-fg">openai</code>, any OpenAI-compatible endpoint works by setting its <code class="text-term-fg">base_url</code>.</p>
+          placeholder="http://localhost:11434 · OpenRouter URL · or CLI binary path">
+        <p id="base-url-hint" class="mt-1 text-[11px] text-term-dim">API: custom endpoint (e.g. Ollama/OpenRouter). CLI: override binary path (default: <code class="text-term-fg">claude</code>, <code class="text-term-fg">copilot</code>, <code class="text-term-fg">agy</code>).</p>
       </div>
-      <div>
+      <div id="api-key-group">
         <label class="label" for="api_key">api key</label>
         <input class="input" id="api_key" name="api_key" type="password" autocomplete="off"
-          placeholder="{{ 'empty = keep saved key' if editing and editing.has_api_key else 'sk-... / AIza... (optional for ollama/local)' }}"
+          placeholder="{{ 'empty = keep saved key' if editing and editing.has_api_key else 'sk-... / AIza... (not needed for ollama or CLI)' }}"
           {% if not cipher_ready %}disabled{% endif %}>
         {% if editing and editing.has_api_key %}
         <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear_api_key" value="yes"> clear saved key</label>
@@ -122,36 +129,19 @@
         {% if editing %}<button class="btn-ghost" type="button" hx-post="/ui/providers/{{ editing.name }}/test" hx-target="#test-form" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button>{% endif %}
       </div>
       <div id="test-form"></div>
-      <p class="text-[11px] text-term-dim">The key is never shown again: it is stored encrypted and used only by the server.</p>
+      <p class="text-[11px] text-term-dim">API keys are encrypted at rest and never shown again. CLI providers use your local CLI login.</p>
     </form>
   </section>
 </div>
-
-{# ── .env fallback ──────────────────────────────────────────────────── #}
-<section class="panel overflow-x-auto">
-  <div class="panel-title flex items-center justify-between">
-    <span>environment fallback (.env / PF_LLM_*)</span>
-    {% if providers %}<span class="normal-case tracking-normal text-term-dim">○ inactive: UI-configured providers take precedence</span>
-    {% else %}<span class="normal-case tracking-normal text-cyan-300">● active as fallback</span>{% endif %}
-  </div>
-  {% if env_error %}<div class="px-4 py-3 text-red-200">✗ invalid configuration: {{ env_error }}</div>{% endif %}
-  <table class="table">
-    <thead><tr><th>order</th><th>provider</th><th>model</th><th>endpoint</th><th>key</th><th></th></tr></thead>
-    <tbody>
-      {% for p in env_rows %}
-      <tr>
-        <td>{{ loop.index }}</td>
-        <td class="text-term-fg">{{ p.name }}</td>
-        <td>{{ p.model }}</td>
-        <td class="text-term-dim">{{ p.endpoint or "default" }}</td>
-        <td>{% if p.key_set is none %}<span class="text-term-dim">n/a</span>{% elif p.key_set %}<span class="text-green-300">✓ in .env</span>{% else %}<span class="text-red-300">✗ missing (skipped)</span>{% endif %}</td>
-        <td class="text-right"><button class="btn-ghost" hx-post="/ui/providers/env/{{ p.name }}/test" hx-target="#test-env-{{ p.name }}" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button></td>
-      </tr>
-      <tr><td colspan="6" id="test-env-{{ p.name }}" class="border-0 p-0"></td></tr>
-      {% else %}
-      <tr><td colspan="6" class="py-6 text-center text-term-dim">none in PF_LLM_PROVIDERS</td></tr>
-      {% endfor %}
-    </tbody>
-  </table>
-</section>
+<script>
+function updateKindHints() {
+  const kind = document.getElementById('kind').value;
+  const isCli = ['claude_code', 'copilot', 'antigravity'].includes(kind);
+  const keyGroup = document.getElementById('api-key-group');
+  if (keyGroup) keyGroup.style.display = isCli ? 'none' : '';
+  const urlLabel = document.getElementById('base-url-label');
+  if (urlLabel) urlLabel.textContent = isCli ? 'binary path (optional)' : 'base url (optional)';
+}
+updateKindHints();
+</script>
 {% endblock %}

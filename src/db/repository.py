@@ -24,19 +24,17 @@ from core.events import AgentEvent as EngineEvent
 from core.events import AgentResult, EventType
 from db.base import utcnow
 from db.crypto import SecretCipher
-from db.models import AgentEvent, AgentProviderMapping, AgentRun, Approval, IntegrationConfig, Lab, LabTransition, ProviderConfig
+from db.models import (
+    AgentEvent,
+    AgentProviderMapping,
+    AgentRun,
+    Approval,
+    IntegrationConfig,
+    Lab,
+    LabTransition,
+    ProviderConfig,
+)
 from db.states import INFRA_STATES, ApprovalStatus, LabState, ProviderKind, RunState, check_transition
-from llm.antigravity_provider import AntigravityProvider
-from llm.anthropic_provider import AnthropicProvider
-from llm.claude_code_provider import ClaudeCodeProvider
-from llm.copilot_provider import CopilotProvider
-from llm.gemini_provider import DEFAULT_BASE_URL as GEMINI_DEFAULT_BASE_URL
-from llm.gemini_provider import GeminiProvider
-from llm.ollama_provider import DEFAULT_NUM_CTX, OllamaProvider
-from llm.openai_provider import OpenAIProvider
-from llm.pool import FailoverCallback, LLMPool
-from llm.provider import LLMProvider
-from llm.settings import LLMSettings, build_pool
 
 
 class NotFound(LookupError):
@@ -436,93 +434,6 @@ async def list_provider_configs(
     if enabled_only:
         stmt = stmt.where(ProviderConfig.enabled.is_(True))
     return (await session.execute(stmt.order_by(ProviderConfig.priority, ProviderConfig.name))).scalars().all()
-
-
-def provider_from_config(cfg: ProviderConfig, cipher: SecretCipher | None) -> LLMProvider:
-    if cfg.kind is ProviderKind.ANTHROPIC:
-        key = cipher.decrypt(cfg.api_key_encrypted) if (cfg.api_key_encrypted and cipher) else None
-        if cfg.api_key_encrypted and cipher is None:
-            raise ValueError(f"provider {cfg.name!r} has a stored key but no PF_SECRET_KEY is configured")
-        return AnthropicProvider(
-            name=cfg.name, api_key=key, model=cfg.model, base_url=cfg.base_url, timeout=cfg.timeout_seconds or 120.0
-        )
-    if cfg.kind is ProviderKind.OPENAI:
-        if cfg.api_key_encrypted and cipher is None:
-            raise ValueError(f"provider {cfg.name!r} has a stored key but no PF_SECRET_KEY is configured")
-        okey = cipher.decrypt(cfg.api_key_encrypted) if (cfg.api_key_encrypted and cipher) else None
-        return OpenAIProvider(
-            name=cfg.name,
-            api_key=okey,
-            model=cfg.model,
-            base_url=cfg.base_url,
-            timeout=cfg.timeout_seconds or 120.0,
-        )
-    if cfg.kind is ProviderKind.GEMINI:
-        if cfg.api_key_encrypted and cipher is None:
-            raise ValueError(f"provider {cfg.name!r} has a stored key but no PF_SECRET_KEY is configured")
-        gkey = cipher.decrypt(cfg.api_key_encrypted) if (cfg.api_key_encrypted and cipher) else None
-        return GeminiProvider(
-            name=cfg.name,
-            api_key=gkey,
-            model=cfg.model,
-            base_url=cfg.base_url or GEMINI_DEFAULT_BASE_URL,
-            timeout=cfg.timeout_seconds or 600.0,
-        )
-    if cfg.kind is ProviderKind.OLLAMA:
-        return OllamaProvider(
-            num_ctx=int(cfg.options.get("num_ctx", DEFAULT_NUM_CTX)),
-            name=cfg.name,
-            model=cfg.model,
-            base_url=cfg.base_url or "http://localhost:11434",
-            timeout=cfg.timeout_seconds or 300.0,
-        )
-    if cfg.kind is ProviderKind.CLAUDE_CODE:
-        return ClaudeCodeProvider(
-            name=cfg.name,
-            model=cfg.model,
-            timeout=cfg.timeout_seconds or 300.0,
-            claude_bin=cfg.base_url or None,
-        )
-    if cfg.kind is ProviderKind.COPILOT:
-        return CopilotProvider(
-            name=cfg.name,
-            model=cfg.model,
-            timeout=cfg.timeout_seconds or 300.0,
-            copilot_bin=cfg.base_url or None,
-        )
-    if cfg.kind is ProviderKind.ANTIGRAVITY:
-        return AntigravityProvider(
-            name=cfg.name,
-            model=cfg.model,
-            timeout=cfg.timeout_seconds or 300.0,
-            gemini_bin=cfg.base_url or None,
-        )
-    raise ValueError(f"unknown provider kind {cfg.kind!r}")
-
-
-async def build_tenant_pool(
-    session: AsyncSession,
-    tenant_id: str,
-    *,
-    cipher: SecretCipher | None = None,
-    settings: LLMSettings | None = None,
-    on_failover: FailoverCallback | None = None,
-) -> LLMPool:
-    """The tenant's enabled ProviderConfigs (by priority); falls back to the
-    PF_LLM_* env pool when the tenant has configured none."""
-    settings = settings or LLMSettings()
-    configs = await list_provider_configs(session, tenant_id, enabled_only=True)
-    if not configs:
-        return build_pool(settings, on_failover=on_failover)
-    return LLMPool(
-        [provider_from_config(c, cipher) for c in configs],
-        max_retries=settings.max_retries,
-        backoff_base=settings.backoff_base,
-        backoff_max=settings.backoff_max,
-        cooldown_seconds=settings.cooldown_seconds,
-        max_retry_after=settings.max_retry_after,
-        on_failover=on_failover,
-    )
 
 
 # --------------------------------------------------------------------------- API helpers

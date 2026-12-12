@@ -253,21 +253,6 @@ async def check_caldera(env: Mapping[str, str]) -> CheckResult:
     return CheckResult(r.status_code < 500, f"server responded (HTTP {r.status_code}){note}")
 
 
-async def check_claude_cli(env: Mapping[str, str]) -> CheckResult:
-    claude = shutil.which(env.get("PF_CLAUDE_BIN") or "claude")
-    if claude is None:
-        return CheckResult(False, "`claude` (Claude Code CLI) is not installed or not on PATH")
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            claude, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-        )
-        out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
-        version = out.decode(errors="replace").strip()[:200]
-    except (OSError, asyncio.TimeoutError) as exc:
-        return CheckResult(False, f"failed to run `claude --version`: {exc}")
-    return CheckResult(True, f"Claude Code CLI available: {version}")
-
-
 async def check_gcp(env: Mapping[str, str]) -> CheckResult:
     project = env.get("GOOGLE_PROJECT") or env.get("GCP_PROJECT_ID") or env.get("CLOUDSDK_CORE_PROJECT")
     if not project:
@@ -300,21 +285,6 @@ async def check_gcp(env: Mapping[str, str]) -> CheckResult:
     if proc.returncode != 0:
         return CheckResult(False, text[:400] or f"gcloud exited {proc.returncode}")
     return CheckResult(True, f"authenticated to GCP project: {text[:200]}")
-
-
-async def check_copilot_cli(env: Mapping[str, str]) -> CheckResult:
-    copilot = shutil.which(env.get("PF_COPILOT_BIN") or "copilot")
-    if copilot is None:
-        return CheckResult(False, "`copilot` (GitHub Copilot CLI) is not installed or not on PATH")
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            copilot, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT
-        )
-        out, _ = await asyncio.wait_for(proc.communicate(), CHECK_TIMEOUT)
-        version = out.decode(errors="replace").strip()[:200]
-    except (OSError, asyncio.TimeoutError) as exc:
-        return CheckResult(False, f"failed to run `copilot --version`: {exc}")
-    return CheckResult(True, f"GitHub Copilot CLI available: {version}")
 
 
 # --------------------------------------------------------------------------- catalog
@@ -469,14 +439,8 @@ AGENT_INTEGRATIONS: tuple[Integration, ...] = (
         "agent_defaults",
         "Agents — defaults",
         "agents",
-        "Default brain for runs and maximum wait time for human approvals.",
+        "Maximum wait time for human approvals.",
         (
-            Field(
-                "PF_AGENT_BRAIN",
-                "default brain",
-                placeholder="crewai",
-                help="valid values: crewai | claude-subscription | copilot-subscription",
-            ),
             Field(
                 "PF_APPROVAL_TIMEOUT_SECONDS",
                 "approval timeout (s)",
@@ -484,40 +448,6 @@ AGENT_INTEGRATIONS: tuple[Integration, ...] = (
                 help="time until a pending approval expires (denied by default)",
             ),
         ),
-    ),
-    Integration(
-        "claude_cli",
-        "Claude Code (subscription)",
-        "agents",
-        "OAuth token (`claude setup-token`) and model to run agents with your Pro/Max subscription without an API key.",
-        (
-            Field(
-                "CLAUDE_CODE_OAUTH_TOKEN",
-                "OAuth token",
-                secret=True,
-                help="generated with `claude setup-token`; empty = local `claude` session",
-            ),
-            Field("PF_CLAUDE_MODEL", "model", placeholder="sonnet"),
-            Field("PF_CLAUDE_WALL_SECONDS", "time limit (s)", placeholder="7200"),
-        ),
-        test=check_claude_cli,
-    ),
-    Integration(
-        "copilot_cli",
-        "GitHub Copilot (subscription)",
-        "agents",
-        "GitHub token and model to run agents with your GitHub Copilot CLI seat.",
-        (
-            Field(
-                "COPILOT_GITHUB_TOKEN",
-                "GitHub token",
-                secret=True,
-                help="OAuth or fine-grained PAT; empty = local `copilot login` session",
-            ),
-            Field("PF_COPILOT_MODEL", "model", placeholder="claude-sonnet-4.6"),
-            Field("PF_COPILOT_WALL_SECONDS", "time limit (s)", placeholder="7200"),
-        ),
-        test=check_copilot_cli,
     ),
 )
 
@@ -553,9 +483,7 @@ def check_value(f: Field, value: str) -> str:
         raise IntegrationInputError(f"{f.label}: cannot contain line breaks")
     if "\x00" in value:
         raise IntegrationInputError(f"{f.label}: contains null bytes")
-    if value and f.env == "PF_AGENT_BRAIN" and value not in ("crewai", "claude-subscription", "copilot-subscription"):
-        raise IntegrationInputError(f"{f.label}: must be crewai, claude-subscription, or copilot-subscription")
-    if value and f.env in ("PF_APPROVAL_TIMEOUT_SECONDS", "PF_CLAUDE_WALL_SECONDS", "PF_COPILOT_WALL_SECONDS"):
+    if value and f.env == "PF_APPROVAL_TIMEOUT_SECONDS":
         try:
             num = float(value)
         except ValueError:
@@ -650,36 +578,14 @@ async def tenant_agent_settings(
     cipher: SecretCipher | None,
     base: Any,
 ) -> Any:
-    """Overlay UI-configured agent/subscription settings (``AGENT_GROUPS``) onto ``AppSettings``."""
-    from pydantic import SecretStr
-
+    """Overlay UI-configured agent settings (``AGENT_GROUPS``) onto ``AppSettings``."""
     overlay = await tenant_env(session, tenant, cipher, groups=AGENT_GROUPS)
     if not overlay:
         return base
     updates: dict[str, Any] = {}
-    if overlay.get("PF_AGENT_BRAIN") in ("crewai", "claude-subscription", "copilot-subscription"):
-        updates["agent_brain"] = overlay["PF_AGENT_BRAIN"]
     if overlay.get("PF_APPROVAL_TIMEOUT_SECONDS"):
         try:
             updates["approval_timeout_seconds"] = float(str(overlay["PF_APPROVAL_TIMEOUT_SECONDS"]))
-        except ValueError:
-            pass
-    if overlay.get("CLAUDE_CODE_OAUTH_TOKEN"):
-        updates["claude_oauth_token"] = SecretStr(str(overlay["CLAUDE_CODE_OAUTH_TOKEN"]))
-    if overlay.get("PF_CLAUDE_MODEL"):
-        updates["claude_model"] = str(overlay["PF_CLAUDE_MODEL"])
-    if overlay.get("PF_CLAUDE_WALL_SECONDS"):
-        try:
-            updates["claude_wall_seconds"] = float(str(overlay["PF_CLAUDE_WALL_SECONDS"]))
-        except ValueError:
-            pass
-    if overlay.get("COPILOT_GITHUB_TOKEN"):
-        updates["copilot_github_token"] = SecretStr(str(overlay["COPILOT_GITHUB_TOKEN"]))
-    if overlay.get("PF_COPILOT_MODEL"):
-        updates["copilot_model"] = str(overlay["PF_COPILOT_MODEL"])
-    if overlay.get("PF_COPILOT_WALL_SECONDS"):
-        try:
-            updates["copilot_wall_seconds"] = float(str(overlay["PF_COPILOT_WALL_SECONDS"]))
         except ValueError:
             pass
     return base.model_copy(update=updates) if updates else base

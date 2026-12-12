@@ -1,6 +1,6 @@
 """AgentRunner: launches agent runs as background tasks and owns their plumbing.
 
-Per run it wires: the tenant's LLM pool → the agent; events → DB (durable log)
+Per run it wires: the tenant's UI-configured LLM providers (crew.llm_bridge) → the agent; events → DB (durable log)
 then broker (live SSE); tool approvals → an Approval row + a Future that the
 approval endpoint resolves; and, when the run ends, the lab's FSM transition.
 
@@ -27,13 +27,10 @@ from typing import Any
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from agents import background
-from agents.definitions import load_agent_definition
-from agents.engine import relay_failover
-from api import claude_brain, copilot_brain, integrations
+from api import integrations
 from api.approvals import expire_pending_for_run
 from api.auth import Principal
 from api.broker import Broker
-from api.cli_brain import CliBrain
 from api.registry import AgentContext, AgentPreconditionError, AgentSpec, OutcomeContext, PreparedRun
 from api.settings import AppSettings
 from core.approvals import ApprovalDecision, ApprovalRequest
@@ -51,23 +48,17 @@ log = logging.getLogger(__name__)
 LLMFactory = Callable[[AsyncSession, str], Awaitable[LLMProvider]]
 
 
-#: subscription brains: an official agentic CLI drives the agent through the per-run agent-tools MCP server
-CLI_BRAINS: dict[str, type[CliBrain]] = {
-    claude_brain.BRAIN: claude_brain.ClaudeSubscriptionBrain,
-    copilot_brain.BRAIN: copilot_brain.CopilotSubscriptionBrain,
-}
-BRAINS = ("crewai", *CLI_BRAINS)
-RUNNER_SOURCES = ("engine", "crewai", "cli")
+RUNNER_SOURCES = ("engine", "crewai", "cli")  # "cli": runs from older versions
 
 
 class _NoLLM:
-    """Placeholder for runs whose brain is not an API model (agents are built but the engine isn't used)."""
+    """Default ``ctx.llm``: real runs use CrewAI LLMs (``ctx.crew_llm``); tests inject engine LLMs."""
 
     name = "none"
     model = "none"
 
     async def complete(self, *args: Any, **kwargs: Any) -> Any:
-        raise RuntimeError("this run's brain is not an API model")
+        raise RuntimeError("runs use ctx.crew_llm (crew.llm_bridge), not ctx.llm")
 
     async def aclose(self) -> None:
         return None
@@ -105,7 +96,7 @@ class AgentRunner:
         self.worker_id = f"{socket.gethostname()}-{os.getpid()}-{secrets.token_hex(3)}"
 
     async def _default_llm(self, session: AsyncSession, tenant_id: str) -> LLMProvider:
-        return await repo.build_tenant_pool(session, tenant_id, cipher=self.cipher, on_failover=relay_failover)
+        return _NoLLM()
 
     # ------------------------------------------------------------------ start
     async def start(
@@ -115,7 +106,6 @@ class AgentRunner:
         *,
         lab_id: uuid.UUID | None = None,
         instructions: str = "",
-        brain: str | None = None,
     ) -> AgentRun:
         spec = self.registry.get(agent)
         if spec is None:
@@ -123,63 +113,27 @@ class AgentRunner:
         if spec.requires_lab and lab_id is None:
             raise AgentPreconditionError(f"agent {agent} needs a lab")
         tenant = principal.tenant
-        if brain is not None and brain not in BRAINS:
-            raise AgentPreconditionError(f"unknown brain {brain!r}; available: {', '.join(BRAINS)}")
 
-        # 1) check the lab, resolve tenant settings (UI over .env), and build the LLM
-        crew_llm = None
-        crew_agent_llms: dict[str, Any] = {}
-        crew_provider: str | None = None
-        crew_model: str | None = None
+        # 1) check the lab, resolve tenant settings (UI over .env) and the run's LLMs (UI providers)
         async with transaction(self.sessionmaker) as s:
             effective_settings = await integrations.tenant_agent_settings(s, tenant, self.cipher, self.settings)
-            chosen_brain = brain or effective_settings.agent_brain
-            if chosen_brain not in BRAINS:
-                raise AgentPreconditionError(f"unknown brain {chosen_brain!r}; available: {', '.join(BRAINS)}")
-            cli = CLI_BRAINS.get(chosen_brain)
-            if cli is not None:
-                reason = cli.availability(effective_settings)
-                if reason:
-                    raise AgentPreconditionError(f"{cli.label} unavailable: {reason}")
             lab = await repo.get_lab(s, tenant, lab_id) if lab_id else None
             if lab is not None:
                 self._check_state(spec, lab.state)
-            # CLI brains use their own LLM subscription — don't build the API pool.
-            if cli is not None:
+            from crew.llm_bridge import resolve_run_llms
+
+            try:
+                llms = resolve_run_llms(
+                    await repo.list_provider_configs(s, tenant, enabled_only=True),
+                    await repo.list_agent_provider_mappings(s, tenant),
+                    cipher=self.cipher,
+                )
+            except Exception as exc:
+                raise AgentPreconditionError(f"LLM provider misconfigured (see /settings/providers): {exc}") from exc
+            try:
+                llm = await self.llm_factory(s, tenant)
+            except Exception:
                 llm = _NoLLM()
-            else:
-                try:
-                    llm = await self.llm_factory(s, tenant)
-                except Exception:
-                    llm = _NoLLM()
-                # Resolve global fallback LLM + per-CrewAI-agent provider/model overrides
-                all_mappings = await repo.list_agent_provider_mappings(s, tenant)
-                try:
-                    from crew.llm_bridge import build_crew_llm_from_config, primary_tenant_crew_llm
-
-                    cfgs = await repo.list_provider_configs(s, tenant, enabled_only=True)
-                    cfg_by_name = {c.name: c for c in cfgs}
-
-                    for m in all_mappings:
-                        mapped_cfg = cfg_by_name.get(m.provider_name)
-                        if mapped_cfg is not None:
-                            try:
-                                resolved_agent = build_crew_llm_from_config(
-                                    mapped_cfg, cipher=self.cipher, model_override=m.model
-                                )
-                                crew_agent_llms[m.agent_name] = resolved_agent.llm
-                            except Exception:
-                                log.warning("could not build LLM for agent %s (provider=%s)", m.agent_name, m.provider_name)
-
-                    try:
-                        resolved = primary_tenant_crew_llm(cfgs, cipher=self.cipher)
-                        crew_llm = resolved.llm
-                        crew_provider = resolved.provider
-                        crew_model = resolved.model
-                    except Exception:
-                        crew_llm = None
-                except Exception:
-                    crew_llm = None
             deploy_env = await integrations.tenant_env(s, tenant, self.cipher) if spec.deploy_env else {}
         try:
             prepared = spec.prepare(
@@ -191,10 +145,10 @@ class AgentRunner:
                     lab=lab,
                     instructions=instructions,
                     deploy_env=deploy_env,
-                    crew_llm=crew_llm,
-                    crew_agent_llms=crew_agent_llms,
-                    crew_provider=crew_provider,
-                    crew_model=crew_model,
+                    crew_llm=llms.llm,
+                    crew_agent_llms=llms.per_agent,
+                    crew_provider=llms.provider,
+                    crew_model=llms.model,
                     approval_timeout_seconds=effective_settings.approval_timeout_seconds,
                 )
             )
@@ -216,7 +170,7 @@ class AgentRunner:
                     lab_id=lab_id,
                     created_by=principal.actor,
                     worker_id=self.worker_id,
-                    source="crewai" if cli is None else "cli",
+                    source="crewai",
                 )
                 if lab is not None and spec.running_state is not None:
                     await repo.transition_lab(
@@ -232,46 +186,10 @@ class AgentRunner:
             await llm.aclose()
             raise
 
-        if cli is not None:
-            prepared = self._via_cli(cli, tenant, spec, prepared, effective_settings)
         self._tasks[run.id] = asyncio.create_task(
             self._execute(tenant, spec, prepared, run.id, lab_id, llm), name=f"agent-run-{run.id}"
         )
         return run
-
-    def _via_cli(
-        self,
-        cli: type[CliBrain],
-        tenant: str,
-        spec: AgentSpec,
-        prepared: PreparedRun,
-        effective_settings: AppSettings | None = None,
-    ) -> PreparedRun:
-        """Same agent, same toolset/lanes/gate/outcome — only the brain changes."""
-        settings = effective_settings or self.settings
-        try:
-            definition = load_agent_definition(settings.repo_root, spec.name)
-        except (FileNotFoundError, ValueError) as exc:
-            raise AgentPreconditionError(f"{spec.name} can't run on {cli.label}: {exc}") from exc
-        brain = cli(settings, self.sessionmaker, tenant, cipher=self.cipher)
-        brief = prepared.task
-
-        def execute(run_id: str) -> Any:
-            return brain.run(
-                run_id=run_id,
-                agent_key=spec.name,
-                definition=definition,
-                task=brief,
-                lab_name=prepared.lab_name,
-                spec_path=prepared.spec_path,
-            )
-
-        return PreparedRun(
-            task=f"{prepared.task} [{cli.provider_label}]",
-            execute=execute,
-            lab_name=prepared.lab_name,
-            spec_path=prepared.spec_path,
-        )
 
     @staticmethod
     def _check_state(spec: AgentSpec, state: LabState) -> None:
@@ -303,7 +221,7 @@ class AgentRunner:
             error = f"{type(exc).__name__}: {exc}"
         finally:
             try:
-                # the brain may stop (or give up) while a background forge job still runs: the
+                # the agent may stop (or give up) while a background forge job still runs: the
                 # run's outcome must come from that job's real exit code, so wait for it
                 await background.wait_for_jobs(self.sessionmaker, tenant, run_id)
             except Exception:  # noqa: BLE001
@@ -330,7 +248,7 @@ class AgentRunner:
         status: RunState,
         error: str | None,
     ) -> None:
-        # a run that ended (any brain, any way) must not leave an approval clickable
+        # a run that ended (any way) must not leave an approval clickable
         await expire_pending_for_run(self.sessionmaker, tenant, run_id)
         async with transaction(self.sessionmaker) as s:
             if result is not None:
@@ -408,7 +326,7 @@ class AgentRunner:
             self._pending[approval.id] = future
             try:
                 return await asyncio.wait_for(asyncio.shield(future), self.settings.approval_timeout_seconds)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 expired = await self._expire(tenant, approval.id)
                 if not expired and future.done():  # a human decided at the last moment
                     return future.result()

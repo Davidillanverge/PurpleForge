@@ -122,17 +122,12 @@ async def _lab_ctx(request: Request, session: Any, principal: Principal, lab_id:
     busy_steps = (
         forge_steps(await repo.list_events(session, principal.tenant, busy_run.id, limit=100_000)) if busy_run else []
     )
-    effective_settings = await integrations.tenant_agent_settings(
-        session, principal.tenant, request.app.state.cipher, settings
-    )
     return {
         "lab": lab,
         "transitions": transitions,
         "runs": runs,
         "agents": list(request.app.state.runner.registry.values()),
         "manifest": services.load_manifest_summary(settings.repo_root, lab.name) if lab.spec_path else None,
-        "brains": await services.brains(session, principal, effective_settings),
-        "default_brain": effective_settings.agent_brain,
         "lab_usage": await repo.usage_total(session, principal.tenant, lab_id=lab_id),
         "lab_usage_by_agent": await repo.usage_by_agent(session, principal.tenant, lab_id=lab_id),
         "forge_actions": {a.name: a for a in available_actions(lab.state)},
@@ -188,10 +183,7 @@ async def logout(principal: UIPrincipal) -> Response:
 async def dashboard(request: Request, session: SessionDep, principal: UIPrincipal, settings: SettingsDep):
     specs_dir = settings.repo_root / "specs"
     specs = sorted(f"specs/{p.name}" for p in specs_dir.glob("*.yml")) if specs_dir.is_dir() else []
-    effective_settings = await integrations.tenant_agent_settings(
-        session, principal.tenant, request.app.state.cipher, settings
-    )
-    brains_list = await services.brains(session, principal, effective_settings)
+    has_provider = bool(await repo.list_provider_configs(session, principal.tenant, enabled_only=True))
     labs_list = await repo.list_labs(session, principal.tenant)
     deploy_ready_labs = {
         lab.id
@@ -211,9 +203,7 @@ async def dashboard(request: Request, session: SessionDep, principal: UIPrincipa
         active_runs=await repo.count_active_runs(session, principal.tenant),
         specs=specs,
         lab_free_agents=[a for a in request.app.state.runner.registry.values() if not a.requires_lab],
-        brains=brains_list,
-        has_any_brain=any(b.available for b in brains_list),
-        default_brain=effective_settings.agent_brain,
+        has_provider=has_provider,
         usage_total=await repo.usage_total(session, principal.tenant),
         usage_by_lab=await repo.usage_by_lab(session, principal.tenant),
     )
@@ -296,10 +286,7 @@ def _cloud_defaults(repo_root: Any) -> dict[str, dict[str, Any]]:
 async def lab_create_page(request: Request, session: SessionDep, principal: UIPrincipal, settings: SettingsDep):
     specs_dir = settings.repo_root / "specs"
     specs = sorted(f"specs/{p.name}" for p in specs_dir.glob("*.yml")) if specs_dir.is_dir() else []
-    effective_settings = await integrations.tenant_agent_settings(
-        session, principal.tenant, request.app.state.cipher, settings
-    )
-    brains_list = await services.brains(session, principal, effective_settings)
+    has_provider = bool(await repo.list_provider_configs(session, principal.tenant, enabled_only=True))
     return render(
         request,
         "lab_create.html",
@@ -319,9 +306,7 @@ async def lab_create_page(request: Request, session: SessionDep, principal: UIPr
         resumable={},
         specs=specs,
         cloud_defaults=_cloud_defaults(settings.repo_root),
-        brains=brains_list,
-        has_any_brain=any(b.available for b in brains_list),
-        default_brain=effective_settings.agent_brain,
+        has_provider=has_provider,
     )
 
 
@@ -578,11 +563,7 @@ async def lab_creation_status_page(
     has_report = (lab_dir / "lab-report.md").is_file() or any((lab_dir / "reports").glob("*.md"))
     checkpoint = load_build_checkpoint(settings.repo_root, lab.name)
     resumable = resumable_phases(settings.repo_root, lab.name, lab_state=lab.state.value)
-
-    effective_settings = await integrations.tenant_agent_settings(
-        session, principal.tenant, request.app.state.cipher, settings
-    )
-    brains_list = await services.brains(session, principal, effective_settings)
+    has_provider = bool(await repo.list_provider_configs(session, principal.tenant, enabled_only=True))
     return render(
         request,
         "lab_create.html",
@@ -602,9 +583,7 @@ async def lab_creation_status_page(
         resumable=resumable,
         specs=[],
         cloud_defaults=_cloud_defaults(settings.repo_root),
-        brains=brains_list,
-        has_any_brain=any(b.available for b in brains_list),
-        default_brain=effective_settings.agent_brain,
+        has_provider=has_provider,
     )
 
 
@@ -663,10 +642,6 @@ async def lab_modify_page(
     approvals = await repo.list_run_approvals(session, principal.tenant, selected_run.id) if selected_run else []
     pending = [a.id for a in approvals if a.status.value == "pending"]
     active = bool(selected_run and not selected_run.status.is_terminal)
-    effective_settings = await integrations.tenant_agent_settings(
-        session, principal.tenant, request.app.state.cipher, settings
-    )
-    brains_list = await services.brains(session, principal, effective_settings)
     return render(
         request,
         "lab_modify.html",
@@ -682,8 +657,6 @@ async def lab_modify_page(
         version=_version(pending),
         lab_names={lab.id: lab.name},
         can_modify=lab.state in (LabState.DEPLOYED, LabState.VALIDATED),
-        brains=brains_list,
-        default_brain=effective_settings.agent_brain,
     )
 
 
@@ -803,11 +776,8 @@ async def start_run(
     principal: UIPrincipal,
     agent: Annotated[str, Form()],
     instructions: Annotated[str, Form()] = "",
-    brain: Annotated[str, Form()] = "",
 ) -> Response:
-    run = await runner.start(
-        principal, agent, lab_id=lab_id, instructions=instructions.strip()[:10_000], brain=brain or None
-    )
+    run = await runner.start(principal, agent, lab_id=lab_id, instructions=instructions.strip()[:10_000])
     return hx_redirect(f"/runs/{run.id}")
 
 
@@ -817,12 +787,9 @@ async def start_lab_free_run(
     principal: UIPrincipal,
     agent: Annotated[str, Form()],
     instructions: Annotated[str, Form()] = "",
-    brain: Annotated[str, Form()] = "",
 ) -> Response:
     """Agents that work outside any lab lifecycle (catalog-author)."""
-    run = await runner.start(
-        principal, agent, lab_id=None, instructions=instructions.strip()[:10_000], brain=brain or None
-    )
+    run = await runner.start(principal, agent, lab_id=None, instructions=instructions.strip()[:10_000])
     return hx_redirect(f"/runs/{run.id}")
 
 
@@ -1062,7 +1029,6 @@ async def decide(
 
 @router.get("/settings/providers", response_class=HTMLResponse)
 async def providers_page(request: Request, session: SessionDep, principal: UIPrincipal, edit: str | None = None):
-    env_rows, env_error = services.env_providers()
     providers_list = await repo.list_provider_configs(session, principal.tenant)
     editing = next((p for p in providers_list if p.name == edit), None) if edit else None
     return render(
@@ -1074,8 +1040,6 @@ async def providers_page(request: Request, session: SessionDep, principal: UIPri
         editing=editing,
         kinds=[k.value for k in ProviderKind],
         cipher_ready=request.app.state.cipher is not None,
-        env_rows=env_rows,
-        env_error=env_error,
     )
 
 
@@ -1086,7 +1050,7 @@ async def save_provider(
     principal: UIPrincipal,
     name: Annotated[str, Form()],
     kind: Annotated[ProviderKind, Form()],
-    model: Annotated[str, Form()],
+    model: Annotated[str, Form()] = "",
     priority: Annotated[int, Form()] = 100,
     base_url: Annotated[str, Form()] = "",
     timeout_seconds: Annotated[str, Form()] = "",
@@ -1099,6 +1063,13 @@ async def save_provider(
 
     if not PROVIDER_NAME.match(name):
         return flash_response("invalid provider name ([a-z][a-z0-9_-]*)")
+    model_val = model.strip()
+    is_cli = kind in (ProviderKind.CLAUDE_CODE, ProviderKind.COPILOT, ProviderKind.ANTIGRAVITY)
+    if not model_val:
+        if is_cli:
+            model_val = "default"
+        else:
+            return flash_response("model is required for API providers")
     cipher = request.app.state.cipher
     kwargs: dict[str, Any] = {}
     if clear_api_key == "yes":
@@ -1120,7 +1091,7 @@ async def save_provider(
         principal.tenant,
         name=name,
         kind=kind,
-        model=model.strip(),
+        model=model_val,
         enabled=enabled == "yes",
         priority=priority,
         base_url=base_url.strip() or None,
@@ -1130,12 +1101,6 @@ async def save_provider(
         **kwargs,
     )
     return hx_redirect("/settings/providers")
-
-
-@router.post("/ui/providers/env/{name}/test", response_class=HTMLResponse)
-async def test_env_provider(name: str, request: Request, principal: UIPrincipal):
-    result = await services.test_env_provider(name)
-    return render(request, "partials/provider_test.html", principal, result=result)
 
 
 @router.post("/ui/providers/{name}/toggle")

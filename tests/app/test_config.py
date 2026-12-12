@@ -10,7 +10,6 @@ import yaml
 
 from api.settings import AppSettings
 from db.settings import DatabaseSettings
-from llm.settings import LLMSettings
 
 ROOT = Path(__file__).resolve().parents[2]
 ENV_EXAMPLE = (ROOT / ".env.example").read_text(encoding="utf-8")
@@ -27,7 +26,7 @@ def _env_choices(model) -> dict[str, set[str]]:
     return out
 
 
-@pytest.mark.parametrize("model", [AppSettings, DatabaseSettings, LLMSettings])
+@pytest.mark.parametrize("model", [AppSettings, DatabaseSettings])
 def test_every_setting_is_documented_in_env_example(model):
     documented = set(re.findall(r"^#?\s*([A-Z][A-Z0-9_]+)=", ENV_EXAMPLE, flags=re.M))
     missing = [names for names in _env_choices(model).values() if not names & documented]

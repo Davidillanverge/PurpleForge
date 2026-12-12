@@ -20,11 +20,9 @@ from __future__ import annotations
 import asyncio
 import time
 import uuid
-from collections.abc import Awaitable, Callable
-from contextvars import ContextVar
-from enum import Enum
+from collections.abc import Callable
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import ValidationError
 
 from agents.background import CURRENT_CALL
 from agents.budget import Budget, BudgetLimits
@@ -32,32 +30,10 @@ from agents.events import EventCallback, EventEmitter, EventType
 from agents.tools import Tool, ToolResult, truncate
 from core.approvals import ApprovalDecision, ApprovalRequest, Approver
 from core.events import AgentResult, RunStatus
-from llm.pool import FailoverEvent
-from llm.provider import LLMProvider, Message, ProviderError, Role, StopReason, ToolCall, Usage
+from llm.provider import LLMProvider, Message, ProviderError, Role, StopReason, ToolCall
 
 #: Max chars of a tool result copied into the event stream (the model still gets it whole).
 EVENT_RESULT_PREVIEW = 4_000
-
-
-# --------------------------------------------------------------------------- failover relay
-#
-# One LLMPool is shared by many concurrent runs, so its on_failover callback
-# can't be bound to a single run. Build the pool with ``on_failover=relay_failover``:
-# the engine sets the current run's emitter in a ContextVar, and asyncio copies
-# context per task, so each failover lands in the right run's event stream.
-
-_current_emitter: ContextVar[EventEmitter | None] = ContextVar("pf_agent_emitter", default=None)
-
-
-async def relay_failover(event: FailoverEvent) -> None:
-    emitter = _current_emitter.get()
-    if emitter is not None:
-        await emitter.emit(
-            EventType.PROVIDER_FAILOVER,
-            from_provider=event.from_provider,
-            to_provider=event.to_provider,
-            error=str(event.error),
-        )
 
 
 # --------------------------------------------------------------------------- engine
@@ -103,7 +79,6 @@ class AgentEngine:
         emitter = EventEmitter(run_id, self.agent_name, self.on_event)
         budget = Budget(self.limits, clock=self._clock)
         messages: list[Message] = [*(history or []), Message.user(task)]
-        token = _current_emitter.set(emitter)
 
         def result(status: RunStatus, output: str = "", error: str | None = None) -> AgentResult:
             return AgentResult(
@@ -185,8 +160,6 @@ class AgentEngine:
         except asyncio.CancelledError:
             await asyncio.shield(emitter.emit(EventType.RUN_CANCELLED, budget=budget.snapshot()))
             raise
-        finally:
-            _current_emitter.reset(token)
 
     async def _execute(self, call: ToolCall, emitter: EventEmitter, run_id: str) -> ToolResult:
         await emitter.emit(EventType.TOOL_CALL, id=call.id, name=call.name, arguments=call.arguments)

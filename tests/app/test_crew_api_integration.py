@@ -129,13 +129,7 @@ def _write_v2_spec(repo_root: Path, lab_id: str = "citadel-hybrid") -> str:
     return rel
 
 
-async def test_brains_and_agents_endpoints_expose_crewai_architecture(crew_client):
-    brains = {b["name"]: b for b in (await crew_client.get("/api/brains")).json()}
-    assert "crewai" in brains
-    assert "engine" not in brains
-    assert "claude-subscription" in brains
-    assert "copilot-subscription" in brains
-
+async def test_agents_endpoint_exposes_crewai_architecture(crew_client):
     agents = {a["name"]: a for a in (await crew_client.get("/api/agents")).json()}
     assert {
         "lab-creator",

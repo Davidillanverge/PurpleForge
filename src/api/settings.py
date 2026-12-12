@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated
 
-from pydantic import AliasChoices, Field, SecretStr, field_validator
+from pydantic import Field, field_validator
 from pydantic_settings import BaseSettings, NoDecode, SettingsConfigDict
 
 from db.base import DEFAULT_TENANT
@@ -94,28 +94,3 @@ class AppSettings(BaseSettings):
 
     #: Level for the service's own loggers (uvicorn keeps its own config).
     log_level: str = "INFO"
-
-    # --- agent brain ------------------------------------------------------------
-    #: Default brain for runs launched without an explicit choice: "crewai" (CrewAI Flows + Crews
-    #: with tenant LLM providers), "claude-subscription" (headless Claude Code CLI) or
-    #: "copilot-subscription" (headless GitHub Copilot CLI).
-    agent_brain: Literal["crewai", "claude-subscription", "copilot-subscription"] = "crewai"
-    claude_bin: str = "claude"
-    #: e.g. "sonnet" / "opus" / a full model id; unset = the subscription's default
-    claude_model: str | None = None
-    #: Long-lived token from `claude setup-token` (headless hosts/Docker). Unset = the host's `claude` login.
-    claude_oauth_token: SecretStr | None = Field(
-        default=None, validation_alias=AliasChoices("PF_CLAUDE_OAUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
-    )
-    #: Wall-clock cap for one Claude-brain run (the CLI has no turn cap).
-    claude_wall_seconds: float = 7200.0
-
-    copilot_bin: str = "copilot"
-    #: e.g. "claude-sonnet-4.6", "gpt-5.3-codex", "auto"; unset = the seat's default
-    copilot_model: str | None = None
-    #: OAuth/fine-grained token for headless hosts. Unset = the host's `copilot login`
-    #: (or COPILOT_GITHUB_TOKEN / GH_TOKEN / GITHUB_TOKEN already in the environment).
-    copilot_github_token: SecretStr | None = Field(
-        default=None, validation_alias=AliasChoices("PF_COPILOT_GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")
-    )
-    copilot_wall_seconds: float = 7200.0
