@@ -32,13 +32,15 @@ validate_laboratory:
 
     MANDATORY steps (execute ALL 3 levels via `validation_probe` and read-only `bash` commands):
     1. **Baseline & Spec Inspection**:
-       - Read `generated/{lab_id}/spec.yml` and `generated/{lab_id}/ansible/inventory/group_vars/all/secrets.yml`
-         (or run `validation_probe` on `{spec_rel}` for phase `{phase}`) to get the exact list of
-         machines, IPs, services, AD OUs/groups/users/passwords/SPNs/ACLs, hardening controls,
-         vulnerabilities, and flags.
+       - Read `generated/{lab_id}/spec.yml` (or run `validation_probe` on `{spec_rel}` for phase `{phase}`)
+         to get the exact list of machines, IPs, services, AD OUs/groups/users/SPNs/ACLs, hardening
+         controls, vulnerabilities, and flags. Credential files (`secrets.yml`, `secrets.auto.tfvars.json`,
+         generated playbooks) are blocked: NEVER try to read, echo or paste a password. Authenticated
+         checks go through `validation_probe`, which injects credentials itself.
     2. **Level 1 — Infrastructure & Services**:
        - Verify every host IP is reachable over WireGuard and every required service/port is listening
-         (ADWS/LDAP 389, Kerberos 88, SMB 445, WinRM 5986, HTTP/IIS 80/443, SSH 22, Elastic Agent, Caldera).
+         (ADWS/LDAP 389, Kerberos 88, SMB 445, WinRM 5986, HTTP/IIS 80/443, Elastic Agent, Caldera).
+         Probe SSH 22 ONLY on Linux hosts, never on Windows hosts.
        - ALWAYS pass short timeouts to network commands (e.g. `nc -zv -w 3 ...`, `timeout 15 ...`,
          `curl --max-time 10 ...`) so filtered/DROP ports never hang for minutes.
        - Prefer `validation_probe` first (it runs WinRM PowerShell over HTTPS 5986 matching Ansible).
@@ -46,8 +48,11 @@ validate_laboratory:
        - Verify Active Directory domain promotion, domain join (`PartOfDomain=True` on member servers),
          all declared OUs, groups, group memberships, SPNs, and ACLs (e.g. via `netexec`, `ldapsearch`,
          `impacket`, or WinRM PowerShell read-only queries).
-       - Test authentication for declared AD users & service accounts using their derived/explicit passwords
-         and verify consistency with any leaked config files (`web.config`, `.env`, etc.).
+       - The WinRM management account is `ansible`; do NOT log in over WinRM as other local users.
+         Verify local users/groups with read-only PowerShell (`Get-LocalUser`, `Get-LocalGroupMember`)
+         run as `ansible` via `validation_probe`, not by authenticating as that user.
+       - Test authentication for declared AD users & service accounts only when their password is part of
+         the declared scenario, and verify consistency with any leaked config files (`web.config`, `.env`, etc.).
        - Verify defensive controls (SMB signing, LDAP signing, LSA protection, Defender) and flag files.
     4. **Level 3 — Live Exploitability Proof**:
        - Actively verify every declared vulnerability and attack-chain stage is technically exploitable

@@ -158,6 +158,8 @@ def forge_pythonpath(env: Mapping[str, str]) -> str:
 DEFAULT_READ_DENY = (
     ".env", ".env.*", "*.pem", "*.ppk", ".git/*", ".venv/*",
     "secrets.yml", "secrets.yaml", "secrets.auto.tfvars.json", "*.tfstate", "*.tfstate.backup",
+    # generated playbooks that embed local/domain account passwords in clear text
+    "00-ad-topology.yml", "01-base-windows.yml",
 )
 DEFAULT_READ_ALLOW = (".env.example",)
 
