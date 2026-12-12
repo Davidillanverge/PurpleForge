@@ -63,6 +63,25 @@ def _check_control_plane_script(errors: list[str], where: str, step: Any) -> Non
         )
 
 
+_PLATFORM_BACKEND = re.compile(r"elasticsearch|kibana|fleet|logstash|caldera", re.I)
+
+
+def _check_platform_backends(errors: list[str], spec: LabSpecV2) -> None:
+    """Elastic/Caldera servers are operator-run; the platform only installs their agents from the deploy profile."""
+    for m in spec.machines:
+        for svc in m.services:
+            if _PLATFORM_BACKEND.search(svc.name):
+                errors.append(
+                    f"machine '{m.id}' service '{svc.name}': Elastic/Caldera servers are operator-managed and "
+                    "are not deployed by the platform (only their agents are, from the deployment profile) — remove it"
+                )
+    for a in spec.artifacts:
+        if _PLATFORM_BACKEND.search(f"{a.id} {a.source}"):
+            errors.append(
+                f"artifact '{a.id}': Elastic/Caldera server artifacts are not deployed by the platform — remove it"
+            )
+
+
 def load_raw_spec(source: Path | str | dict[str, Any]) -> dict[str, Any]:
     if isinstance(source, dict):
         return source
@@ -149,6 +168,7 @@ def _validate_semantics(spec: LabSpecV2, errors: list[str]) -> None:
     for v in spec.vulnerabilities:
         for step in v.steps:
             _check_control_plane_script(errors, f"vulnerability '{v.id}'", step)
+    _check_platform_backends(errors, spec)
 
     for v in spec.vulnerabilities:
         if v.id in vuln_ids:

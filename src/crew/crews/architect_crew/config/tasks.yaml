@@ -185,6 +185,10 @@ create_lab_specification:
        automatically by the platform from deployment-profile settings — do NOT add them
        to `defense.edr`. If the lab request mentions Elastic or Caldera, those belong in
        the deployment profile, not in the spec's `defense` section.
+    11. NEVER declare Elasticsearch, Kibana, Fleet, Logstash or Caldera as `machines[].services` or
+       `artifacts` (nor open their ports 9200/9300/5601/8888 in `routing_rules`). Those SERVERS are run
+       by the operator outside the lab; the platform only installs their AGENTS from the deployment
+       profile. `spec_schema_check` rejects them.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.
