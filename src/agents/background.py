@@ -190,11 +190,15 @@ def jobs_of(events: Sequence[Any]) -> dict[str, JobState]:
     return jobs
 
 
-async def wait_for_jobs(sessionmaker: Any, tenant: str, run_id: Any, *, poll: float = 5.0) -> None:
-    """Block until every background job of the run has finished (or its process is gone)."""
+async def wait_for_jobs(
+    sessionmaker: Any, tenant: str, run_id: Any, *, poll: float = 5.0, timeout: float | None = None
+) -> None:
+    """Block until every background job of the run has finished (or its process is gone, or ``timeout``)."""
     from db import repository as repo
 
-    while True:
+    loop = asyncio.get_running_loop()
+    deadline = None if timeout is None else loop.time() + timeout
+    while deadline is None or loop.time() < deadline:
         async with sessionmaker() as s:
             events = await repo.list_events(s, tenant, run_id, limit=100_000)
         pending = [j for j in jobs_of(events).values() if j.started and not j.finished and pid_alive(j.pid)]

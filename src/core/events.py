@@ -71,6 +71,11 @@ class AgentEvent(BaseModel):
 EventCallback = Callable[[AgentEvent], Awaitable[None] | None]
 
 
+class RunCancelled(BaseException):
+    """Raised inside a run's worker thread once the run is cancelled. A BaseException so the broad
+    ``except Exception`` handlers in flows/tools don't swallow it and the thread unwinds at its next event."""
+
+
 class EventEmitter:
     """Numbers events per run and shields the run from a failing listener (a
     dropped SSE client must never abort a deploy half-way)."""
@@ -82,6 +87,11 @@ class EventEmitter:
         self._seq = 0
         self._lock = threading.Lock()
         self.history: list[AgentEvent] = []
+        self.cancelled = threading.Event()
+
+    def cancel(self) -> None:
+        """Mark the run cancelled: its worker thread stops at the next emitted event (tool call, step, phase)."""
+        self.cancelled.set()
 
     def _next_event(self, type_: EventType, data: dict[str, Any], *, agent: str | None = None) -> AgentEvent:
         with self._lock:
@@ -122,6 +132,8 @@ class EventEmitter:
         callbacks are scheduled onto it via ``run_coroutine_threadsafe`` and
         awaited up to ``timeout`` seconds so DB persistence happens in order.
         """
+        if self.cancelled.is_set():
+            raise RunCancelled(self.run_id)
         event = self._next_event(type_, data, agent=agent)
         if self._callback is None:
             return event

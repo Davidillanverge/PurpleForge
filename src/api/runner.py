@@ -223,7 +223,14 @@ class AgentRunner:
             try:
                 # the agent may stop (or give up) while a background forge job still runs: the
                 # run's outcome must come from that job's real exit code, so wait for it
-                await background.wait_for_jobs(self.sessionmaker, tenant, run_id)
+                # after a cancel the jobs already got SIGTERM: give them a short grace, don't hold the cancel
+                await background.wait_for_jobs(
+                    self.sessionmaker,
+                    tenant,
+                    run_id,
+                    poll=1.0 if status is RunState.CANCELLED else 5.0,
+                    timeout=20.0 if status is RunState.CANCELLED else None,
+                )
             except Exception:  # noqa: BLE001
                 log.exception("waiting for background jobs of run %s failed", run_id)
             try:

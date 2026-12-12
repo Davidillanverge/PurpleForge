@@ -25,7 +25,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from api import integrations
 from core.approvals import ApprovalGate, Approver
-from core.events import AgentResult, EventCallback, EventEmitter, RunStatus
+from core.events import AgentResult, EventCallback, EventEmitter, RunCancelled, RunStatus
 from core.outcomes import (
     Outcome,
     deploy_outcome,
@@ -117,6 +117,8 @@ def _run_flow_sync(
             output=output,
             error=error,
         )
+    except RunCancelled:
+        return AgentResult(run_id=run_id, agent=agent_name, status=RunStatus.FAILED, error="cancelled by operator")
     except Exception as exc:  # noqa: BLE001
         return AgentResult(
             run_id=run_id,
@@ -142,7 +144,11 @@ async def _run_flow_async(
         loop=loop,
         timeout_seconds=ctx.approval_timeout_seconds,
     )
-    return await asyncio.to_thread(_run_flow_sync, flow_fn, agent_name, run_id, emitter, gate)
+    try:
+        return await asyncio.to_thread(_run_flow_sync, flow_fn, agent_name, run_id, emitter, gate)
+    except asyncio.CancelledError:
+        emitter.cancel()  # the worker thread can't be killed: it stops at its next event
+        raise
 
 
 def _resolve_lab_spec(repo_root: Path, spec_path: str) -> tuple[str, str, str]:
