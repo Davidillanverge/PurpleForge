@@ -41,6 +41,8 @@ validate_laboratory:
        - Verify every host IP is reachable over WireGuard and every required service/port is listening
          (ADWS/LDAP 389, Kerberos 88, SMB 445, WinRM 5986, HTTP/IIS 80/443, Elastic Agent, Caldera).
          Probe SSH 22 ONLY on Linux hosts, never on Windows hosts.
+       - NEVER run full-range scans (`nmap -p-`, `-sS` over all ports): they take minutes and stall the run.
+         Probe only the specific ports declared in the spec.
        - ALWAYS pass short timeouts to network commands (e.g. `nc -zv -w 3 ...`, `timeout 15 ...`,
          `curl --max-time 10 ...`) so filtered/DROP ports never hang for minutes.
        - Prefer `validation_probe` first (it runs WinRM PowerShell over HTTPS 5986 matching Ansible).
