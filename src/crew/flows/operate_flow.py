@@ -96,6 +96,9 @@ class OperateLabFlow(Flow[OperateFlowState]):
         if self._emitter is not None:
             self._emitter.emit_sync(event_type, loop=self._event_loop, **data)
 
+    def _phase(self, phase: str, status: str, detail: str) -> None:
+        self._emit(EventType.ASSISTANT_MESSAGE, content=f"[{phase.upper()}] {detail}", phase=phase, phase_status=status)
+
     def _lab_dir(self) -> Path:
         return self._repo_root / "generated" / self.state.lab_id
 
@@ -167,7 +170,9 @@ class OperateLabFlow(Flow[OperateFlowState]):
 
     @listen("do_validate_only")
     def run_validate_only(self) -> str:
+        self._phase("validation", "running", f"Validating {self.state.lab_id}...")
         rep = self._run_validator("final")
+        self._phase("validation", "done", f"Validation finished: {rep.overall_status}")
         self.state.initial_validation = rep.model_dump(mode="json")
         self.state.final_validation = rep.model_dump(mode="json")
         assert self._parsed is not None
@@ -420,6 +425,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
             "execution_evidence": self.state.execution_evidence,
             "final_validation": self.state.final_validation,
         }
+        self._phase("reporting", "running", f"Generating {rtype} report for {self.state.lab_id}...")
         report_llm = self._agent_llms.get("report_writer", self._llm)
         rep = generate_report(
             self._repo_root,
@@ -438,6 +444,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
             if rtype != "validation":
                 (lab_dir / "lab-report.md").write_text(rep.markdown, encoding="utf-8")
 
+        self._phase("reporting", "done", rep.title)
         if self.state.status == "failed":
             self._emit(EventType.RUN_FAILED, error=self.state.error, output=rep.title)
         else:
