@@ -69,4 +69,68 @@
     </div>
   </section>
 </form>
+
+{# ── CLI subscriptions ─────────────────────────────────────────────── #}
+{% if agent_rows %}
+<h2 class="mb-3 mt-8 text-xs uppercase tracking-wider text-term-dim">CLI subscriptions</h2>
+<div class="pf-int-grid mb-8">
+  {% for row in agent_rows %}
+  {% set i = row.integration %}
+  <section class="panel h-fit" id="int-{{ i.name }}">
+    <div class="panel-title flex items-center justify-between">
+      <span>{{ i.label }}</span>
+      <span class="normal-case tracking-normal">
+        {% if row.enabled %}<span class="text-green-300">● UI</span>
+        {% elif row.config is not none %}<span class="text-term-dim">○ disabled (uses .env)</span>
+        {% elif row.configured %}<span class="text-cyan-300">● .env</span>
+        {% else %}<span class="text-term-dim">○ not configured</span>{% endif %}
+      </span>
+    </div>
+    <form class="space-y-3 p-4" hx-post="/ui/integrations/{{ i.name }}" hx-encoding="multipart/form-data">
+      <p class="text-xs text-term-dim">{{ i.description }}</p>
+      {% for fs in row.fields %}
+      {% set f = fs.field %}
+      {% set fid = i.name ~ "-" ~ f.env %}
+      {% if f.secret %}
+      <div>
+        <label class="label flex items-center justify-between" for="{{ fid }}">
+          <span>{{ f.label }} <code class="pf-int-env">{{ f.env }}</code></span>
+          {% if fs.source == "ui" %}<span class="pf-int-src pf-int-src-ui">✓ encrypted</span>
+          {% elif fs.source == "env" %}<span class="pf-int-src pf-int-src-env">.env</span>
+          {% else %}<span class="pf-int-src">—</span>{% endif %}
+        </label>
+        <input class="input" id="{{ fid }}" name="s:{{ f.env }}" type="password" autocomplete="off"
+          placeholder="{{ 'empty = keep saved value' if fs.source == 'ui' else (f.placeholder or '') }}" {% if not cipher_ready %}disabled{% endif %}>
+        {% if f.secret and fs.source == "ui" %}
+        <label class="mt-1 flex items-center gap-2 text-xs text-term-dim"><input type="checkbox" name="clear:{{ f.env }}" value="yes"> clear saved value</label>
+        {% endif %}
+        {% if f.help %}<p class="mt-1 text-[11px] text-term-dim">{{ f.help }}</p>{% endif %}
+      </div>
+      {% else %}
+      <div>
+        <label class="label flex items-center justify-between" for="{{ fid }}">
+          <span>{{ f.label }} <code class="pf-int-env">{{ f.env }}</code></span>
+          {% if fs.source == "ui" %}<span class="pf-int-src pf-int-src-ui">UI</span>
+          {% elif fs.source == "env" %}<span class="pf-int-src pf-int-src-env">.env</span>
+          {% else %}<span class="pf-int-src">—</span>{% endif %}
+        </label>
+        <input class="input" id="{{ fid }}" name="v:{{ f.env }}" autocomplete="off" spellcheck="false"
+          value="{{ fs.value if fs.source == 'ui' else '' }}"
+          placeholder="{{ fs.value if fs.source == 'env' else f.placeholder }}">
+        {% if f.help %}<p class="mt-1 text-[11px] text-term-dim">{{ f.help }}</p>{% endif %}
+      </div>
+      {% endif %}
+      {% endfor %}
+      <label class="flex items-center gap-2 text-xs"><input type="checkbox" name="enabled" value="yes" {% if row.config is none or row.config.enabled %}checked{% endif %}> enabled (overrides .env)</label>
+      <div class="flex flex-wrap items-center gap-2 border-t border-term-line pt-3">
+        <button class="btn-primary" type="submit">save</button>
+        {% if i.test %}<button class="btn-ghost" type="button" hx-post="/ui/integrations/{{ i.name }}/test" hx-target="#test-{{ i.name }}" hx-disabled-elt="this">test <span class="htmx-indicator">…</span></button>{% endif %}
+        {% if row.config is not none %}<button class="btn-danger ml-auto" type="button" hx-post="/ui/integrations/{{ i.name }}/delete" hx-confirm="Delete saved settings for {{ i.label }}? (reverts to .env)">delete</button>{% endif %}
+      </div>
+      <div id="test-{{ i.name }}"></div>
+    </form>
+  </section>
+  {% endfor %}
+</div>
+{% endif %}
 {% endblock %}

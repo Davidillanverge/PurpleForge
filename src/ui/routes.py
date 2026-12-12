@@ -1065,8 +1065,6 @@ async def providers_page(request: Request, session: SessionDep, principal: UIPri
     env_rows, env_error = services.env_providers()
     providers_list = await repo.list_provider_configs(session, principal.tenant)
     editing = next((p for p in providers_list if p.name == edit), None) if edit else None
-    int_configs = await repo.list_integration_configs(session, principal.tenant)
-    agent_rows = integrations.status(int_configs, catalog=integrations.AGENT_INTEGRATIONS)
     return render(
         request,
         "providers.html",
@@ -1078,7 +1076,6 @@ async def providers_page(request: Request, session: SessionDep, principal: UIPri
         cipher_ready=request.app.state.cipher is not None,
         env_rows=env_rows,
         env_error=env_error,
-        agent_rows=agent_rows,
     )
 
 
@@ -1187,6 +1184,8 @@ async def agents_page(request: Request, session: SessionDep, principal: UIPrinci
     provider_names = [p.name for p in providers_list]
     raw = await repo.list_agent_provider_mappings(session, principal.tenant)
     mappings = {m.agent_name: m for m in raw}
+    int_configs = await repo.list_integration_configs(session, principal.tenant)
+    agent_rows = integrations.status(int_configs, catalog=integrations.AGENT_INTEGRATIONS)
     return render(
         request,
         "agents.html",
@@ -1196,6 +1195,8 @@ async def agents_page(request: Request, session: SessionDep, principal: UIPrinci
         providers=providers_list,
         provider_names=provider_names,
         mappings=mappings,
+        agent_rows=agent_rows,
+        cipher_ready=request.app.state.cipher is not None,
     )
 
 
