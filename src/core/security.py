@@ -155,7 +155,10 @@ def forge_pythonpath(env: Mapping[str, str]) -> str:
 
 
 #: Never readable by an agent even inside its roots (deploy-time credentials).
-DEFAULT_READ_DENY = (".env", ".env.*", "*.pem", "*.ppk", ".git/*", ".venv/*")
+DEFAULT_READ_DENY = (
+    ".env", ".env.*", "*.pem", "*.ppk", ".git/*", ".venv/*",
+    "secrets.yml", "secrets.yaml", "secrets.auto.tfvars.json", "*.tfstate", "*.tfstate.backup",
+)
 DEFAULT_READ_ALLOW = (".env.example",)
 
 
