@@ -337,6 +337,12 @@ def env_providers() -> tuple[list[EnvProvider], str | None]:
             )
         elif name == "ollama":
             rows.append(EnvProvider(name=name, model=st.ollama_model, endpoint=st.ollama_base_url))
+        elif name == "claude_code":
+            rows.append(EnvProvider(name=name, model=st.claude_code_model, endpoint=st.claude_code_bin))
+        elif name == "copilot":
+            rows.append(EnvProvider(name=name, model=st.copilot_model, endpoint=st.copilot_bin))
+        elif name == "antigravity":
+            rows.append(EnvProvider(name=name, model=st.antigravity_model, endpoint=st.antigravity_bin))
     return rows, None
 
 

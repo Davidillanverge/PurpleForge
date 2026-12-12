@@ -143,3 +143,6 @@ class ProviderKind(str, Enum):
     OPENAI = "openai"
     GEMINI = "gemini"
     OLLAMA = "ollama"
+    CLAUDE_CODE = "claude_code"
+    COPILOT = "copilot"
+    ANTIGRAVITY = "antigravity"

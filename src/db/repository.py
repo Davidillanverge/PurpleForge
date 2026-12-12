@@ -26,7 +26,10 @@ from db.base import utcnow
 from db.crypto import SecretCipher
 from db.models import AgentEvent, AgentProviderMapping, AgentRun, Approval, IntegrationConfig, Lab, LabTransition, ProviderConfig
 from db.states import INFRA_STATES, ApprovalStatus, LabState, ProviderKind, RunState, check_transition
+from llm.antigravity_provider import AntigravityProvider
 from llm.anthropic_provider import AnthropicProvider
+from llm.claude_code_provider import ClaudeCodeProvider
+from llm.copilot_provider import CopilotProvider
 from llm.gemini_provider import DEFAULT_BASE_URL as GEMINI_DEFAULT_BASE_URL
 from llm.gemini_provider import GeminiProvider
 from llm.ollama_provider import DEFAULT_NUM_CTX, OllamaProvider
@@ -472,6 +475,27 @@ def provider_from_config(cfg: ProviderConfig, cipher: SecretCipher | None) -> LL
             model=cfg.model,
             base_url=cfg.base_url or "http://localhost:11434",
             timeout=cfg.timeout_seconds or 300.0,
+        )
+    if cfg.kind is ProviderKind.CLAUDE_CODE:
+        return ClaudeCodeProvider(
+            name=cfg.name,
+            model=cfg.model,
+            timeout=cfg.timeout_seconds or 300.0,
+            claude_bin=cfg.base_url or None,
+        )
+    if cfg.kind is ProviderKind.COPILOT:
+        return CopilotProvider(
+            name=cfg.name,
+            model=cfg.model,
+            timeout=cfg.timeout_seconds or 300.0,
+            copilot_bin=cfg.base_url or None,
+        )
+    if cfg.kind is ProviderKind.ANTIGRAVITY:
+        return AntigravityProvider(
+            name=cfg.name,
+            model=cfg.model,
+            timeout=cfg.timeout_seconds or 300.0,
+            gemini_bin=cfg.base_url or None,
         )
     raise ValueError(f"unknown provider kind {cfg.kind!r}")
 

@@ -72,6 +72,8 @@ def _crewai_model_id(kind: ProviderKind | str, model: str) -> str:
         return f"gemini/{model}"
     if k == "ollama":
         return f"ollama/{model}"
+    if k in ("claude_code", "copilot", "antigravity"):
+        return f"anthropic/{model}"
     return f"{k}/{model}"
 
 
@@ -112,11 +114,14 @@ def resolve_tenant_crew_llms(
     """Return ordered list of usable ``ResolvedCrewLLM`` for a tenant (DB first, then .env fallback)."""
     enabled = sorted((c for c in configs if c.enabled), key=lambda c: (c.priority, c.name))
     out: list[ResolvedCrewLLM] = []
+    _KEYLESS_KINDS = (ProviderKind.OLLAMA, ProviderKind.CLAUDE_CODE, ProviderKind.COPILOT, ProviderKind.ANTIGRAVITY)
     for cfg in enabled:
         # Skip cloud providers that require a key if none is stored (custom OpenAI-compatible base_url may be keyless)
-        if cfg.kind in (ProviderKind.ANTHROPIC, ProviderKind.GEMINI) and not cfg.api_key_encrypted:
+        if cfg.kind in _KEYLESS_KINDS:
+            pass  # CLI/local providers need no key
+        elif cfg.kind in (ProviderKind.ANTHROPIC, ProviderKind.GEMINI) and not cfg.api_key_encrypted:
             continue
-        if cfg.kind is ProviderKind.OPENAI and not cfg.api_key_encrypted and not cfg.base_url:
+        elif cfg.kind is ProviderKind.OPENAI and not cfg.api_key_encrypted and not cfg.base_url:
             continue
         out.append(build_crew_llm_from_config(cfg, cipher=cipher))
 
@@ -161,6 +166,30 @@ def resolve_tenant_crew_llms(
                         base_url=st.ollama_base_url,
                         timeout=st.ollama_timeout,
                     ),
+                )
+            )
+        elif name == "claude_code":
+            out.append(
+                ResolvedCrewLLM(
+                    provider="claude_code",
+                    model=st.claude_code_model,
+                    llm=LLM(model=_crewai_model_id("claude_code", st.claude_code_model), timeout=st.claude_code_timeout),
+                )
+            )
+        elif name == "copilot":
+            out.append(
+                ResolvedCrewLLM(
+                    provider="copilot",
+                    model=st.copilot_model,
+                    llm=LLM(model=_crewai_model_id("copilot", st.copilot_model), timeout=st.copilot_timeout),
+                )
+            )
+        elif name == "antigravity":
+            out.append(
+                ResolvedCrewLLM(
+                    provider="antigravity",
+                    model=st.antigravity_model,
+                    llm=LLM(model=_crewai_model_id("antigravity", st.antigravity_model), timeout=st.antigravity_timeout),
                 )
             )
     if not out:
