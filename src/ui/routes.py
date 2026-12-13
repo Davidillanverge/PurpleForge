@@ -326,6 +326,7 @@ async def start_lab_creation(
     spec_path: Annotated[str, Form()] = "",
     instructions: Annotated[str, Form()] = "",
     enable_elastic: Annotated[str, Form()] = "",
+    enable_zeek: Annotated[str, Form()] = "",
     enable_caldera: Annotated[str, Form()] = "",
     enable_mde: Annotated[str, Form()] = "",
     enable_warp: Annotated[str, Form()] = "",
@@ -364,6 +365,8 @@ async def start_lab_creation(
     tel_cfg: dict[str, Any] = {}
     if enable_elastic:
         tel_cfg["siem"] = {"provider": "elastic", "enabled": True}
+    if enable_zeek:
+        tel_cfg["network"] = {"provider": "zeek", "enabled": True}
     if enable_mde:
         tel_cfg["edr"] = {"provider": "microsoft-defender", "enabled": True}
     if enable_warp:

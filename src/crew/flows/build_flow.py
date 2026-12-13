@@ -648,8 +648,11 @@ class BuildLabFlow(Flow[BuildFlowState]):
             tel["edr"] = {"provider": "microsoft-defender", "enabled": True}
         if "cloudflare warp" in text or "warp" in text:
             tel["swg"] = {"provider": "cloudflare", "enabled": True}
+        existing_tel = self._profile.telemetry if isinstance(self._profile.telemetry, dict) else {}
+        existing_net = existing_tel.get("network") if isinstance(existing_tel.get("network"), dict) else {}
+        zeek_already = existing_net.get("provider") == "zeek" and bool(existing_net.get("enabled", True))
         zeek_env = str((self._environ or {}).get("PF_ZEEK_ENABLED", "")).strip().lower() in ("1", "true", "yes", "on")
-        if zeek_env or "zeek" in text or "network telemetry" in text or "telemetria de red" in text or "telemetría de red" in text:
+        if zeek_already or zeek_env or "zeek" in text or "network telemetry" in text or "telemetria de red" in text or "telemetría de red" in text:
             tel["network"] = {"provider": "zeek", "enabled": True}
         if "caldera" in text or "sandcat" in text:
             bas["caldera"] = {"enabled": True}
