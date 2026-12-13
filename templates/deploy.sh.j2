@@ -114,6 +114,7 @@ preflight() {
 {% endif %}
 {% if bas_caldera %}
   [ -n "${PF_CALDERA_SERVER:-}" ] || die "preflight bas: PF_CALDERA_SERVER unset (configure in Settings -> Integrations -> MITRE Caldera)"
+  [ -n "${PF_CALDERA_GROUP:-}" ] || die "preflight bas: PF_CALDERA_GROUP unset (sandcat agent group, e.g. red)"
 {% endif %}
 }
 
@@ -490,12 +491,21 @@ run_site() {
   TELEMETRY_EV="$TELEMETRY_EV -e pf_caldera_server=$PF_CALDERA_SERVER -e pf_caldera_group=$PF_CALDERA_GROUP"
   [ -n "${PF_CALDERA_API_KEY:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_caldera_api_key=$PF_CALDERA_API_KEY"
 {% endif %}
-  # WinRM can lag while VMs finish first boot; wait, don't fail hard.
-  local i=0
-  until pf_ansible ansible all -i inventory/hosts.yml -m ansible.windows.win_ping >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -ge 20 ] && { warn "win_ping never went green for every host — running site.yml anyway (it will retry)"; break; }
-    echo "  waiting for WinRM on all hosts ($i)..."; sleep 20
-  done
+  # WinRM/SSH can lag while VMs finish first boot; wait per OS group so Linux hosts don't break win_ping.
+  if pf_ansible ansible windows -i inventory/hosts.yml --list-hosts 2>/dev/null | grep -q 'hosts ([1-9]'; then
+    local i=0
+    until pf_ansible ansible windows -i inventory/hosts.yml -m ansible.windows.win_ping >/dev/null 2>&1; do
+      i=$((i+1)); [ "$i" -ge 20 ] && { warn "win_ping never went green for every Windows host — running site.yml anyway (it will retry)"; break; }
+      echo "  waiting for WinRM on Windows hosts ($i)..."; sleep 20
+    done
+  fi
+  if pf_ansible ansible linux -i inventory/hosts.yml --list-hosts 2>/dev/null | grep -q 'hosts ([1-9]'; then
+    local j=0
+    until pf_ansible ansible linux -i inventory/hosts.yml -m ping >/dev/null 2>&1; do
+      j=$((j+1)); [ "$j" -ge 20 ] && { warn "ping never went green for every Linux host — running site.yml anyway (it will retry)"; break; }
+      echo "  waiting for SSH on Linux hosts ($j)..."; sleep 10
+    done
+  fi
   local tries=0 max=6
   # site.yml is idempotent; a heavy PowerShell step OR the DC-promotion reboot
   # ends an attempt mid-run — re-run. The pf-ansible container can also vanish
@@ -532,6 +542,7 @@ for v in d.get("value",[]):
   # every VM's snapshot is created concurrently (independent disks), then one wait
   while IFS=$'\t' read -r vm diskid; do
     [ -n "$vm" ] || continue
+    [ "$vm" = "$BASTION_VM" ] && { echo "  skip bastion (disposable infra)"; continue; }
     echo "  snapshot $vm -> ${LAB}-${vm}-clean"
     ( az snapshot create -g "$LAB" -n "${LAB}-${vm}-clean" --source "$diskid" --tags purpleforge=clean-state lab="$LAB" >/dev/null 2>&1 \
       || warn "could not snapshot $vm (continuing) — take it manually or re-run this step" ) &

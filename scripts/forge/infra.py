@@ -49,7 +49,11 @@ def recopy_terraform_tree(src: Path, dst: Path) -> None:
                 target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(p), str(target))
         shutil.rmtree(dst)
-    shutil.copytree(src, dst)
+    shutil.copytree(
+        src,
+        dst,
+        ignore=shutil.ignore_patterns(".terraform", ".terraform.lock.hcl", "__pycache__", "*.pyc"),
+    )
     if stash is not None:
         for rel in _DEPLOY_RESOLVED_TF_PATHS:
             p = stash / rel
@@ -125,9 +129,7 @@ def _machine_payloads(
         size = profile.sizing_overrides.get(m.id) or profile.sizing_overrides.get(m.role)
         base = {"name": m.id, "domain": m.segment, "role": m.role, "os": os_key, "ip": parsed.resolved_ips[m.id]}
         if m.os.family == "windows":
-            if profile.provider == "aws":
-                windows.append({**base, "image_id": img})
-            elif profile.provider in ("azure", "gcp"):
+            if profile.provider in ("aws", "azure", "gcp"):
                 windows.append({**base, "image_id": img, "vm_size": size})
             else:
                 tmpl_id = int(img) if (isinstance(img, (int, str)) and str(img).isdigit()) else None
@@ -174,6 +176,8 @@ def _build_tfvars(
             "auto_shutdown_cron": cron,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
+            "bastion_instance_type": profile.bastion_size or "t3.micro",
+            "jumpbox_username": "ubuntu",
         }
     if profile.provider == "gcp":
         cron, tz = parse_auto_shutdown_unix_cron(profile.auto_shutdown)

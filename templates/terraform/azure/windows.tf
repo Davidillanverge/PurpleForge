@@ -208,8 +208,8 @@ $ErrorActionPreference = "Stop"
 net user ansible "${var.ansible_password}" /add /expires:never /y
 net localgroup administrators ansible /add
 Enable-PSRemoting -Force -SkipNetworkProfileCheck
-winrm set winrm/config/service '@{AllowUnencrypted="false"}'
-winrm set winrm/config/service/auth '@{Basic="true"}'
+Set-Item -Path WSMan:\localhost\Service\AllowUnencrypted -Value $false
+Set-Item -Path WSMan:\localhost\Service\Auth\Basic -Value $true
 $cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME,"${each.value.name}" -CertStoreLocation Cert:\LocalMachine\My
 Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains "Transport=HTTPS" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force | Out-Null

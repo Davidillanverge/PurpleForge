@@ -72,6 +72,7 @@ preflight() {
 {% endif %}
 {% if bas_caldera %}
   [ -n "${PF_CALDERA_SERVER:-}" ] || die "preflight bas: PF_CALDERA_SERVER unset (configure in Settings -> Integrations -> MITRE Caldera)"
+  [ -n "${PF_CALDERA_GROUP:-}" ] || die "preflight bas: PF_CALDERA_GROUP unset (sandcat agent group, e.g. red)"
 {% endif %}
 }
 
@@ -92,7 +93,7 @@ bootstrap_state() {
   log "1. Remote Terraform state backend (GCS with object-generation locking)"
   local bucket_raw="${PF_STATE_BUCKET:-pf-tfstate-${PROJECT}-${REGION}}"
   local bucket
-  bucket="$(echo "$bucket_raw" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63)"
+  bucket="$(echo "$bucket_raw" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63 | sed 's/[-_]*$//')"
 
   if ! gcloud storage buckets describe "gs://$bucket" --project="$PROJECT" >/dev/null 2>&1; then
     echo "  creating state bucket gs://$bucket in $REGION"
@@ -131,16 +132,23 @@ PY
 }
 
 pick_images() {
-  log "2b. Image overrides"
-  if [ -n "${PF_OS:-}" ] || [ -n "${PF_IMAGE_ID:-}" ]; then
+  log "2b. Image overrides (PF_OS / PF_IMAGE_ID / PF_IMAGE_FAMILY)"
+  if [ -n "${PF_OS:-}" ] || [ -n "${PF_IMAGE_ID:-}" ] || [ -n "${PF_IMAGE_FAMILY:-}" ]; then
     python3 -c '
 import json, os, sys
 roles = json.loads(sys.argv[1])
 doc = {}
-if os.environ.get("PF_OS"):
-    doc["os_overrides"] = {r: os.environ["PF_OS"] for r in roles}
-if os.environ.get("PF_IMAGE_ID"):
-    doc["image_id_overrides"] = {r: os.environ["PF_IMAGE_ID"] for r in roles}
+os_key = os.environ.get("PF_OS", "").strip()
+img_family = os.environ.get("PF_IMAGE_FAMILY", "").strip()
+img_id = os.environ.get("PF_IMAGE_ID", "").strip()
+if img_family:
+    key = os_key or "__pf_custom_image__"
+    doc["os_image_overrides"] = {key: img_family}
+    doc["os_overrides"] = {r: key for r in roles}
+if os_key and "os_overrides" not in doc:
+    doc["os_overrides"] = {r: os_key for r in roles}
+if img_id:
+    doc["image_id_overrides"] = {r: img_id for r in roles}
 print(json.dumps(doc, indent=2))
 ' '{{ roles_json }}' > "$TF_DIR/images.auto.tfvars.json"
     echo "  wrote images.auto.tfvars.json"
@@ -264,11 +272,20 @@ run_site() {
   TELEMETRY_EV="$TELEMETRY_EV -e pf_caldera_server=$PF_CALDERA_SERVER -e pf_caldera_group=$PF_CALDERA_GROUP"
   [ -n "${PF_CALDERA_API_KEY:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_caldera_api_key=$PF_CALDERA_API_KEY"
 {% endif %}
-  local i=0
-  until pf_ansible ansible all -i inventory/hosts.yml -m ansible.windows.win_ping >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -ge 40 ] && { warn "win_ping never went green for every host — running site.yml anyway (it will retry)"; break; }
-    echo "  waiting for WinRM on all hosts ($i)..."; sleep 5
-  done
+  if pf_ansible ansible windows -i inventory/hosts.yml --list-hosts 2>/dev/null | grep -q 'hosts ([1-9]'; then
+    local i=0
+    until pf_ansible ansible windows -i inventory/hosts.yml -m ansible.windows.win_ping >/dev/null 2>&1; do
+      i=$((i+1)); [ "$i" -ge 40 ] && { warn "win_ping never went green for every Windows host — running site.yml anyway (it will retry)"; break; }
+      echo "  waiting for WinRM on Windows hosts ($i)..."; sleep 5
+    done
+  fi
+  if pf_ansible ansible linux -i inventory/hosts.yml --list-hosts 2>/dev/null | grep -q 'hosts ([1-9]'; then
+    local j=0
+    until pf_ansible ansible linux -i inventory/hosts.yml -m ping >/dev/null 2>&1; do
+      j=$((j+1)); [ "$j" -ge 40 ] && { warn "ping never went green for every Linux host — running site.yml anyway (it will retry)"; break; }
+      echo "  waiting for SSH on Linux hosts ($j)..."; sleep 5
+    done
+  fi
   local tries=0 max=6 t_site
   t_site="$(date +%s)"
   while true; do
@@ -299,7 +316,7 @@ snapshot_clean() {
   [ -z "$rows" ] && { warn "no lab instances found — skipping snapshot"; return 0; }
   while read -r name zone; do
     [ -n "$name" ] || continue
-    local snap="${name}-clean"
+    local snap="$(echo "$name" | cut -c1-56 | sed 's/-*$//')-clean"
     echo "  snapshot $name -> $snap"
     (
       if ! out="$(gcloud compute snapshots create "$snap" \

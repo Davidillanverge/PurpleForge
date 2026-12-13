@@ -38,7 +38,7 @@ locals {
 resource "google_compute_instance" "windows" {
   for_each = local.machines_by_name
 
-  name                      = substr(lower(replace("${local.lab_slug}-${each.value.name}", "/[^a-zA-Z0-9-]/", "-")), 0, 62)
+  name                      = trim(substr(lower(replace("${local.lab_slug}-${each.value.name}", "/[^a-zA-Z0-9-]/", "-")), 0, 56), "-")
   machine_type              = coalesce(each.value.vm_size, lookup(local.machine_type_map, each.value.role, "e2-standard-2"))
   zone                      = local.zone
   allow_stopping_for_update = true
@@ -50,9 +50,8 @@ resource "google_compute_instance" "windows" {
 
   boot_disk {
     initialize_params {
-      image = coalesce(
-        local.effective_image_id[each.key],
-        local.os_image_map[local.effective_os[each.key]] != "" ? local.os_image_map[local.effective_os[each.key]] : null,
+      image = local.effective_image_id[each.key] != null ? local.effective_image_id[each.key] : (
+        lookup(local.os_image_map, local.effective_os[each.key], "") != "" ? lookup(local.os_image_map, local.effective_os[each.key], "") : ""
       )
       size = 50
       type = "pd-balanced"

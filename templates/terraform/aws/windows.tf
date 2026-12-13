@@ -58,7 +58,7 @@ locals {
   ssm_os_needed = toset([
     for k, m in local.machines_by_name :
     local.effective_os[k]
-    if local.effective_image_id[k] == null && local.os_ssm_map[local.effective_os[k]] != ""
+    if local.effective_image_id[k] == null && lookup(local.os_ssm_map, local.effective_os[k], "") != ""
   ])
 }
 
@@ -72,11 +72,10 @@ resource "aws_instance" "windows" {
 
   # A resolved image_id (AMI) wins; otherwise the SSM-resolved stock AMI for the
   # effective os.
-  ami = coalesce(
-    local.effective_image_id[each.key],
-    local.os_ssm_map[local.effective_os[each.key]] != "" ? data.aws_ssm_parameter.windows_ami[local.effective_os[each.key]].value : null,
+  ami = local.effective_image_id[each.key] != null ? local.effective_image_id[each.key] : (
+    lookup(local.os_ssm_map, local.effective_os[each.key], "") != "" ? data.aws_ssm_parameter.windows_ami[local.effective_os[each.key]].value : ""
   )
-  instance_type = lookup(local.instance_type_map, each.value.role, "t3.medium")
+  instance_type = coalesce(each.value.vm_size, lookup(local.instance_type_map, each.value.role, "t3.medium"))
 
   network_interface {
     network_interface_id = aws_network_interface.windows[each.key].id
@@ -99,8 +98,9 @@ resource "aws_instance" "windows" {
 
     # Enable WinRM HTTPS (5986) locally with self-signed certificate
     Enable-PSRemoting -Force -SkipNetworkProfileCheck
-    winrm set winrm/config/service '@{AllowUnencrypted="false"}'
-    winrm set winrm/config/service/auth '@{Basic="true"}'
+    # Native WSMan provider: `winrm set ... '@{Basic="true"}'` can strip inner quotes in PowerShell
+    Set-Item -Path WSMan:\localhost\Service\AllowUnencrypted -Value $false
+    Set-Item -Path WSMan:\localhost\Service\Auth\Basic -Value $true
     $cert = New-SelfSignedCertificate -DnsName $env:COMPUTERNAME,"${each.value.name}" -CertStoreLocation Cert:\LocalMachine\My
     Get-ChildItem WSMan:\localhost\Listener | Where-Object { $_.Keys -contains "Transport=HTTPS" } | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
     New-Item -Path WSMan:\localhost\Listener -Transport HTTPS -Address * -CertificateThumbPrint $cert.Thumbprint -Force | Out-Null
@@ -122,8 +122,8 @@ resource "aws_instance" "windows" {
 
   lifecycle {
     precondition {
-      condition     = local.effective_image_id[each.key] != null || local.os_ssm_map[local.effective_os[each.key]] != ""
-      error_message = "Machine '${each.key}' uses os '${local.effective_os[each.key]}', which AWS does not publish as a stock EC2 AMI (client Windows). Set machines[].image_id (or image_id_overrides for role '${each.value.role}') to a BYOL AMI id."
+      condition     = local.effective_image_id[each.key] != null || lookup(local.os_ssm_map, local.effective_os[each.key], "") != ""
+      error_message = "Machine '${each.key}' uses os '${local.effective_os[each.key]}', which AWS does not publish as a stock EC2 AMI (client Windows or unmapped OS). Set machines[].image_id (or image_id_overrides for role '${each.value.role}') to a BYOL AMI id."
     }
   }
 

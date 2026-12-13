@@ -53,7 +53,7 @@ locals {
 resource "google_compute_instance" "linux" {
   for_each = local.linux_machines_by_name
 
-  name                      = substr(lower(replace("${local.lab_slug}-${each.value.name}", "/[^a-zA-Z0-9-]/", "-")), 0, 62)
+  name                      = trim(substr(lower(replace("${local.lab_slug}-${each.value.name}", "/[^a-zA-Z0-9-]/", "-")), 0, 56), "-")
   machine_type              = coalesce(each.value.vm_size, "e2-small")
   zone                      = local.zone
   allow_stopping_for_update = true
@@ -67,7 +67,7 @@ resource "google_compute_instance" "linux" {
     initialize_params {
       image = coalesce(
         each.value.image_id,
-        lookup(local.linux_image_map, each.value.os, "ubuntu-os-cloud/ubuntu-2204-lts"),
+        lookup(local.linux_image_map, each.value.os, "ubuntu-os-cloud/ubuntu-2404-lts-amd64"),
       )
       size = coalesce(each.value.disk_gb, 30)
       type = "pd-balanced"

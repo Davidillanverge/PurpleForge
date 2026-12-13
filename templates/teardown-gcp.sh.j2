@@ -54,7 +54,7 @@ ensure_backend() {
   log "0b. Re-point backend.hcl at the real remote GCS state"
   local bucket_raw="${PF_STATE_BUCKET:-pf-tfstate-${PROJECT}-${REGION}}"
   local bucket
-  bucket="$(echo "$bucket_raw" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63)"
+  bucket="$(echo "$bucket_raw" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9_-]/-/g' | cut -c1-63 | sed 's/[-_]*$//')"
   printf 'bucket = "%s"\nprefix = "%s"\n' "$bucket" "$LAB_SLUG" > "$TF_DIR/backend.hcl"
   printf '{"project_id": "%s"}\n' "$PROJECT" > "$TF_DIR/project.auto.tfvars.json"
   printf '{"region": "%s"}\n' "$REGION" > "$TF_DIR/region.auto.tfvars.json"

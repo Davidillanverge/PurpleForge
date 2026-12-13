@@ -4,6 +4,17 @@
 # NSG so the deny-by-default posture is auditable rather than left to Azure's
 # implicit platform default.
 
+locals {
+  # Needed for AD discovery/join over UDP whenever LDAP (TCP/any 389) is allowed.
+  ad_companion_udp_ports = [
+    { protocol = "Udp", port = "53" },
+    { protocol = "Udp", port = "88" },
+    { protocol = "Udp", port = "123" },
+    { protocol = "Udp", port = "389" },
+    { protocol = "Udp", port = "464" },
+  ]
+}
+
 resource "azurerm_virtual_network" "vnet" {
   name                = "${var.lab_name}-vnet"
   address_space       = [var.supernet]
@@ -149,7 +160,7 @@ resource "azurerm_network_security_group" "domain" {
   }
 
   # Inter-segment routing rules from LabSpec v2 (private VNet CIDRs only),
-  # plus automatic CLDAP (UDP 389) whenever LDAP (TCP 389) is allowed — all
+  # plus automatic AD companion ports (UDP 53/88/123/389/464, RPC dynamic) whenever LDAP (TCP 389) is allowed — all
   # deduplicated and excluding same-segment (already covered by allow-intra-domain).
   dynamic "security_rule" {
     for_each = {
@@ -168,18 +179,30 @@ resource "azurerm_network_security_group" "domain" {
         ]),
         flatten([
           for r in var.routing_rules : [
-            {
+            for a in local.ad_companion_udp_ports : {
               from_segment = r.from_segment
-              port         = "389"
-              protocol     = "Udp"
+              port         = a.port
+              protocol     = a.protocol
             }
           ]
           if r.to_segment == each.key
           && contains(keys(var.domains), r.from_segment)
           && r.from_segment != each.key
           && contains(r.allowed_ports, 389)
-          && lower(r.protocol) == "tcp"
-        ])
+          && contains(["tcp", "any"], lower(r.protocol))
+        ]),
+        [
+          for r in var.routing_rules : {
+            from_segment = r.from_segment
+            port         = "49152-65535"
+            protocol     = "Tcp"
+          }
+          if r.to_segment == each.key
+          && contains(keys(var.domains), r.from_segment)
+          && r.from_segment != each.key
+          && contains(r.allowed_ports, 135)
+          && contains(["tcp", "any"], lower(r.protocol))
+        ]
       )) : idx => item
     }
     content {

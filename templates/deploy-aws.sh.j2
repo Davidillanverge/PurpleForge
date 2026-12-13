@@ -76,6 +76,7 @@ preflight() {
 {% endif %}
 {% if bas_caldera %}
   [ -n "${PF_CALDERA_SERVER:-}" ] || die "preflight bas: PF_CALDERA_SERVER unset (configure in Settings -> Integrations -> MITRE Caldera)"
+  [ -n "${PF_CALDERA_GROUP:-}" ] || die "preflight bas: PF_CALDERA_GROUP unset (sandcat agent group, e.g. red)"
 {% endif %}
 }
 
@@ -342,11 +343,20 @@ run_site() {
   TELEMETRY_EV="$TELEMETRY_EV -e pf_caldera_server=$PF_CALDERA_SERVER -e pf_caldera_group=$PF_CALDERA_GROUP"
   [ -n "${PF_CALDERA_API_KEY:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_caldera_api_key=$PF_CALDERA_API_KEY"
 {% endif %}
-  local i=0
-  until pf_ansible ansible all -i inventory/hosts.yml -m ansible.windows.win_ping >/dev/null 2>&1; do
-    i=$((i+1)); [ "$i" -ge 40 ] && { warn "win_ping never went green for every host — running site.yml anyway (it will retry)"; break; }
-    echo "  waiting for WinRM on all hosts ($i)..."; sleep 5
-  done
+  if pf_ansible ansible windows -i inventory/hosts.yml --list-hosts 2>/dev/null | grep -q 'hosts ([1-9]'; then
+    local i=0
+    until pf_ansible ansible windows -i inventory/hosts.yml -m ansible.windows.win_ping >/dev/null 2>&1; do
+      i=$((i+1)); [ "$i" -ge 40 ] && { warn "win_ping never went green for every Windows host — running site.yml anyway (it will retry)"; break; }
+      echo "  waiting for WinRM on Windows hosts ($i)..."; sleep 5
+    done
+  fi
+  if pf_ansible ansible linux -i inventory/hosts.yml --list-hosts 2>/dev/null | grep -q 'hosts ([1-9]'; then
+    local j=0
+    until pf_ansible ansible linux -i inventory/hosts.yml -m ping >/dev/null 2>&1; do
+      j=$((j+1)); [ "$j" -ge 40 ] && { warn "ping never went green for every Linux host — running site.yml anyway (it will retry)"; break; }
+      echo "  waiting for SSH on Linux hosts ($j)..."; sleep 5
+    done
+  fi
   local tries=0 max=6
   local t_site; t_site="$(date +%s)"
   while true; do
@@ -417,19 +427,27 @@ _lab_instance_ids() {
     --filters "Name=tag:lab,Values=$LAB" "Name=instance-state-name,Values=pending,running,stopping,stopped" \
     --query 'Reservations[].Instances[].InstanceId' --output text 2>/dev/null || true
 }
+_PF_PROVISIONING_MARKED=0
 mark_provisioning() {
   local ids; ids="$(_lab_instance_ids)"
   [ -z "$ids" ] && return 0
   aws ec2 create-tags --resources $ids --tags "Key=pf:provisioning,Value=true" >/dev/null 2>&1 \
     || warn "could not set pf:provisioning tag (auto-shutdown may fire mid-deploy)"
+  _PF_PROVISIONING_MARKED=1
+  trap '_pf_cleanup_provisioning' EXIT
   echo "  provisioning guard on (auto-shutdown will skip these instances until deploy completes)"
 }
 unmark_provisioning() {
+  [ "$_PF_PROVISIONING_MARKED" = "1" ] || return 0
+  _PF_PROVISIONING_MARKED=0
   local ids; ids="$(_lab_instance_ids)"
   [ -z "$ids" ] && return 0
   aws ec2 delete-tags --resources $ids --tags "Key=pf:provisioning" >/dev/null 2>&1 \
     || warn "could not clear pf:provisioning tag — remove it by hand or auto-shutdown won't stop these"
   echo "  provisioning guard off (auto-shutdown now manages these instances)"
+}
+_pf_cleanup_provisioning() {
+  [ "$_PF_PROVISIONING_MARKED" = "1" ] && unmark_provisioning || true
 }
 
 main() {

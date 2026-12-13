@@ -39,7 +39,8 @@ rows="$(aws ec2 describe-instances --filters "Name=tag:lab,Values=$LAB" \
         --output text 2>/dev/null || true)"
 [ -n "$rows" ] || die "no instances tagged lab=$LAB — is the lab deployed?"
 
-printf '%s\n' "$rows" | while IFS=$'\t' read -r id name az rootdev oldvol; do
+overall_ok=1
+while IFS=$'\t' read -r id name az rootdev oldvol; do
   [ -n "$id" ] || continue
   [ -n "$name" ] || name="$id"
   # The bastion isn't snapshotted (disposable infra) — don't try to reset it.
@@ -51,23 +52,26 @@ printf '%s\n' "$rows" | while IFS=$'\t' read -r id name az rootdev oldvol; do
   snapid="$(aws ec2 describe-images --owners self --filters "Name=name,Values=$snap_ami" \
             --query 'Images[0].BlockDeviceMappings[?DeviceName==`'"$rootdev"'`]|[0].Ebs.SnapshotId' --output text 2>/dev/null || true)"
   if [ -z "$snapid" ] || [ "$snapid" = "None" ]; then
-    warn "no clean-state AMI '$snap_ami' (or no root snapshot) — skipping $name (was the deploy snapshot step run?)"; continue
+    warn "no clean-state AMI '$snap_ami' (or no root snapshot) — skipping $name (was the deploy snapshot step run?)"; overall_ok=0; continue
   fi
 
   echo "  1) stop";              aws ec2 stop-instances --instance-ids "$id" >/dev/null 2>&1 \
-    && aws ec2 wait instance-stopped --instance-ids "$id" || { warn "stop failed for $name"; continue; }
+    && aws ec2 wait instance-stopped --instance-ids "$id" || { warn "stop failed for $name"; overall_ok=0; continue; }
   echo "  2) detach root vol";   aws ec2 detach-volume --volume-id "$oldvol" >/dev/null 2>&1 \
-    && aws ec2 wait volume-available --volume-ids "$oldvol" || { warn "detach failed for $name"; continue; }
+    && aws ec2 wait volume-available --volume-ids "$oldvol" || { warn "detach failed for $name"; overall_ok=0; continue; }
   echo "  3) volume from snap";  newvol="$(aws ec2 create-volume --availability-zone "$az" --snapshot-id "$snapid" \
             --tag-specifications "ResourceType=volume,Tags=[{Key=lab,Value=$LAB}]" --query VolumeId --output text 2>/dev/null || true)"
-  [ -n "$newvol" ] && [ "$newvol" != "None" ] || { warn "volume create failed for $name — reattaching old root"; aws ec2 attach-volume --volume-id "$oldvol" --instance-id "$id" --device "$rootdev" >/dev/null 2>&1 || true; continue; }
+  [ -n "$newvol" ] && [ "$newvol" != "None" ] || { warn "volume create failed for $name — reattaching old root"; aws ec2 attach-volume --volume-id "$oldvol" --instance-id "$id" --device "$rootdev" >/dev/null 2>&1 || true; overall_ok=0; continue; }
   aws ec2 wait volume-available --volume-ids "$newvol"
   echo "  4) attach as root";    aws ec2 attach-volume --volume-id "$newvol" --instance-id "$id" --device "$rootdev" >/dev/null 2>&1 \
-    || { warn "attach failed for $name"; continue; }
+    || { warn "attach failed for $name"; overall_ok=0; continue; }
   echo "  5) start";             aws ec2 start-instances --instance-ids "$id" >/dev/null 2>&1 || warn "could not start $name — start it manually"
   # 6) reclaim the replaced volume (best-effort; never blocks the reset)
   [ -n "$oldvol" ] && aws ec2 delete-volume --volume-id "$oldvol" >/dev/null 2>&1 || true
   echo "  done: $name now on a fresh root volume from $snap_ami"
-done
+done <<< "$rows"
 
+if [ "$overall_ok" != "1" ]; then
+  die "RESET INCOMPLETE — one or more instances could not be rolled back (see warnings above)"
+fi
 log "RESET COMPLETE — $LAB back to clean state (verify over the tunnel before re-attacking)"

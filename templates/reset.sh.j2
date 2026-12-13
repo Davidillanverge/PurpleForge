@@ -20,11 +20,18 @@
 set -uo pipefail
 
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+_snap=0
+_pass_args=()
 for a in "$@"; do
   if [ "$a" = "--snapshot" ]; then
-    exec bash "$HERE/rollback.sh"
+    _snap=1
+  else
+    _pass_args+=("$a")
   fi
 done
+if [ "$_snap" = "1" ]; then
+  exec bash "$HERE/rollback.sh" "${_pass_args[@]}"
+fi
 
 # Reuse deploy.sh's functions (sourced = definitions only, main() does not run).
 . "$HERE/deploy.sh" "$@"

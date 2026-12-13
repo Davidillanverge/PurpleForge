@@ -39,6 +39,7 @@ variable "machines" {
     os       = string # one of lab-spec.schema.json's machines[].os enum
     ip       = string
     image_id = optional(string) # machines[].image_id override — an AMI id (ami-xxxxxxxx), e.g. a golden workstation image with an EDR agent pre-installed. null (the default) means "resolve the stock Windows AMI for os via SSM" — see windows.tf.
+    vm_size  = optional(string) # machines[].vm_size override from the spec. null (the default) means "use windows.tf's per-role local.instance_type_map / var.instance_type_overrides".
   }))
 }
 
@@ -61,9 +62,9 @@ variable "ansible_password" {
 }
 
 variable "jumpbox_username" {
-  description = "SSH username for the WireGuard bastion (Ubuntu)."
+  description = "SSH username for the WireGuard bastion (Canonical Ubuntu EC2 AMIs use the built-in 'ubuntu' user)."
   type        = string
-  default     = "purpleforge"
+  default     = "ubuntu"
 }
 
 variable "bastion_instance_type" {

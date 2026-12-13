@@ -34,9 +34,7 @@ confirm_teardown() {
     return 0
   fi
   [ -t 0 ] || die "refusing to destroy '$LAB' without confirmation: stdin is not a terminal — re-run with --force"
-  printf '
-[1;31mThis DESTROYS every resource of lab "%s" (irreversible).[0m
-' "$LAB"
+  printf '\n\033[1;31mThis DESTROYS every resource of lab "%s" (irreversible).\033[0m\n' "$LAB"
   local answer
   read -r -p "Type the lab name to confirm: " answer
   [ "$answer" = "$LAB" ] || die "confirmation did not match '$LAB' — nothing was destroyed"
@@ -71,6 +69,16 @@ fi
 SUB="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv 2>/dev/null)}"
 [ -n "$SUB" ] || die "could not resolve the subscription id (az login / ARM_SUBSCRIPTION_ID)"
 export ARM_SUBSCRIPTION_ID="$SUB"
+
+# Bind remote-state storage account key so terraform init/destroy never hangs on RBAC.
+if [ -f "$TF_DIR/backend.hcl" ]; then
+  _sa="$(python3 -c "import re,sys;m=re.search(r'storage_account_name\s*=\s*\"([^\"]+)\"', open(sys.argv[1]).read());print(m.group(1) if m else '')" "$TF_DIR/backend.hcl" 2>/dev/null || true)"
+  _rg="$(python3 -c "import re,sys;m=re.search(r'resource_group_name\s*=\s*\"([^\"]+)\"', open(sys.argv[1]).read());print(m.group(1) if m else '')" "$TF_DIR/backend.hcl" 2>/dev/null || true)"
+  if [ -n "$_sa" ] && [ "$_sa" != "purpleforgetfstate" ] && [ -n "$_rg" ]; then
+    _key="$(az rest --method post --url "https://management.azure.com/subscriptions/$SUB/resourceGroups/$_rg/providers/Microsoft.Storage/storageAccounts/$_sa/listKeys?api-version=2023-01-01" --query 'keys[0].value' -o tsv 2>/dev/null || true)"
+    [ -n "$_key" ] && export ARM_ACCESS_KEY="$_key"
+  fi
+fi
 
 # ---- 1. start VMs so destroy can delete their extensions -------------------
 # auto_shutdown may have deallocated them; terraform destroy deletes each VM

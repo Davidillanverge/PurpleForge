@@ -51,8 +51,8 @@ locals {
 
   linux_ssm_needed = toset([
     for k, m in local.linux_machines_by_name :
-    m.os
-    if m.image_id == null && contains(keys(local.linux_ssm_map), m.os)
+    contains(keys(local.linux_ssm_map), m.os) ? m.os : "ubuntu-24.04"
+    if m.image_id == null
   ])
 }
 
@@ -74,15 +74,17 @@ resource "aws_network_interface" "linux" {
 resource "aws_instance" "linux" {
   for_each = local.linux_machines_by_name
 
-  ami = coalesce(
-    each.value.image_id,
-    contains(keys(local.linux_ssm_map), each.value.os) ? data.aws_ssm_parameter.linux_ami[each.value.os].value : null,
-  )
+  ami = each.value.image_id != null ? each.value.image_id : data.aws_ssm_parameter.linux_ami[contains(keys(local.linux_ssm_map), each.value.os) ? each.value.os : "ubuntu-24.04"].value
   instance_type = coalesce(each.value.vm_size, "t3.small")
 
   network_interface {
     network_interface_id = aws_network_interface.linux[each.key].id
     device_index         = 0
+  }
+
+  root_block_device {
+    volume_size = coalesce(each.value.disk_gb, 30)
+    volume_type = "gp3"
   }
 
   user_data = <<-CLOUDINIT

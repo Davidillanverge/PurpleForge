@@ -66,7 +66,7 @@ resource "azurerm_network_interface" "linux" {
 resource "azurerm_linux_virtual_machine" "linux" {
   for_each = local.linux_machines_by_name
 
-  name                            = "${var.lab_name}-${each.value.name}"
+  name                            = each.value.name
   computer_name                   = each.value.name
   resource_group_name             = azurerm_resource_group.rg.name
   location                        = azurerm_resource_group.rg.location
@@ -80,6 +80,7 @@ resource "azurerm_linux_virtual_machine" "linux" {
   os_disk {
     caching              = "ReadWrite"
     storage_account_type = "Standard_LRS"
+    disk_size_gb         = coalesce(each.value.disk_gb, 30)
   }
 
   dynamic "source_image_reference" {

@@ -27,6 +27,13 @@ warn() { printf '\033[1;33mWARN:\033[0m %s\n' "$*" >&2; }
 die()  { printf '\033[1;31mFAIL:\033[0m %s\n' "$*" >&2; exit 1; }
 
 command -v az >/dev/null 2>&1 || die "missing prerequisite: az"
+if [ -n "${ARM_CLIENT_ID:-}" ] && [ -n "${ARM_CLIENT_SECRET:-}" ] && [ -n "${ARM_TENANT_ID:-}" ]; then
+  export AZURE_CONFIG_DIR="$(mktemp -d -t pf-az-XXXXXX)"
+  trap 'rm -rf "$AZURE_CONFIG_DIR"' EXIT
+  az login --service-principal -u "$ARM_CLIENT_ID" -p "$ARM_CLIENT_SECRET" --tenant "$ARM_TENANT_ID" -o none \
+    || die "az login --service-principal failed"
+  [ -n "${ARM_SUBSCRIPTION_ID:-}" ] && az account set --subscription "$ARM_SUBSCRIPTION_ID" >/dev/null 2>&1 || true
+fi
 SUB="${ARM_SUBSCRIPTION_ID:-$(az account show --query id -o tsv 2>/dev/null)}"
 [ -n "$SUB" ] || die "could not resolve the subscription id (az login / ARM_SUBSCRIPTION_ID)"
 export ARM_SUBSCRIPTION_ID="$SUB"
@@ -43,8 +50,9 @@ for v in d.get("value",[]):
 
 ts="$(date +%Y%m%d%H%M%S)"
 overall_ok=1
-printf '%s\n' "$vms" | while IFS=$'\t' read -r vm olddisk; do
+while IFS=$'\t' read -r vm olddisk; do
   [ -n "$vm" ] || continue
+  [ "$vm" = "${LAB}-bastion" ] && { echo "  skip bastion (disposable infra)"; continue; }
   snap="${LAB}-${vm}-clean"
   log "reset $vm  (from snapshot $snap)"
   snapid="$(az snapshot show -g "$LAB" -n "$snap" --query id -o tsv 2>/dev/null || true)"
@@ -60,6 +68,9 @@ printf '%s\n' "$vms" | while IFS=$'\t' read -r vm olddisk; do
   # 5) reclaim the replaced disk (best-effort; never blocks the reset)
   [ -n "$olddisk" ] && az resource delete --ids "$olddisk" >/dev/null 2>&1 || true
   echo "  done: $vm now on a fresh disk from $snap"
-done
+done <<< "$vms"
 
+if [ "$overall_ok" != "1" ]; then
+  die "RESET INCOMPLETE — one or more VMs could not be rolled back (see warnings above)"
+fi
 log "RESET COMPLETE — $LAB back to clean state (verify over the tunnel before re-attacking)"

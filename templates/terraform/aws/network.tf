@@ -164,7 +164,7 @@ resource "aws_security_group" "domain" {
   }
 
   # Inter-segment routing rules from LabSpec v2 (private VPC CIDRs only — never internet),
-  # plus automatic CLDAP (UDP 389) whenever LDAP (TCP 389) is allowed — all deduplicated
+  # plus automatic AD companion UDP ports (53/88/123/389/464) whenever LDAP (TCP 389) is allowed — all deduplicated
   # by (from_segment, protocol, port) and excluding same-segment (already covered by self = true).
   dynamic "ingress" {
     for_each = {
@@ -181,17 +181,17 @@ resource "aws_security_group" "domain" {
           if r.to_segment == each.key && r.from_segment != each.key && contains(keys(var.domains), r.from_segment)
         ]),
         [
-          for r in var.routing_rules : {
-            from_segment = r.from_segment
-            port         = 389
+          for pair in setproduct(var.routing_rules, [53, 88, 123, 389, 464]) : {
+            from_segment = pair[0].from_segment
+            port         = pair[1]
             protocol     = "udp"
-            description  = "Windows AD CLDAP (UDP 389) from ${r.from_segment}"
+            description  = "Windows AD companion (UDP ${pair[1]}) from ${pair[0].from_segment}"
           }
-          if r.to_segment == each.key
-          && r.from_segment != each.key
-          && contains(keys(var.domains), r.from_segment)
-          && contains(["tcp", "any"], lower(r.protocol))
-          && contains(r.allowed_ports, 389)
+          if pair[0].to_segment == each.key
+          && pair[0].from_segment != each.key
+          && contains(keys(var.domains), pair[0].from_segment)
+          && contains(["tcp", "any"], lower(pair[0].protocol))
+          && contains(pair[0].allowed_ports, 389)
         ]
       ) : "${item.from_segment}:${item.protocol}:${item.port}" => item...
     }

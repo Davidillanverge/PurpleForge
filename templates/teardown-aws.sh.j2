@@ -34,9 +34,7 @@ confirm_teardown() {
     return 0
   fi
   [ -t 0 ] || die "refusing to destroy '$LAB' without confirmation: stdin is not a terminal — re-run with --force"
-  printf '
-[1;31mThis DESTROYS every resource of lab "%s" (irreversible).[0m
-' "$LAB"
+  printf '\n\033[1;31mThis DESTROYS every resource of lab "%s" (irreversible).\033[0m\n' "$LAB"
   local answer
   read -r -p "Type the lab name to confirm: " answer
   [ "$answer" = "$LAB" ] || die "confirmation did not match '$LAB' — nothing was destroyed"

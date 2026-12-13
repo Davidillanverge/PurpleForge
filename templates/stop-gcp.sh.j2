@@ -35,12 +35,17 @@ stop_vms() {
     echo "  no running instances labeled lab=$LAB_SLUG — already stopped (or not deployed)"
     return 0
   fi
+  local pids=() failed=0
   while read -r name zone; do
     [ -n "$name" ] || continue
     echo "  stopping: $name ($zone)"
     gcloud compute instances stop "$name" --zone="$zone" --project="$PROJECT" --quiet >/dev/null &
+    pids+=($!)
   done <<< "$rows"
-  wait
+  for pid in "${pids[@]}"; do
+    wait "$pid" || failed=$((failed + 1))
+  done
+  [ "$failed" -eq 0 ] || die "$failed instance(s) failed to stop cleanly — check GCP Console"
   echo "  all stopped"
 }
 

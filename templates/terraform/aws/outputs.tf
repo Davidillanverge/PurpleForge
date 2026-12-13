@@ -1,5 +1,5 @@
 output "bastion_public_ip" {
-  description = "Connect WireGuard clients to this IP:port. The server's own WireGuard public key is generated on first boot (not known to Terraform) — retrieve it post-deploy over SSH, e.g. `ssh -i ssh_keys/bastion.pem purpleforge@<ip> sudo cat /etc/wireguard/publickey`."
+  description = "Connect WireGuard clients to this IP:port. The server's own WireGuard public key is generated on first boot (not known to Terraform) — retrieve it post-deploy over SSH, e.g. `ssh -i ssh_keys/bastion.pem ubuntu@<ip> sudo cat /etc/wireguard/publickey`."
   value       = aws_eip.bastion.public_ip
 }
 

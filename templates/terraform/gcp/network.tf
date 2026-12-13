@@ -10,19 +10,18 @@ locals {
     k => lower(replace(k, "/[^a-zA-Z0-9-]/", "-"))
   }
 
-  # Not expressible in routing_rules (UDP + RPC dynamic range) but required for AD discovery/join:
-  # DNS, Kerberos and kpasswd over UDP, CLDAP, NTP, and the RPC dynamic range.
-  ad_companion_ports = [
+  # Not expressible in routing_rules (UDP) but required for AD discovery/join
+  # whenever LDAP (TCP/any 389) is allowed.
+  ad_companion_udp_ports = [
     { protocol = "udp", port = "53" },
     { protocol = "udp", port = "88" },
     { protocol = "udp", port = "123" },
     { protocol = "udp", port = "389" },
     { protocol = "udp", port = "464" },
-    { protocol = "tcp", port = "49152-65535" },
   ]
 
-  # Flatten & deduplicate inter-segment routing rules (plus automatic AD companion ports
-  # whenever LDAP TCP 389 is allowed), excluding same-segment rules.
+  # Flatten & deduplicate inter-segment routing rules (plus automatic AD companion UDP ports
+  # whenever LDAP 389 is allowed and RPC dynamic ports whenever 135 is allowed), excluding same-segment rules.
   inter_segment_rules = {
     for item in concat(
       flatten([
@@ -41,7 +40,7 @@ locals {
       ]),
       flatten([
         for r in var.routing_rules : [
-          for a in local.ad_companion_ports : {
+          for a in local.ad_companion_udp_ports : {
             from_segment = r.from_segment
             to_segment   = r.to_segment
             port         = a.port
@@ -53,8 +52,22 @@ locals {
         && contains(keys(var.domains), r.to_segment)
         && r.from_segment != r.to_segment
         && contains(r.allowed_ports, 389)
-        && lower(r.protocol) == "tcp"
-      ])
+        && contains(["tcp", "any"], lower(r.protocol))
+      ]),
+      [
+        for r in var.routing_rules : {
+          from_segment = r.from_segment
+          to_segment   = r.to_segment
+          port         = "49152-65535"
+          protocol     = "tcp"
+          description  = "Windows RPC dynamic ports from ${r.from_segment} (AD/WMI)"
+        }
+        if contains(keys(var.domains), r.from_segment)
+        && contains(keys(var.domains), r.to_segment)
+        && r.from_segment != r.to_segment
+        && contains(r.allowed_ports, 135)
+        && contains(["tcp", "any"], lower(r.protocol))
+      ]
     ) : "${item.from_segment}:${item.to_segment}:${item.protocol}:${item.port}" => item...
   }
 }
@@ -187,7 +200,7 @@ resource "google_compute_firewall" "domain_intra" {
 resource "google_compute_firewall" "inter_segment" {
   for_each = local.inter_segment_rules
 
-  name          = substr("${local.lab_slug}-r-${local.segment_slug[each.value[0].from_segment]}-${local.segment_slug[each.value[0].to_segment]}-${each.value[0].protocol}-${each.value[0].port}", 0, 62)
+  name          = "${trim(substr("${local.lab_slug}-r-${local.segment_slug[each.value[0].from_segment]}-${local.segment_slug[each.value[0].to_segment]}", 0, 53), "-")}-${substr(md5(each.key), 0, 8)}"
   network       = google_compute_network.vpc.id
   direction     = "INGRESS"
   priority      = 1010
