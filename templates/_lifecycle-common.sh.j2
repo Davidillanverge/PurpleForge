@@ -127,7 +127,7 @@ pf_ansible() {
 # GOAD needs) is installed ONCE and committed to a local image; every later
 # deploy/reset starts the container from it in ~1s instead of re-running pip +
 # galaxy. Bump PF_ANSIBLE_IMAGE's tag to rebuild.
-PF_ANSIBLE_IMAGE="${PF_ANSIBLE_IMAGE:-purpleforge/ansible-control:2.12.6-1}"
+PF_ANSIBLE_IMAGE="${PF_ANSIBLE_IMAGE:-purpleforge/ansible-control:2.12.6-2}"
 pf_ansible_up() {
   docker rm -f pf-ansible >/dev/null 2>&1 || true
   if ! docker image inspect "$PF_ANSIBLE_IMAGE" >/dev/null 2>&1; then
@@ -135,6 +135,8 @@ pf_ansible_up() {
     docker rm -f pf-ansible-build >/dev/null 2>&1 || true
     docker run -d --name pf-ansible-build python:3.10-slim sleep infinity >/dev/null \
       || die "could not start the image-build container"
+    docker exec pf-ansible-build bash -c "apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq openssh-client sshpass >/dev/null && rm -rf /var/lib/apt/lists/*" \
+      || { docker rm -f pf-ansible-build >/dev/null 2>&1; die "apt-get install openssh-client sshpass in the control-node image failed"; }
     docker exec pf-ansible-build bash -c "pip install --quiet ansible-core==2.12.6 pywinrm rich psutil Jinja2 pyyaml ansible_runner" \
       || { docker rm -f pf-ansible-build >/dev/null 2>&1; die "pip install in the control-node image failed"; }
     docker exec pf-ansible-build bash -c "ansible-galaxy collection install ansible.windows:1.11.0 community.windows:1.11.0 chocolatey.chocolatey" \

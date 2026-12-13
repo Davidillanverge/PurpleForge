@@ -944,7 +944,20 @@ class BuildLabFlow(Flow[BuildFlowState]):
     @listen("do_validation_crew")
     def run_validation_crew(self) -> str:
         """lab_monitor (deploy + root-cause diagnosis with bounded remediation loop) -> lab_validator."""
-        # Phase 3: Deploy — ask human confirmation before touching cloud infrastructure
+        # Phase 3: Deploy — always run deterministic forge generate (translate_lab)
+        # before deploying so Terraform, Ansible playbooks, and lifecycle scripts
+        # always reflect the latest templates/translator (including [from deploy] resumes).
+        self._emit_phase(
+            "deploy",
+            "running",
+            f"Running forge generate for {self._lab_id} ({self._profile.provider}/{self._profile.region})...",
+        )
+        if not self._run_pure_translator():
+            self._emit_phase("deploy", "failed", self.state.error or "forge generate failed before deploy")
+            return "done"
+        self._save_checkpoint("architecture")
+
+        # Ask human confirmation before touching cloud infrastructure
         deploy_preapproved = False
         if self._confirm_deploy and self._approval_gate is not None:
             self._emit_phase(
@@ -1057,8 +1070,10 @@ class BuildLabFlow(Flow[BuildFlowState]):
                         self._emit_phase(
                             "deploy",
                             "running",
-                            f"Restarting deploy for {self._lab_id} after timeout (approved by {retry_decision.by})...",
+                            f"Re-running forge generate and restarting deploy for {self._lab_id} after timeout (approved by {retry_decision.by})...",
                         )
+                        if not self._run_pure_translator():
+                            return self._fail_deploy(self.state.error or "forge generate failed before deploy retry")
                         continue
                     return self._fail_deploy(
                         f"deploy timed out and restart denied by {retry_decision.by}: {diag.root_cause}"

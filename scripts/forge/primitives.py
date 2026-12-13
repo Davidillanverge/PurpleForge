@@ -62,7 +62,7 @@ def ps_resolve_dn_lines(target_dn: str) -> list[str]:
     return [
         f"$targetDn = '{t}'",
         'if (-not (Test-Path "AD:$targetDn")) { '
-        "$cn = (($targetDn -split ',')[0] -replace '^CN=','' -replace '^[^\\\\]+\\\\',''); "
+        "$cn = ((($targetDn -split ',')[0] -replace '^CN=','') -split [regex]::Escape([string][char]92))[-1]; "
         "$obj = Get-ADObject -Filter \"SamAccountName -eq '$cn' -or Name -eq '$cn'\" -ErrorAction SilentlyContinue | Select-Object -First 1; "
         "if ($obj) { $targetDn = $obj.DistinguishedName } }",
     ]
@@ -289,9 +289,10 @@ def ps_apply_ad_acl_lines(
     return [
         "$sid = $null",
         f"$prRaw = '{pr}'",
-        "if ($prRaw -match '\\\\') { try { $sid = ([System.Security.Principal.NTAccount]$prRaw).Translate([System.Security.Principal.SecurityIdentifier]) } catch { $sid = $null } }",
+        "$bs = [string][char]92",
+        "if ($prRaw.Contains($bs)) { try { $sid = ([System.Security.Principal.NTAccount]$prRaw).Translate([System.Security.Principal.SecurityIdentifier]) } catch { $sid = $null } }",
         "if (-not $sid) {",
-        "  $prSam = $prRaw -replace '^[^\\\\]+\\\\',''",
+        "  $prSam = ($prRaw -split [regex]::Escape($bs))[-1]",
         "  $sidObj = Get-ADObject -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Select-Object -First 1",
         "  if (-not $sidObj) { try { $gc = \"$((Get-ADForest).RootDomain):3268\"; $sidObj = Get-ADObject -Server $gc -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { $sidObj = $null } }",
         "  if ($sidObj) { $sid = $sidObj.objectSid }",
