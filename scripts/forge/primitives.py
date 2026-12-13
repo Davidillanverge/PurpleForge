@@ -62,7 +62,7 @@ def ps_resolve_dn_lines(target_dn: str) -> list[str]:
     return [
         f"$targetDn = '{t}'",
         'if (-not (Test-Path "AD:$targetDn")) { '
-        "$cn = ($targetDn -split ',')[0] -replace '^CN=',''; "
+        "$cn = (($targetDn -split ',')[0] -replace '^CN=','' -replace '^[^\\\\]+\\\\',''); "
         "$obj = Get-ADObject -Filter \"SamAccountName -eq '$cn' -or Name -eq '$cn'\" -ErrorAction SilentlyContinue | Select-Object -First 1; "
         "if ($obj) { $targetDn = $obj.DistinguishedName } }",
     ]
@@ -287,7 +287,16 @@ def ps_apply_ad_acl_lines(
                 f"[System.Security.AccessControl.AccessControlType]::{acc}{guid_arg}); $acl.AddAccessRule($rule)"
             )
     return [
-        f"$sid = (Get-ADObject -Filter \"SamAccountName -eq '{pr}'\" -Properties objectSid).objectSid",
+        "$sid = $null",
+        f"$prRaw = '{pr}'",
+        "if ($prRaw -match '\\\\') { try { $sid = ([System.Security.Principal.NTAccount]$prRaw).Translate([System.Security.Principal.SecurityIdentifier]) } catch { $sid = $null } }",
+        "if (-not $sid) {",
+        "  $prSam = $prRaw -replace '^[^\\\\]+\\\\',''",
+        "  $sidObj = Get-ADObject -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Select-Object -First 1",
+        "  if (-not $sidObj) { try { $gc = \"$((Get-ADForest).RootDomain):3268\"; $sidObj = Get-ADObject -Server $gc -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { $sidObj = $null } }",
+        "  if ($sidObj) { $sid = $sidObj.objectSid }",
+        "}",
+        "if (-not $sid) { throw \"Could not resolve SID for principal '$prRaw'\" }",
         *ps_resolve_dn_lines(target_dn),
         '$acl = Get-Acl ("AD:$targetDn")',
         *rule_lines,

@@ -34,6 +34,7 @@ def build_inventory(parsed: ParsedSpec, *, provider: str = "aws") -> tuple[dict[
     netbios_by_fqdn = _domain_netbios_map(spec)
     domains = spec.active_directory.domains if spec.active_directory else []
     child_domains = {d.fqdn for d in domains if d.trust and d.trust.type == "parent-child"}
+    parent_by_child = {d.fqdn: d.trust.target for d in domains if d.trust and d.trust.type == "parent-child" and d.trust.target}
     trust_domains = {d.fqdn for d in domains if d.trust and d.trust.type != "parent-child"}
 
     dc_ip_by_domain: dict[str, str] = {}
@@ -69,6 +70,12 @@ def build_inventory(parsed: ParsedSpec, *, provider: str = "aws") -> tuple[dict[
                 hvars["dns_domain_ip"] = dc_ip_by_domain[m.domain]
             if m.domain in dc_host_by_domain:
                 hvars["dns_domain"] = dc_host_by_domain[m.domain]
+            if m.domain in parent_by_child:
+                parent_fqdn = parent_by_child[m.domain]
+                hvars["parent_domain_name"] = parent_fqdn
+                hvars["parent_domain_netbios"] = netbios_by_fqdn.get(parent_fqdn, parent_fqdn.split(".")[0].upper())
+                if parent_fqdn in dc_ip_by_domain:
+                    hvars["parent_domain_ip"] = dc_ip_by_domain[parent_fqdn]
             if m.role in ("member-server", "workstation"):
                 hvars["member_domain"] = m.domain
 

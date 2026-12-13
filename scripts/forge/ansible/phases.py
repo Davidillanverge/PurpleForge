@@ -282,11 +282,6 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
             if u.trusted_for_delegation:
                 lines.append(f"Set-ADAccountControl -Identity '{uname}' -TrustedForDelegation $true")
 
-        for ace in ad.principals.acls:
-            if ace.domain and ace.domain != d.fqdn:
-                continue
-            lines.extend(ps_apply_ad_acl_lines(ace.principal, ace.target, list(ace.rights)))
-
         if len(lines) > 2:
             plays.append(
                 {
@@ -387,6 +382,28 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
                 ],
             }
         )
+
+    # Apply AD ACLs AFTER all domains' OUs/groups/users AND inter-domain trusts/DNS are configured,
+    # so cross-domain principals (e.g. CHILD\Group -> ROOT\User) resolve cleanly via LSA/GC.
+    # No passwords are present here, so omit no_log to keep ACL errors diagnosable.
+    for d in ad.domains:
+        dc = dc_by_domain.get(d.fqdn)
+        if not dc:
+            continue
+        acl_lines = ["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'"]
+        for ace in ad.principals.acls:
+            if ace.domain and ace.domain != d.fqdn:
+                continue
+            acl_lines.extend(ps_apply_ad_acl_lines(ace.principal, ace.target, list(ace.rights)))
+        if len(acl_lines) > 2:
+            plays.append(
+                {
+                    "name": f"PurpleForge | ad-acls | {d.fqdn} -> {dc}",
+                    "hosts": dc,
+                    "gather_facts": False,
+                    "tasks": [{"name": f"configure AD ACLs for {d.fqdn}", "ansible.windows.win_shell": "\n".join(acl_lines)}],
+                }
+            )
     return plays
 
 
