@@ -1,0 +1,130 @@
+---
+# PurpleForge — Zeek Network Security Monitoring (NSM) sensor role.
+# Runs on the WireGuard bastion (Ubuntu 22.04) receiving mirrored/routed lab traffic
+# (GCP Packet Mirroring, AWS VPC Traffic Mirroring VXLAN, Proxmox SPAN, Azure inter-segment).
+#
+# Outputs structured JSON logs to /opt/zeek/logs/current/*.log (or /var/log/zeek/current/)
+# and optionally enrolls Linux Elastic Agent to Fleet to ship Zeek logs into Elasticsearch.
+#
+# Optional deploy-time extra-vars:
+#   pf_zeek_elastic_forward            (bool, default false)
+#   pf_zeek_elastic_enrollment_token   (string, falls back to pf_fleet_enrollment_token)
+#   pf_fleet_url                       (string, required if pf_zeek_elastic_forward=true)
+#   pf_elastic_agent_version           (string, default "9.0.1")
+#   pf_fleet_insecure                  (bool, default false)
+
+- name: "pf_zeek | install Zeek NSM on Ubuntu bastion (idempotent)"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    export DEBIAN_FRONTEND=noninteractive
+    if [ -x /opt/zeek/bin/zeek ] || command -v zeek >/dev/null 2>&1; then
+      echo "ZEEK_ALREADY_INSTALLED"
+      exit 0
+    fi
+    apt-get update -qq
+    apt-get install -y -qq curl gnupg2 ca-certificates apt-transport-https >/dev/null
+    # Official OpenSUSE Build Service Zeek repo for Ubuntu 22.04 (falls back to distro package if unreachable)
+    if curl -fsSL https://download.opensuse.org/repositories/security:zeek/xUbuntu_22.04/Release.key \
+         | gpg --dearmor -o /etc/apt/trusted.gpg.d/security_zeek.gpg 2>/dev/null; then
+      echo 'deb http://download.opensuse.org/repositories/security:/zeek/xUbuntu_22.04/ /' \
+        > /etc/apt/sources.list.d/security:zeek.list
+      apt-get update -qq
+      apt-get install -y -qq zeek-lts >/dev/null || apt-get install -y -qq zeek >/dev/null
+    else
+      apt-get install -y -qq zeek >/dev/null
+    fi
+    echo "ZEEK_INSTALLED"
+  args:
+    executable: /bin/bash
+  register: pf_zeek_install
+  changed_when: "'ZEEK_INSTALLED' in pf_zeek_install.stdout"
+
+- name: "pf_zeek | configure JSON logging, checksum ignore (cloud mirroring), and capture interface"
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ZEEK_PREFIX="/opt/zeek"
+    [ -d "$ZEEK_PREFIX" ] || ZEEK_PREFIX="/usr"
+    ZEEKCTL="$(command -v zeekctl || echo /opt/zeek/bin/zeekctl)"
+    SITE_LOCAL="$ZEEK_PREFIX/share/zeek/site/local.zeek"
+    [ -f "$SITE_LOCAL" ] || SITE_LOCAL="/etc/zeek/site/local.zeek"
+    NODE_CFG="$ZEEK_PREFIX/etc/node.cfg"
+    [ -f "$NODE_CFG" ] || NODE_CFG="/etc/zeek/node.cfg"
+
+    WANIF="$(ip route show default | awk '{print $5; exit}')"
+    [ -n "$WANIF" ] || WANIF="eth0"
+
+    # Enable promiscuous mode + disable GRO/LRO offloads for clean mirrored packet capture
+    ip link set "$WANIF" promisc on || true
+
+    # Configure local.zeek for structured JSON logs + ignore_checksums (required for VXLAN/mirrored packets)
+    grep -q 'policy/tuning/json-logs' "$SITE_LOCAL" 2>/dev/null \
+      || printf '\n# PurpleForge NSM\n@load policy/tuning/json-logs\nredef ignore_checksums = T;\n' >> "$SITE_LOCAL"
+
+    cat > "$NODE_CFG" <<EOF
+    [zeek]
+    type=standalone
+    host=localhost
+    interface=$WANIF
+    EOF
+
+    "$ZEEKCTL" deploy
+
+    # Ensure Zeek starts automatically after bastion reboot
+    cat > /etc/systemd/system/pf-zeek.service <<EOF
+    [Unit]
+    Description=PurpleForge Zeek NSM Sensor
+    After=network-online.target
+    Wants=network-online.target
+
+    [Service]
+    Type=oneshot
+    RemainAfterExit=yes
+    ExecStartPre=/sbin/ip link set $WANIF promisc on
+    ExecStart=$ZEEKCTL deploy
+    ExecStop=$ZEEKCTL stop
+
+    [Install]
+    WantedBy=multi-user.target
+    EOF
+    systemctl daemon-reload
+    systemctl enable pf-zeek.service >/dev/null 2>&1 || true
+    echo "ZEEK_DEPLOYED iface=$WANIF"
+  args:
+    executable: /bin/bash
+  register: pf_zeek_cfg
+
+- name: "pf_zeek | enroll Linux Elastic Agent to ship Zeek JSON logs (optional)"
+  when:
+    - pf_zeek_elastic_forward | default(false) | bool
+    - pf_fleet_url | default('') | length > 0
+    - (pf_zeek_elastic_enrollment_token | default(pf_fleet_enrollment_token | default(''))) | length > 0
+  ansible.builtin.shell: |
+    set -euo pipefail
+    if systemctl is-active --quiet elastic-agent 2>/dev/null; then
+      echo "ELASTIC_AGENT_ALREADY_ACTIVE"
+      exit 0
+    fi
+    VER="{{ pf_elastic_agent_version | default('9.0.1') }}"
+    URL="{{ pf_fleet_url }}"
+    TOK="{{ pf_zeek_elastic_enrollment_token | default(pf_fleet_enrollment_token) }}"
+    INSEC="{% if pf_fleet_insecure | default(false) | bool %}--insecure{% endif %}"
+    mkdir -p /opt/pf-elastic
+    cd /opt/pf-elastic
+    TAR="elastic-agent-${VER}-linux-x86_64.tar.gz"
+    [ -f "$TAR" ] || curl -fsSL "https://artifacts.elastic.co/downloads/beats/elastic-agent/${TAR}" -o "$TAR"
+    tar -xzf "$TAR"
+    cd "elastic-agent-${VER}-linux-x86_64"
+    ./elastic-agent install --force --non-interactive --url="$URL" --enrollment-token="$TOK" $INSEC
+    echo "ELASTIC_AGENT_ENROLLED"
+  args:
+    executable: /bin/bash
+  no_log: true
+  register: pf_zeek_elastic
+  changed_when: "'ELASTIC_AGENT_ENROLLED' in pf_zeek_elastic.stdout"
+
+- name: "pf_zeek | record sensor state"
+  ansible.builtin.debug:
+    msg: >-
+      Zeek NSM active on {{ inventory_hostname }} ({{ pf_zeek_cfg.stdout | trim }}).
+      JSON logs: /opt/zeek/logs/current/*.log.
+      Elastic Fleet forwarding: {{ 'ENABLED' if (pf_zeek_elastic_forward | default(false) | bool) else 'local-only' }}.

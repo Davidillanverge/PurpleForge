@@ -333,6 +333,18 @@ run_site() {
     || die "could not stage the MDE onboarding script into the lab's ansible/files/mde/"
   TELEMETRY_EV="$TELEMETRY_EV -e pf_mde_onboarding_src=/repo/$LAB_REL/ansible/files/mde/WindowsDefenderATPOnboardingScript.cmd"
 {% endif %}
+{% if telemetry_zeek %}
+  case "${PF_ZEEK_ELASTIC_FORWARD:-}" in
+    1|true|TRUE|yes|YES|on|ON)
+      TELEMETRY_EV="$TELEMETRY_EV -e pf_zeek_elastic_forward=true"
+      [ -n "${PF_ZEEK_ELASTIC_ENROLLMENT_TOKEN:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_zeek_elastic_enrollment_token=$PF_ZEEK_ELASTIC_ENROLLMENT_TOKEN"
+      [ -n "${PF_FLEET_URL:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_fleet_url=$PF_FLEET_URL"
+      [ -n "${PF_FLEET_ENROLLMENT_TOKEN:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_fleet_enrollment_token=$PF_FLEET_ENROLLMENT_TOKEN"
+      [ -n "${PF_ELASTIC_AGENT_VERSION:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_elastic_agent_version=$PF_ELASTIC_AGENT_VERSION"
+      [ -n "${PF_FLEET_INSECURE:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_fleet_insecure=$PF_FLEET_INSECURE"
+      ;;
+  esac
+{% endif %}
 {% if bas_caldera %}
   # BAS (adversary emulation) — MITRE Caldera sandcat beacon. The Caldera server is
   # operator-run: a cloud server (agents reach it via bastion egress) or a local

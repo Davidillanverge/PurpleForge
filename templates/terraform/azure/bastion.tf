@@ -29,9 +29,10 @@ resource "azurerm_public_ip" "bastion" {
 }
 
 resource "azurerm_network_interface" "bastion" {
-  name                = "${var.lab_name}-bastion-nic"
-  location            = azurerm_resource_group.rg.location
-  resource_group_name = azurerm_resource_group.rg.name
+  name                  = "${var.lab_name}-bastion-nic"
+  location              = azurerm_resource_group.rg.location
+  resource_group_name   = azurerm_resource_group.rg.name
+  ip_forwarding_enabled = true
 
   ip_configuration {
     name                          = "internal"

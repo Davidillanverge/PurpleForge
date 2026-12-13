@@ -130,6 +130,23 @@ def build_inventory(parsed: ParsedSpec, *, provider: str = "aws") -> tuple[dict[
                 "ansible_ssh_common_args": "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
             },
         }
+    bastion_user = "ubuntu" if provider == "aws" else WINDOWS_ADMIN_USERNAME
+    children["zeek_sensors"] = {
+        "hosts": {
+            "bastion": {
+                "ansible_host": parsed.bastion_ip,
+                "hostname": "bastion",
+                "pf_role": "bastion",
+                "pf_os_family": "linux",
+            }
+        },
+        "vars": {
+            "ansible_connection": "ssh",
+            "ansible_user": bastion_user,
+            "ansible_ssh_private_key_file": f"/repo/generated/{spec.metadata.id}/terraform/{provider}/ssh_keys/bastion.pem",
+            "ansible_ssh_common_args": "-o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null",
+        },
+    }
     for gname, hosts in sorted(role_groups.items()):
         children[gname] = {"hosts": hosts}
     for gname, hosts in sorted(segment_groups.items()):

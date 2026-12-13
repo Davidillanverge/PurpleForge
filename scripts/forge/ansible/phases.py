@@ -614,12 +614,20 @@ def render_telemetry_and_bas(parsed: ParsedSpec, profile: DeploymentProfile | No
     warp = swg.get("provider") == "cloudflare" and swg.get("enabled", True)
     edr_t = tel.get("edr") if isinstance(tel.get("edr"), dict) else {}
     mde = edr_t.get("provider") == "microsoft-defender" and edr_t.get("enabled", True)
-    if elastic or warp or mde:
+    net_t = tel.get("network") if isinstance(tel.get("network"), dict) else {}
+    zeek = net_t.get("provider") == "zeek" and net_t.get("enabled", True)
+    if elastic or warp or mde or zeek:
         tpl_path = TEMPLATES_DIR / "ansible" / "playbooks" / "telemetry-provisioning.yml.j2"
         if tpl_path.is_file():
             tpl = jinja2.Template(tpl_path.read_text(encoding="utf-8"), keep_trailing_newline=True)
             (out_dir / "ansible" / "playbooks" / "07-telemetry.yml").write_text(
-                tpl.render(lab_name=parsed.spec.metadata.id, elastic_agent_hosts=win_hosts if elastic else [], warp_hosts=win_hosts if warp else [], mde_hosts=win_hosts if mde else []),
+                tpl.render(
+                    lab_name=parsed.spec.metadata.id,
+                    elastic_agent_hosts=win_hosts if elastic else [],
+                    warp_hosts=win_hosts if warp else [],
+                    mde_hosts=win_hosts if mde else [],
+                    zeek_hosts=["zeek_sensors"] if zeek else [],
+                ),
                 encoding="utf-8",
             )
             added.append("07-telemetry.yml")

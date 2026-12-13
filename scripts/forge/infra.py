@@ -150,6 +150,12 @@ def _machine_payloads(
     return windows, linux
 
 
+def _zeek_enabled(profile: DeploymentProfile) -> bool:
+    tel = profile.telemetry or {}
+    net = tel.get("network") if isinstance(tel.get("network"), dict) else {}
+    return net.get("provider") == "zeek" and bool(net.get("enabled", True))
+
+
 def _build_tfvars(
     parsed: ParsedSpec, profile: DeploymentProfile, windows: list[dict[str, Any]], linux: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -167,6 +173,7 @@ def _build_tfvars(
         "wireguard_port": 51820,
         "wireguard_allowed_cidrs": ["0.0.0.0/0"],
         "endpoint_probes": ENDPOINT_PROBES,
+        "enable_zeek": _zeek_enabled(profile),
     }
     if profile.provider == "aws":
         cron, tz = parse_auto_shutdown_cron(profile.auto_shutdown)
@@ -252,6 +259,7 @@ def render_lifecycle_scripts(
         "telemetry_elastic": telemetry_elastic,
         "telemetry_warp": swg.get("provider") == "cloudflare" and swg.get("enabled", True),
         "telemetry_mde": edr_tel.get("provider") == "microsoft-defender" and edr_tel.get("enabled", True),
+        "telemetry_zeek": _zeek_enabled(profile),
         "bas_caldera": caldera is not None and caldera.get("enabled", True),
     }
 

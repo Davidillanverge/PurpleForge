@@ -60,3 +60,17 @@
         - ansible.builtin.debug:
             msg: "PF-TELEMETRY-FAILED mde on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
 {% endif %}
+{% if zeek_hosts %}
+- name: "PurpleForge | telemetry | zeek NSM ({{ zeek_hosts | length }} sensor group(s))"
+  hosts: {{ zeek_hosts | join(':') }}
+  become: true
+  gather_facts: false
+  tasks:
+    - name: "zeek | provision"
+      block:
+        - ansible.builtin.include_role:
+            name: pf_zeek
+      rescue:
+        - ansible.builtin.debug:
+            msg: "PF-TELEMETRY-FAILED zeek on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
+{% endif %}
