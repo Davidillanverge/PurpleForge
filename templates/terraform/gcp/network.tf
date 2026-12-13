@@ -10,7 +10,18 @@ locals {
     k => lower(replace(k, "/[^a-zA-Z0-9-]/", "-"))
   }
 
-  # Flatten & deduplicate inter-segment routing rules (plus automatic CLDAP UDP 389
+  # Not expressible in routing_rules (UDP + RPC dynamic range) but required for AD discovery/join:
+  # DNS, Kerberos and kpasswd over UDP, CLDAP, NTP, and the RPC dynamic range.
+  ad_companion_ports = [
+    { protocol = "udp", port = "53" },
+    { protocol = "udp", port = "88" },
+    { protocol = "udp", port = "123" },
+    { protocol = "udp", port = "389" },
+    { protocol = "udp", port = "464" },
+    { protocol = "tcp", port = "49152-65535" },
+  ]
+
+  # Flatten & deduplicate inter-segment routing rules (plus automatic AD companion ports
   # whenever LDAP TCP 389 is allowed), excluding same-segment rules.
   inter_segment_rules = {
     for item in concat(
@@ -19,7 +30,7 @@ locals {
           for p in distinct(r.allowed_ports) : {
             from_segment = r.from_segment
             to_segment   = r.to_segment
-            port         = lower(r.protocol) == "any" ? 0 : p
+            port         = lower(r.protocol) == "any" ? "0" : tostring(p)
             protocol     = lower(r.protocol) == "any" ? "all" : lower(r.protocol)
             description  = r.description
           }
@@ -30,12 +41,12 @@ locals {
       ]),
       flatten([
         for r in var.routing_rules : [
-          {
+          for a in local.ad_companion_ports : {
             from_segment = r.from_segment
             to_segment   = r.to_segment
-            port         = 389
-            protocol     = "udp"
-            description  = "Auto CLDAP (UDP 389) for AD discovery"
+            port         = a.port
+            protocol     = a.protocol
+            description  = "Auto AD companion (${a.protocol}/${a.port}) for domain discovery and join"
           }
         ]
         if contains(keys(var.domains), r.from_segment)
