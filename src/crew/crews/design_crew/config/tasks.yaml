@@ -21,7 +21,15 @@ design_infrastructure:
       vulnerabilities, attacks, CTF, pentest, red team, purple team, or any offensive
       scenario — even implicitly.
 
-    STRICT RULE: Do NOT design vulnerabilities, misconfigurations, or attack chains.
+    STRICT RULES:
+    - Do NOT design vulnerabilities, misconfigurations, or attack chains.
+    - Do NOT include a WireGuard bastion or jumpbox VM in `machines`: PurpleForge
+      provisions the WireGuard bastion automatically at `.10` of the management
+      subnet (e.g. `10.42.0.10`), so never assign that IP to any lab machine.
+    - Do NOT include standalone VMs for platform-managed telemetry/BAS services
+      (Elastic/Kibana/Fleet, Caldera, Zeek): Zeek NSM runs automatically on the
+      WireGuard bastion when enabled, and Elastic/Caldera servers are operator-run
+      outside the lab (only their agents are installed from the deployment profile).
   expected_output: >
     A structured InfraDesign JSON object covering network, machines, AD, services,
     defense baseline, deployment constraints, and `needs_offensive` (zero vulnerabilities).

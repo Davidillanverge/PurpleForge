@@ -16,7 +16,13 @@ validate_design_compatibility:
        `required_infra_additions`.
     3. Use `list_primitives` to confirm the proposed vulnerabilities can be synthesized from
        generic primitives.
-    4. Return a structured `DesignValidationReport` with `compatible: true/false`, any
+    4. Verify platform-topology hygiene in InfraDesign: ensure no redundant WireGuard bastion /
+       jumpbox VM is declared (PurpleForge provisions the WireGuard bastion automatically at
+       `<management_cidr>.10`, so no lab machine may use that IP), and no standalone VMs are
+       declared for platform-managed telemetry/BAS backends (Elastic/Kibana/Fleet, Caldera, Zeek).
+       If any are present, report them in `conflicts` or `required_defense_adjustments` so
+       `spec_creator` omits them.
+    5. Return a structured `DesignValidationReport` with `compatible: true/false`, any
        `conflicts`, `required_defense_adjustments`, and `missing_prerequisites`.
   expected_output: >
     A structured DesignValidationReport JSON confirming compatibility or detailing exact
@@ -185,10 +191,14 @@ create_lab_specification:
        automatically by the platform from deployment-profile settings — do NOT add them
        to `defense.edr`. If the lab request mentions Elastic or Caldera, those belong in
        the deployment profile, not in the spec's `defense` section.
-    11. NEVER declare Elasticsearch, Kibana, Fleet, Logstash or Caldera as `machines[].services` or
-       `artifacts` (nor open their ports 9200/9300/5601/8888 in `routing_rules`). Those SERVERS are run
-       by the operator outside the lab; the platform only installs their AGENTS from the deployment
-       profile. `spec_schema_check` rejects them.
+    11. NEVER declare a WireGuard bastion / jumpbox VM in `machines[]` and NEVER assign `.10` of
+       the management subnet (e.g. `10.42.0.10` for `10.42.0.0/24`) to any machine — PurpleForge
+       provisions the WireGuard bastion automatically at `<management_cidr>.10`, so declaring
+       one or using that IP causes an IP collision at deploy time.
+    12. NEVER declare standalone VMs, `machines[].services`, or `artifacts` for Elasticsearch,
+       Kibana, Fleet, Logstash, Caldera, or Zeek (nor open ports 9200/9300/5601/8888 in
+       `routing_rules`). Elastic/Caldera servers are operator-run outside the lab, and Zeek NSM
+       runs automatically on the WireGuard bastion from the deployment profile.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.
