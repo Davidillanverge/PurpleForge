@@ -15,7 +15,7 @@ resource "google_compute_address" "bastion" {
 
 resource "google_compute_instance" "bastion" {
   name                      = "${local.lab_slug}-bastion"
-  machine_type              = var.bastion_machine_type
+  machine_type              = var.bastion_machine_type != "" ? var.bastion_machine_type : (var.enable_zeek ? "e2-medium" : "e2-micro")
   zone                      = local.zone
   can_ip_forward            = true
   allow_stopping_for_update = true

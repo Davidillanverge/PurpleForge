@@ -241,11 +241,10 @@ def test_tenant_llm_bridge_resolves_priority_and_decrypts_key(tmp_path):
     fake_cli = tmp_path / "fake-cli"
     fake_cli.write_text("#!/bin/sh\necho \"args:$*\"\n", encoding="utf-8")
     fake_cli.chmod(0o755)
-    for kind, expected_extra in [
-        (ProviderKind.CLAUDE_CODE, ["--tools", ""]),
-        (ProviderKind.COPILOT, ["-s"]),
-        (ProviderKind.ANTIGRAVITY, []),
-    ]:
+    from crew.llm_bridge import CLI_COMMANDS
+
+    for kind in (ProviderKind.CLAUDE_CODE, ProviderKind.COPILOT, ProviderKind.ANTIGRAVITY):
+        expected_extra = CLI_COMMANDS[kind][1]
         cfg = ProviderConfig(
             tenant_id="t1",
             name=f"cli-{kind.value}",

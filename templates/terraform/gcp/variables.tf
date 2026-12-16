@@ -79,9 +79,9 @@ variable "jumpbox_username" {
 }
 
 variable "bastion_machine_type" {
-  description = "GCP machine type for the WireGuard bastion. e2-micro is sufficient to forward WireGuard + NAT private subnets."
+  description = "GCP machine type for the WireGuard bastion. Leave empty to auto-select: e2-medium when Zeek NSM is enabled (avoids OOM under mirrored traffic + Elastic Agent), e2-micro otherwise."
   type        = string
-  default     = "e2-micro"
+  default     = ""
 }
 
 variable "machine_type_overrides" {

@@ -390,11 +390,13 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
         dc = dc_by_domain.get(d.fqdn)
         if not dc:
             continue
+        domain_dn = ",".join(f"DC={p}" for p in d.fqdn.split("."))
         acl_lines = ["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'"]
         for ace in ad.principals.acls:
             if ace.domain and ace.domain != d.fqdn:
                 continue
-            acl_lines.extend(ps_apply_ad_acl_lines(ace.principal, ace.target, list(ace.rights)))
+            target_dn = normalize_ad_container(ace.target, domain_dn)[0] if ace.target.upper().startswith(("OU=", "CN=")) else ace.target
+            acl_lines.extend(ps_apply_ad_acl_lines(ace.principal, target_dn, list(ace.rights)))
         if len(acl_lines) > 2:
             plays.append(
                 {

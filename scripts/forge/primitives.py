@@ -34,7 +34,10 @@ def ps_quote(val: Any) -> str:
 
 
 def normalize_ad_container(dn: str, domain_dn: str) -> tuple[str, bool]:
-    """Rewrite ``OU=Users,<domain_dn>`` (and other built-in containers) to ``CN=...``."""
+    """Qualify relative container DNs with ``domain_dn`` and rewrite built-in containers to ``CN=...``."""
+    dn = dn.strip()
+    if dn and domain_dn and "dc=" not in dn.lower() and dn.upper().startswith(("OU=", "CN=")):
+        dn = f"{dn},{domain_dn}"
     parts = dn.split(",", 1)
     if len(parts) == 2 and parts[1].strip().lower() == domain_dn.lower():
         head = parts[0].strip()
@@ -50,8 +53,8 @@ def ps_set_spn_unique(identity: str, spn: str, *, op: str = "Add") -> str:
         return f"Set-ADUser -Identity '{i}' -ServicePrincipalNames @{{Remove='{s}'}} -ErrorAction SilentlyContinue"
     return (
         f"$spnHolder = Get-ADObject -Filter \"ServicePrincipalName -eq '{s}'\" -Properties SamAccountName -ErrorAction SilentlyContinue; "
-        f"if ($spnHolder -and $spnHolder.SamAccountName -ne '{i}') {{ "
-        f"Set-ADUser -Identity $spnHolder.DistinguishedName -ServicePrincipalNames @{{Remove='{s}'}} -ErrorAction SilentlyContinue }}; "
+        f"foreach ($h in @($spnHolder)) {{ if ($h -and $h.SamAccountName -ne '{i}') {{ "
+        f"Set-ADObject -Identity $h.DistinguishedName -Remove @{{servicePrincipalName='{s}'}} -ErrorAction SilentlyContinue }} }}; "
         f"Set-ADUser -Identity '{i}' -ServicePrincipalNames @{{Add='{s}'}}"
     )
 
@@ -241,6 +244,7 @@ _AD_RIGHT_ALIASES: dict[str, list[tuple[str, str | None]]] = {
     "addmember": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
     "addmembers": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
     "forcechangepassword": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
+    "resetpassword": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
     "user-force-change-password": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
     "allextendedrights": [("ExtendedRight", None)],
     "dcsync": [

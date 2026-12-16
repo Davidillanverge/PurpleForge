@@ -175,6 +175,7 @@ def _build_tfvars(
         "endpoint_probes": ENDPOINT_PROBES,
         "enable_zeek": _zeek_enabled(profile),
     }
+    zeek = _zeek_enabled(profile)
     if profile.provider == "aws":
         cron, tz = parse_auto_shutdown_cron(profile.auto_shutdown)
         return {
@@ -183,7 +184,7 @@ def _build_tfvars(
             "auto_shutdown_cron": cron,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
-            "bastion_instance_type": profile.bastion_size or "t3.micro",
+            "bastion_instance_type": profile.bastion_size or ("t3.medium" if zeek else "t3.micro"),
             "jumpbox_username": "ubuntu",
         }
     if profile.provider == "gcp":
@@ -194,7 +195,7 @@ def _build_tfvars(
             "auto_shutdown_cron": cron,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
-            "bastion_machine_type": profile.bastion_size or "e2-micro",
+            "bastion_machine_type": profile.bastion_size or ("e2-medium" if zeek else "e2-micro"),
         }
     if profile.provider == "azure":
         t, tz = parse_auto_shutdown(profile.auto_shutdown)
@@ -204,7 +205,7 @@ def _build_tfvars(
             "auto_shutdown_time": t,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
-            "bastion_size": profile.bastion_size or "Standard_B1s",
+            "bastion_size": profile.bastion_size or ("Standard_B2s" if zeek else "Standard_B1s"),
         }
     return common
 

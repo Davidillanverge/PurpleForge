@@ -23,10 +23,20 @@ from db.crypto import SecretCipher
 from db.models import AgentProviderMapping, ProviderConfig
 from db.states import ProviderKind
 
+_CLI_REACT_SYSTEM_PROMPT = (
+    "You are a stateless LLM backend for CrewAI. Follow the user prompt's exact ReAct format "
+    "(Thought / Action / Action Input / Final Answer) using the tools declared in the prompt; "
+    "CrewAI executes those tools externally in the real project workspace and returns Observation text. "
+    "Never claim tools, credentials, tunnels, or files are missing because of your local shell or /tmp cwd."
+)
+
 #: CLI providers: default binary + fixed extra args (the prompt always goes after ``-p``).
 #: In the UI, ``base_url`` overrides the binary path.
 CLI_COMMANDS: dict[ProviderKind, tuple[str, list[str]]] = {
-    ProviderKind.CLAUDE_CODE: ("claude", ["--tools", "", "--strict-mcp-config"]),  # pure LLM: no built-in or user MCP tools
+    ProviderKind.CLAUDE_CODE: (
+        "claude",
+        ["--tools", "", "--strict-mcp-config", "--system-prompt", _CLI_REACT_SYSTEM_PROMPT],
+    ),  # pure LLM: no built-in/MCP tools and no default Claude Code workspace system prompt
     ProviderKind.COPILOT: ("copilot", ["-s"]),  # -s: print only the answer
     ProviderKind.ANTIGRAVITY: ("agy", []),
 }

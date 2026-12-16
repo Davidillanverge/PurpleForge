@@ -51,6 +51,13 @@ _CONTROL_PLANE_SCRIPT = re.compile(
     re.IGNORECASE,
 )
 
+# Raw T-SQL statements pasted directly into exec_script (which runs in PowerShell/bash, not SQL).
+_RAW_TSQL_SCRIPT = re.compile(
+    r"(?m)^\s*(EXEC\s+)?(sp_configure|RECONFIGURE|ALTER\s+LOGIN|CREATE\s+LOGIN|ALTER\s+SERVER\s+ROLE)\b",
+    re.IGNORECASE,
+)
+_SQL_RUNNER = re.compile(r"\b(sqlcmd|Invoke-Sqlcmd|SqlConnection)\b", re.IGNORECASE)
+
 
 def _check_control_plane_script(errors: list[str], where: str, step: Any) -> None:
     if step.primitive != "exec_script":
@@ -60,6 +67,11 @@ def _check_control_plane_script(errors: list[str], where: str, step: Any) -> Non
         errors.append(
             f"{where}: exec_script must not change WinRM/WSMan, PSRemoting or the host firewall policy "
             "(the platform manages them; doing so locks Ansible out) — remove it"
+        )
+    if _RAW_TSQL_SCRIPT.search(script) and not _SQL_RUNNER.search(script):
+        errors.append(
+            f"{where}: exec_script runs in PowerShell/bash, not SQL — wrap T-SQL statements in "
+            '`sqlcmd -S localhost -E -Q "..."` or `Invoke-Sqlcmd -Query "..."`'
         )
 
 
@@ -161,6 +173,17 @@ def _validate_semantics(spec: LabSpecV2, errors: list[str]) -> None:
     for m in spec.machines:
         if m.domain and m.domain not in domain_fqdns:
             errors.append(f"machine '{m.id}' references unknown AD domain '{m.domain}'")
+
+    if spec.active_directory:
+        for d in spec.active_directory.domains:
+            if d.trust is None:
+                for parent in domain_fqdns:
+                    if parent != d.fqdn and d.fqdn.endswith("." + parent):
+                        errors.append(
+                            f"AD domain '{d.fqdn}' is a subdomain of '{parent}' without a "
+                            f"`trust: {{type: parent-child, target: {parent}}}` block "
+                            "(without it, its DC is promoted as an independent root forest)"
+                        )
 
     for m in spec.machines:
         for step in m.custom_configs:

@@ -12,10 +12,18 @@
         name: "{{ hostname }}"
       register: _pf_hostname
 
-    - name: Reboot after hostname change
+    - name: Disable mDNS so .local AD domains resolve via unicast DNS
+      ansible.windows.win_regedit:
+        path: 'HKLM:\SYSTEM\CurrentControlSet\Services\Dnscache\Parameters'
+        name: EnableMDNS
+        data: 0
+        type: dword
+      register: _pf_mdns
+
+    - name: Reboot after hostname or DNS client change
       ansible.windows.win_reboot:
         reboot_timeout: 600
-      when: _pf_hostname.reboot_required | default(false)
+      when: (_pf_hostname.reboot_required | default(false)) or (_pf_mdns.changed | default(false))
 
     - name: Enable Remote Desktop (NLA required)
       ansible.windows.win_regedit:
@@ -123,7 +131,7 @@
         Install-WindowsFeature -Name AD-Domain-Services,DNS -IncludeManagementTools | Out-Null
         Import-Module ADDSDeployment
         $sec = ConvertTo-SecureString '{{ domain_password }}' -AsPlainText -Force
-        $cred = New-Object System.Management.Automation.PSCredential('{{ parent_domain_netbios }}\Administrator', $sec)
+        $cred = New-Object System.Management.Automation.PSCredential('{{ parent_domain_name }}\Administrator', $sec)
         $childLabel = '{{ domain_name }}'.Split('.')[0]
         Install-ADDSDomain `
           -DomainType ChildDomain `
@@ -137,7 +145,7 @@
           -Force:$true | Out-Null
         Write-Output 'PROMOTED'
       register: _pf_child_promote
-      changed_when: "'PROMOTED' in _pf_child_promote.stdout"
+      changed_when: "'PROMOTED' in _pf_child_promote.stdout and 'ALREADY_PROMOTED' not in _pf_child_promote.stdout"
       no_log: true
 
     - name: Reboot after child DC promotion

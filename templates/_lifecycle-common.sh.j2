@@ -112,7 +112,7 @@ PF_ANSIBLE_FORKS="${PF_ANSIBLE_FORKS:-50}"
 PF_ANSIBLE_ENV=(
   -e "ANSIBLE_FORKS=$PF_ANSIBLE_FORKS"
   -e "ANSIBLE_PIPELINING=True"
-  -e "ANSIBLE_SSH_ARGS=-o ControlMaster=auto -o ControlPersist=600s"
+  -e "ANSIBLE_SSH_ARGS=-o ControlMaster=auto -o ControlPersist=600s -o ServerAliveInterval=30 -o ServerAliveCountMax=6"
   -e "ANSIBLE_HOST_KEY_CHECKING=False"
   -e "ANSIBLE_RETRY_FILES_ENABLED=False"
 )

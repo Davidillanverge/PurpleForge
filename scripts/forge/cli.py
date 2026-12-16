@@ -128,7 +128,9 @@ def cmd_validate(args: argparse.Namespace) -> int:
     spec_path = Path(args.spec).resolve()
     parsed = parse_spec(spec_path)
     out_dir = Path(args.out_dir).resolve() if getattr(args, "out_dir", None) else (GENERATED_DIR / parsed.spec.metadata.id)
-    report = ValidationExecutor().run(parsed, out_dir, phase="ad_hoc")
+    executor = ValidationExecutor(out_dir, parsed)
+    report = executor.run(phase="ad_hoc")
+    executor.save(report)
     (out_dir / "validation-report.json").write_text(report.model_dump_json(indent=2) + "\n", encoding="utf-8")
     print(report.model_dump_json(indent=2))
     return 0 if report.overall_status == "passed" else 1
