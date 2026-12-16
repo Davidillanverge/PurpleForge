@@ -25,12 +25,18 @@ runcmd:
     Address = ${tunnel_cidr}
     ListenPort = ${wireguard_port}
     PrivateKey = $PRIVKEY
+    # Drop unexpected east-west VPC traffic arriving on WANIF so ip_forward never
+    # loops mirrored/stray intra-VPC packets back into the VPC. Zeek sniffs via
+    # AF_PACKET before netfilter (and VXLAN UDP 4789 terminates locally), so
+    # passive telemetry is unaffected.
+    PostUp = iptables -I FORWARD 1 -i $WANIF -s ${vpc_cidr} -d ${vpc_cidr} -j DROP
+    PostDown = iptables -D FORWARD -i $WANIF -s ${vpc_cidr} -d ${vpc_cidr} -j DROP
     # Tunnel clients reach the VPC:
     PostUp = iptables -t nat -A POSTROUTING -s ${tunnel_cidr} -d ${vpc_cidr} -j MASQUERADE
     PostDown = iptables -t nat -D POSTROUTING -s ${tunnel_cidr} -d ${vpc_cidr} -j MASQUERADE
-    # NAT the private domain subnets' egress out to the internet gateway:
-    PostUp = iptables -t nat -A POSTROUTING -s ${vpc_cidr} -o $WANIF -j MASQUERADE
-    PostDown = iptables -t nat -D POSTROUTING -s ${vpc_cidr} -o $WANIF -j MASQUERADE
+    # NAT the private domain subnets' egress out to the internet gateway (never intra-VPC):
+    PostUp = iptables -t nat -A POSTROUTING -s ${vpc_cidr} ! -d ${vpc_cidr} -o $WANIF -j MASQUERADE
+    PostDown = iptables -t nat -D POSTROUTING -s ${vpc_cidr} ! -d ${vpc_cidr} -o $WANIF -j MASQUERADE
     # Peers are added post-deploy:
     #   wg set wg0 peer <client-pubkey> allowed-ips <client-tunnel-ip>/32
     WGCONF

@@ -68,8 +68,9 @@ variable "jumpbox_username" {
 }
 
 variable "bastion_size" {
-  type    = string
-  default = "Standard_B1s"
+  description = "Azure VM size for the WireGuard bastion. Leave empty to auto-select: Standard_B2s when Zeek NSM is enabled (avoids OOM under inter-segment routing + Elastic Agent), Standard_B1s otherwise."
+  type        = string
+  default     = ""
 }
 
 variable "vm_size_overrides" {

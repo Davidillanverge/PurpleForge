@@ -60,7 +60,7 @@ resource "aws_eip_association" "bastion" {
 
 resource "aws_instance" "bastion" {
   ami           = data.aws_ami.ubuntu.id
-  instance_type = var.bastion_instance_type
+  instance_type = var.bastion_instance_type != "" ? var.bastion_instance_type : (var.enable_zeek ? "t3.medium" : "t3.micro")
   key_name      = aws_key_pair.bastion.key_name
 
   network_interface {

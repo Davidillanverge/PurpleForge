@@ -68,9 +68,9 @@ variable "jumpbox_username" {
 }
 
 variable "bastion_instance_type" {
-  description = "EC2 instance type for the WireGuard bastion. t3.micro is enough: it only forwards WireGuard + NATs the private subnets."
+  description = "EC2 instance type for the WireGuard bastion. Leave empty to auto-select: t3.medium when Zeek NSM is enabled (avoids OOM under mirrored traffic + Elastic Agent), t3.micro otherwise."
   type        = string
-  default     = "t3.micro"
+  default     = ""
 }
 
 variable "instance_type_overrides" {
