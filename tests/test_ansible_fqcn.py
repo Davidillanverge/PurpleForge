@@ -58,6 +58,7 @@ VALID_MODULE_FQCNS = {
     "ansible.builtin.include_tasks",
     "ansible.builtin.pause",
     "ansible.builtin.set_fact",
+    "ansible.builtin.shell",
     # ansible.windows
     "ansible.windows.win_acl",
     "ansible.windows.win_command",

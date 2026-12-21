@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import shutil
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -40,6 +41,44 @@ def _sha256_dir(root: Path) -> str:
         if p.is_file():
             h.update(str(p.relative_to(root)).encode("utf-8") + b"\0" + p.read_bytes() + b"\0")
     return h.hexdigest()
+
+
+_WIN_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+
+def _normalize_inline_rel_path(raw_path: str, destination: str, art_id: str) -> Path:
+    """Normalize an inline artifact file path relative to ``destination``.
+
+    LLMs frequently repeat ``destination`` inside ``files[].path`` (e.g.
+    ``destination: "C:/Scripts"`` with ``path: "C:/Scripts/backup.ps1"`` or
+    ``"C:\\Scripts\\backup.ps1"``). On Linux, ``Path("C:/Scripts/backup.ps1").is_absolute()``
+    is False, which would create a literal ``C:`` directory that breaks Windows ``win_copy``.
+    """
+    norm_path = raw_path.replace("\\", "/").strip()
+    norm_dest = destination.replace("\\", "/").strip().rstrip("/")
+
+    if norm_dest:
+        prefix = norm_dest + "/"
+        if _WIN_DRIVE_RE.match(norm_dest):
+            if norm_path.lower().startswith(prefix.lower()):
+                norm_path = norm_path[len(prefix) :]
+        elif norm_path.startswith(prefix):
+            norm_path = norm_path[len(prefix) :]
+
+    while norm_path.startswith("./"):
+        norm_path = norm_path[2:]
+    if not norm_path or norm_path.startswith("/") or _WIN_DRIVE_RE.match(norm_path):
+        raise ArtifactResolutionError(
+            f"artifact '{art_id}': unsafe inline file path {raw_path!r} "
+            f"(must be relative to destination '{destination}')"
+        )
+    rel = Path(norm_path)
+    if rel.is_absolute() or ".." in rel.parts or any(":" in part for part in rel.parts):
+        raise ArtifactResolutionError(
+            f"artifact '{art_id}': unsafe inline file path {raw_path!r} "
+            "(no absolute paths, drive letters, colons, or '..')"
+        )
+    return rel
 
 
 class ArtifactResolver:
@@ -93,21 +132,27 @@ class ArtifactResolver:
         h = hashlib.sha256()
         file_list: list[str] = []
         dst = artifacts_root / art.id
+        prepared: list[tuple[Path, bytes]] = []
         for f in sorted(art.files, key=lambda x: x.path):
-            rel = Path(f.path)
-            if rel.is_absolute() or ".." in rel.parts:
-                raise ArtifactResolutionError(f"artifact '{art.id}': unsafe inline file path {f.path!r}")
+            rel = _normalize_inline_rel_path(f.path, art.destination, art.id)
+            rel_posix = rel.as_posix()
             raw = f.content.encode("utf-8")
-            h.update(f.path.encode("utf-8") + b"\0" + raw + b"\0")
-            file_list.append(f.path)
-            if not dry_run:
-                target = dst / rel
-                target.parent.mkdir(parents=True, exist_ok=True)
-                target.write_bytes(raw)
+            h.update(rel_posix.encode("utf-8") + b"\0" + raw + b"\0")
+            file_list.append(rel_posix)
+            prepared.append((rel, raw))
         computed = h.hexdigest()
         expected = art.integrity.sha256
         if expected != "auto" and expected.lower() != computed:
             raise ArtifactResolutionError(f"artifact '{art.id}': inline sha256 mismatch")
+        if not dry_run:
+            # Wipe dst before writing so stale files from previous compiles never linger.
+            if dst.exists():
+                shutil.rmtree(dst)
+            dst.mkdir(parents=True, exist_ok=True)
+            for rel, raw in prepared:
+                target = dst / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes(raw)
         return ResolvedArtifact(
             id=art.id, kind=art.kind, target_machines=list(art.target_machines),
             destination=art.destination, local_dir=str(dst) if not dry_run else None,

@@ -203,7 +203,16 @@ async def test_api_never_returns_secrets(client):
 async def test_ui_page_save_upload_and_delete(ui, monkeypatch):
     monkeypatch.setenv("PF_CALDERA_SERVER", "http://10.11.0.2:8888")
     page = (await ui.get("/settings/integrations")).text
-    for label in ("AWS", "Azure", "Proxmox VE", "Elastic (Fleet)", "Microsoft Defender for Endpoint", "MITRE Caldera"):
+    for label in (
+        "AWS",
+        "Azure",
+        "Proxmox VE",
+        "Elastic (Fleet)",
+        "Microsoft Defender for Endpoint",
+        "Zeek (Network Telemetry / NSM)",
+        "Suricata (Network IDS / NSM)",
+        "MITRE Caldera",
+    ):
         assert label in page
     assert 'href="/settings/integrations"' in page
     assert "http://10.11.0.2:8888" in page  # .env value shown as the placeholder/source
@@ -295,3 +304,42 @@ def test_bool_checkbox_reflects_dotenv_until_saved():
     rows = {r.integration.name: r for r in integrations.status([], {"PF_FLEET_INSECURE": "true"})}
     insecure = next(f for f in rows["elastic"].fields if f.field.env == "PF_FLEET_INSECURE")
     assert insecure.value == "true" and insecure.source == "env"
+
+
+async def test_suricata_integration_storage_and_checks(client):
+    assert not (await integrations.check_suricata({})).ok
+    local = await integrations.check_suricata({"PF_SURICATA_ENABLED": "true"})
+    assert local.ok and "/var/log/suricata/eve.json" in local.message
+
+    missing_fleet = await integrations.check_suricata(
+        {"PF_SURICATA_ENABLED": "true", "PF_SURICATA_ELASTIC_FORWARD": "true"}
+    )
+    assert not missing_fleet.ok and "PF_FLEET_URL" in missing_fleet.message
+
+    fwd = await integrations.check_suricata(
+        {
+            "PF_SURICATA_ENABLED": "true",
+            "PF_SURICATA_ELASTIC_FORWARD": "true",
+            "PF_FLEET_URL": "https://fleet:8220",
+            "PF_SURICATA_ELASTIC_ENROLLMENT_TOKEN": "tok-suri",
+        }
+    )
+    assert fwd.ok and "https://fleet:8220" in fwd.message
+
+    await _save(
+        client.app,
+        "suricata",
+        values={"PF_SURICATA_ENABLED": "true", "PF_SURICATA_ELASTIC_FORWARD": "true"},
+        secrets={"PF_SURICATA_ELASTIC_ENROLLMENT_TOKEN": "SURICATA-SECRET-TOKEN"},
+    )
+    overlay = await _overlay(client.app)
+    assert overlay["PF_SURICATA_ENABLED"] == "true"
+    assert overlay["PF_SURICATA_ELASTIC_FORWARD"] == "true"
+    assert overlay["PF_SURICATA_ELASTIC_ENROLLMENT_TOKEN"] == "SURICATA-SECRET-TOKEN"
+
+
+async def test_lab_create_ui_shows_suricata_checkbox(ui):
+    page = (await ui.get("/labs/new")).text
+    assert 'name="enable_zeek"' in page
+    assert 'name="enable_suricata"' in page
+    assert "Suricata (Network IDS)" in page

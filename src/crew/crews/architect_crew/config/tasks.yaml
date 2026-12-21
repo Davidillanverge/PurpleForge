@@ -19,7 +19,7 @@ validate_design_compatibility:
     4. Verify platform-topology hygiene in InfraDesign: ensure no redundant WireGuard bastion /
        jumpbox VM is declared (PurpleForge provisions the WireGuard bastion automatically at
        `<management_cidr>.10`, so no lab machine may use that IP), and no standalone VMs are
-       declared for platform-managed telemetry/BAS backends (Elastic/Kibana/Fleet, Caldera, Zeek).
+       declared for platform-managed telemetry/BAS backends (Elastic/Kibana/Fleet, Caldera, Zeek, Suricata).
        If any are present, report them in `conflicts` or `required_defense_adjustments` so
        `spec_creator` omits them.
     5. Return a structured `DesignValidationReport` with `compatible: true/false`, any
@@ -100,7 +100,7 @@ create_lab_specification:
         target_machines: [srv-01]
         destination: C:/inetpub/app
         files:
-          - path: web.config
+          - path: web.config      # MUST be relative to destination (never include C:/ or destination prefix)
             content: "..."
             mode: "0644"
     defense:
@@ -196,9 +196,9 @@ create_lab_specification:
        provisions the WireGuard bastion automatically at `<management_cidr>.10`, so declaring
        one or using that IP causes an IP collision at deploy time.
     12. NEVER declare standalone VMs, `machines[].services`, or `artifacts` for Elasticsearch,
-       Kibana, Fleet, Logstash, Caldera, or Zeek (nor open ports 9200/9300/5601/8888 in
-       `routing_rules`). Elastic/Caldera servers are operator-run outside the lab, and Zeek NSM
-       runs automatically on the WireGuard bastion from the deployment profile.
+       Kibana, Fleet, Logstash, Caldera, Zeek, or Suricata (nor open ports 9200/9300/5601/8888 in
+       `routing_rules`). Elastic/Caldera servers are operator-run outside the lab, and Zeek NSM /
+       Suricata IDS run automatically on the WireGuard bastion from the deployment profile.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,
     and summary.

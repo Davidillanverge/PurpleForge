@@ -213,7 +213,8 @@ def render_artifacts(machines_by_id: dict[str, MachineSpec], resolved_artifacts:
                 continue
             src_rel = f"../../artifacts/{art.id}/"
             if m.os.family == "windows":
-                task: dict[str, Any] = {"name": f"artifact {art.id} -> {mid}:{art.destination}", "ansible.windows.win_copy": {"src": src_rel, "dest": art.destination}}
+                win_dest = art.destination.replace("/", "\\").rstrip("\\") + "\\"
+                task: dict[str, Any] = {"name": f"artifact {art.id} -> {mid}:{art.destination}", "ansible.windows.win_copy": {"src": src_rel, "dest": win_dest}}
             else:
                 task = {"name": f"artifact {art.id} -> {mid}:{art.destination}", "ansible.builtin.copy": {"src": src_rel, "dest": art.destination}, "become": True}
             tasks_by_host.setdefault(mid, []).append(task)
@@ -237,13 +238,28 @@ def render_ad_principals(spec: LabSpecV2, secrets: dict[str, Any]) -> list[dict[
         domain_dn = ",".join(f"DC={p}" for p in d.fqdn.split("."))
         lines = ["Import-Module ActiveDirectory", "$ErrorActionPreference = 'Stop'"]
 
-        for ou in d.ous:
-            norm_ou, is_builtin = normalize_ad_container(ou, domain_dn)
-            if is_builtin:
+        # Collect all OUs (from domain.ous + group/user .ou) and expand parent OUs top-down
+        # so child OUs never fail if a parent OU was omitted or declared out of order.
+        raw_ous: list[str] = list(d.ous)
+        raw_ous.extend(g.ou for g in ad.principals.groups if g.domain == d.fqdn and g.ou)
+        raw_ous.extend(u.ou for u in ad.principals.users if u.domain == d.fqdn and u.ou)
+        expanded_ous: dict[str, str] = {}
+        suffix_l = "," + domain_dn.lower()
+        for raw_ou in raw_ous:
+            norm_ou, is_builtin = normalize_ad_container(raw_ou, domain_dn)
+            if is_builtin or not norm_ou.upper().startswith("OU="):
                 continue
+            cur_dn = norm_ou
+            while cur_dn.lower().endswith(suffix_l) and cur_dn.upper().startswith("OU="):
+                expanded_ous.setdefault(cur_dn.lower(), cur_dn)
+                parts = cur_dn.split(",", 1)
+                if len(parts) < 2:
+                    break
+                cur_dn = parts[1].strip()
+        for norm_ou in sorted(expanded_ous.values(), key=lambda x: x.count(",")):
             parts = norm_ou.split(",", 1)
-            ou_name = parts[0].removeprefix("OU=")
-            parent = parts[1] if len(parts) > 1 else ""
+            ou_name = parts[0].removeprefix("OU=").removeprefix("ou=")
+            parent = parts[1].strip() if len(parts) > 1 else domain_dn
             lines.append(
                 f"if (-not (Get-ADOrganizationalUnit -Filter \"DistinguishedName -eq '{ps_quote(norm_ou)}'\" -ErrorAction SilentlyContinue)) "
                 f"{{ New-ADOrganizationalUnit -Name '{ps_quote(ou_name)}' -Path '{ps_quote(parent)}' -ProtectedFromAccidentalDeletion $false }}"
@@ -617,8 +633,13 @@ def render_telemetry_and_bas(parsed: ParsedSpec, profile: DeploymentProfile | No
     edr_t = tel.get("edr") if isinstance(tel.get("edr"), dict) else {}
     mde = edr_t.get("provider") == "microsoft-defender" and edr_t.get("enabled", True)
     net_t = tel.get("network") if isinstance(tel.get("network"), dict) else {}
+    ids_t = tel.get("ids") if isinstance(tel.get("ids"), dict) else {}
     zeek = net_t.get("provider") == "zeek" and net_t.get("enabled", True)
-    if elastic or warp or mde or zeek:
+    suricata = any(
+        isinstance(d, dict) and d.get("provider") == "suricata" and d.get("enabled", True)
+        for d in (ids_t, net_t)
+    )
+    if elastic or warp or mde or zeek or suricata:
         tpl_path = TEMPLATES_DIR / "ansible" / "playbooks" / "telemetry-provisioning.yml.j2"
         if tpl_path.is_file():
             tpl = jinja2.Template(tpl_path.read_text(encoding="utf-8"), keep_trailing_newline=True)
@@ -629,6 +650,7 @@ def render_telemetry_and_bas(parsed: ParsedSpec, profile: DeploymentProfile | No
                     warp_hosts=win_hosts if warp else [],
                     mde_hosts=win_hosts if mde else [],
                     zeek_hosts=["zeek_sensors"] if zeek else [],
+                    suricata_hosts=["suricata_sensors"] if suricata else [],
                 ),
                 encoding="utf-8",
             )

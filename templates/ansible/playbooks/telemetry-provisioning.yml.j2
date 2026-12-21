@@ -74,3 +74,17 @@
         - ansible.builtin.debug:
             msg: "PF-TELEMETRY-FAILED zeek on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
 {% endif %}
+{% if suricata_hosts %}
+- name: "PurpleForge | telemetry | suricata IDS/NSM ({{ suricata_hosts | length }} sensor group(s))"
+  hosts: {{ suricata_hosts | join(':') }}
+  become: true
+  gather_facts: false
+  tasks:
+    - name: "suricata | provision"
+      block:
+        - ansible.builtin.include_role:
+            name: pf_suricata
+      rescue:
+        - ansible.builtin.debug:
+            msg: "PF-TELEMETRY-FAILED suricata on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
+{% endif %}

@@ -47,7 +47,7 @@ resource "azurerm_linux_virtual_machine" "bastion" {
   name                = "${var.lab_name}-bastion"
   resource_group_name = azurerm_resource_group.rg.name
   location            = azurerm_resource_group.rg.location
-  size                = var.bastion_size != "" ? var.bastion_size : (var.enable_zeek ? "Standard_B2s" : "Standard_B1s")
+  size                = var.bastion_size != "" ? var.bastion_size : (local.enable_network_mirror ? "Standard_B2s" : "Standard_B1s")
   admin_username      = var.jumpbox_username
   network_interface_ids = [
     azurerm_network_interface.bastion.id,

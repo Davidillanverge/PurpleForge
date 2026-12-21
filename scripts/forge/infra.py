@@ -156,9 +156,20 @@ def _zeek_enabled(profile: DeploymentProfile) -> bool:
     return net.get("provider") == "zeek" and bool(net.get("enabled", True))
 
 
+def _suricata_enabled(profile: DeploymentProfile) -> bool:
+    tel = profile.telemetry or {}
+    return any(
+        isinstance(tel.get(k), dict) and tel[k].get("provider") == "suricata" and bool(tel[k].get("enabled", True))
+        for k in ("ids", "network")
+    )
+
+
 def _build_tfvars(
     parsed: ParsedSpec, profile: DeploymentProfile, windows: list[dict[str, Any]], linux: list[dict[str, Any]]
 ) -> dict[str, Any]:
+    zeek = _zeek_enabled(profile)
+    suricata = _suricata_enabled(profile)
+    nsm_enabled = zeek or suricata
     common: dict[str, Any] = {
         "lab_name": parsed.spec.metadata.id,
         "supernet": parsed.spec.network.supernet,
@@ -173,9 +184,9 @@ def _build_tfvars(
         "wireguard_port": 51820,
         "wireguard_allowed_cidrs": ["0.0.0.0/0"],
         "endpoint_probes": ENDPOINT_PROBES,
-        "enable_zeek": _zeek_enabled(profile),
+        "enable_zeek": zeek,
+        "enable_suricata": suricata,
     }
-    zeek = _zeek_enabled(profile)
     if profile.provider == "aws":
         cron, tz = parse_auto_shutdown_cron(profile.auto_shutdown)
         return {
@@ -184,7 +195,7 @@ def _build_tfvars(
             "auto_shutdown_cron": cron,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
-            "bastion_instance_type": profile.bastion_size or ("t3.medium" if zeek else "t3.micro"),
+            "bastion_instance_type": profile.bastion_size or ("t3.medium" if nsm_enabled else "t3.micro"),
             "jumpbox_username": "ubuntu",
         }
     if profile.provider == "gcp":
@@ -195,7 +206,7 @@ def _build_tfvars(
             "auto_shutdown_cron": cron,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
-            "bastion_machine_type": profile.bastion_size or ("e2-medium" if zeek else "e2-micro"),
+            "bastion_machine_type": profile.bastion_size or ("e2-medium" if nsm_enabled else "e2-micro"),
         }
     if profile.provider == "azure":
         t, tz = parse_auto_shutdown(profile.auto_shutdown)
@@ -205,7 +216,7 @@ def _build_tfvars(
             "auto_shutdown_time": t,
             "auto_shutdown_timezone": tz,
             "bastion_ssh_allowed_cidrs": [],
-            "bastion_size": profile.bastion_size or ("Standard_B2s" if zeek else "Standard_B1s"),
+            "bastion_size": profile.bastion_size or ("Standard_B2s" if nsm_enabled else "Standard_B1s"),
         }
     return common
 
@@ -261,6 +272,7 @@ def render_lifecycle_scripts(
         "telemetry_warp": swg.get("provider") == "cloudflare" and swg.get("enabled", True),
         "telemetry_mde": edr_tel.get("provider") == "microsoft-defender" and edr_tel.get("enabled", True),
         "telemetry_zeek": _zeek_enabled(profile),
+        "telemetry_suricata": _suricata_enabled(profile),
         "bas_caldera": caldera is not None and caldera.get("enabled", True),
     }
 

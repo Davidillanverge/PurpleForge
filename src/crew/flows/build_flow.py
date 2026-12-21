@@ -650,9 +650,20 @@ class BuildLabFlow(Flow[BuildFlowState]):
             tel["swg"] = {"provider": "cloudflare", "enabled": True}
         existing_tel = self._profile.telemetry if isinstance(self._profile.telemetry, dict) else {}
         existing_net = existing_tel.get("network") if isinstance(existing_tel.get("network"), dict) else {}
+        existing_ids = existing_tel.get("ids") if isinstance(existing_tel.get("ids"), dict) else {}
         zeek_already = existing_net.get("provider") == "zeek" and bool(existing_net.get("enabled", True))
         zeek_env = str((self._environ or {}).get("PF_ZEEK_ENABLED", "")).strip().lower() in ("1", "true", "yes", "on")
-        if zeek_already or zeek_env or "zeek" in text or "network telemetry" in text or "telemetria de red" in text or "telemetría de red" in text:
+        suricata_already = (
+            (existing_ids.get("provider") == "suricata" and bool(existing_ids.get("enabled", True)))
+            or (existing_net.get("provider") == "suricata" and bool(existing_net.get("enabled", True)))
+        )
+        suricata_env = str((self._environ or {}).get("PF_SURICATA_ENABLED", "")).strip().lower() in ("1", "true", "yes", "on")
+        if suricata_already or suricata_env or "suricata" in text:
+            tel["ids"] = {"provider": "suricata", "enabled": True}
+        generic_net_tel = (
+            "network telemetry" in text or "telemetria de red" in text or "telemetría de red" in text
+        ) and "suricata" not in text
+        if zeek_already or zeek_env or "zeek" in text or generic_net_tel:
             tel["network"] = {"provider": "zeek", "enabled": True}
         if "caldera" in text or "sandcat" in text:
             bas["caldera"] = {"enabled": True}

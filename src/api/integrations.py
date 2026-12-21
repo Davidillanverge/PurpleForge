@@ -251,6 +251,21 @@ async def check_zeek(env: Mapping[str, str]) -> CheckResult:
     return CheckResult(True, "Zeek NSM enabled (local JSON logs in /opt/zeek/logs/current/)")
 
 
+async def check_suricata(env: Mapping[str, str]) -> CheckResult:
+    if not _true(env.get("PF_SURICATA_ENABLED")):
+        return CheckResult(False, "PF_SURICATA_ENABLED is off — enable it to deploy the Suricata IDS/NSM sensor")
+    if _true(env.get("PF_SURICATA_ELASTIC_FORWARD")):
+        url = env.get("PF_FLEET_URL", "").strip()
+        tok = (env.get("PF_SURICATA_ELASTIC_ENROLLMENT_TOKEN") or env.get("PF_FLEET_ENROLLMENT_TOKEN") or "").strip()
+        if not url or not tok:
+            return CheckResult(
+                False,
+                "Elastic forwarding enabled, but PF_FLEET_URL or enrollment token is missing (configure Elastic integration or set PF_SURICATA_ELASTIC_ENROLLMENT_TOKEN)",
+            )
+        return CheckResult(True, f"Suricata IDS/NSM enabled (EVE JSON logs + Elastic Fleet forwarding -> {url})")
+    return CheckResult(True, "Suricata IDS/NSM enabled (local EVE JSON logs in /var/log/suricata/eve.json)")
+
+
 async def check_caldera(env: Mapping[str, str]) -> CheckResult:
     if err := _req(env, "PF_CALDERA_SERVER"):
         return CheckResult(False, err)
@@ -453,6 +468,36 @@ INTEGRATIONS: tuple[Integration, ...] = (
         ),
         runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
         test=check_zeek,
+    ),
+    Integration(
+        "suricata",
+        "Suricata (Network IDS / NSM)",
+        "detect",
+        "telemetry.ids: suricata — passive network IDS/NSM sensor on the bastion with native cloud traffic mirroring "
+        "(GCP Packet Mirroring, AWS VPC Traffic Mirroring, Proxmox SPAN, Azure inter-segment routing). "
+        "Produces EVE JSON alerts & protocol logs (/var/log/suricata/eve.json) with ET Open rules and optionally ships them to Elastic Fleet.",
+        (
+            Field(
+                "PF_SURICATA_ENABLED",
+                "enable Suricata sensor",
+                kind="bool",
+                help="deploy Suricata IDS/NSM + cloud packet/traffic mirroring for labs",
+            ),
+            Field(
+                "PF_SURICATA_ELASTIC_FORWARD",
+                "forward EVE JSON logs to Elastic Fleet",
+                kind="bool",
+                help="enroll Linux Elastic Agent on the Suricata sensor to ship eve.json logs (uses Elastic integration)",
+            ),
+            Field(
+                "PF_SURICATA_ELASTIC_ENROLLMENT_TOKEN",
+                "Suricata Fleet enrollment token (optional)",
+                secret=True,
+                help="optional dedicated Fleet policy token for the Suricata sensor; defaults to PF_FLEET_ENROLLMENT_TOKEN",
+            ),
+        ),
+        runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
+        test=check_suricata,
     ),
     Integration(
         "caldera",

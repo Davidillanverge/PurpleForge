@@ -10,8 +10,12 @@ variable "enable_zeek" {
   default     = false
 }
 
+locals {
+  enable_network_mirror = var.enable_zeek || var.enable_suricata
+}
+
 resource "google_compute_firewall" "zeek_hc" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   name          = "${local.lab_slug}-zeek-hc"
   network       = google_compute_network.vpc.id
@@ -27,7 +31,7 @@ resource "google_compute_firewall" "zeek_hc" {
 }
 
 resource "google_compute_instance_group" "zeek_collector" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   name      = "${local.lab_slug}-zeek-collector-ig"
   zone      = local.zone
@@ -35,7 +39,7 @@ resource "google_compute_instance_group" "zeek_collector" {
 }
 
 resource "google_compute_region_health_check" "zeek_collector" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   name   = "${local.lab_slug}-zeek-hc"
   region = var.region
@@ -46,7 +50,7 @@ resource "google_compute_region_health_check" "zeek_collector" {
 }
 
 resource "google_compute_region_backend_service" "zeek_collector" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   name                  = "${local.lab_slug}-zeek-collector-bs"
   region                = var.region
@@ -60,7 +64,7 @@ resource "google_compute_region_backend_service" "zeek_collector" {
 }
 
 resource "google_compute_forwarding_rule" "zeek_collector" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   name                   = "${local.lab_slug}-zeek-collector-fr"
   region                 = var.region
@@ -73,7 +77,7 @@ resource "google_compute_forwarding_rule" "zeek_collector" {
 }
 
 resource "google_compute_packet_mirroring" "zeek" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   name        = "${local.lab_slug}-zeek-mirror"
   region      = var.region

@@ -10,8 +10,12 @@ variable "enable_zeek" {
   default     = false
 }
 
+locals {
+  enable_network_mirror = var.enable_zeek || var.enable_suricata
+}
+
 resource "aws_ec2_traffic_mirror_target" "zeek" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   description          = "PurpleForge Zeek NSM collector (bastion ENI)"
   network_interface_id = aws_network_interface.bastion.id
@@ -19,14 +23,14 @@ resource "aws_ec2_traffic_mirror_target" "zeek" {
 }
 
 resource "aws_ec2_traffic_mirror_filter" "zeek" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   description = "PurpleForge Zeek NSM allow-all mirror filter"
   tags        = { Name = "${var.lab_name}-zeek-filter" }
 }
 
 resource "aws_ec2_traffic_mirror_filter_rule" "zeek_ingress" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   description              = "Mirror all inbound traffic"
   traffic_mirror_filter_id = aws_ec2_traffic_mirror_filter.zeek[0].id
@@ -38,7 +42,7 @@ resource "aws_ec2_traffic_mirror_filter_rule" "zeek_ingress" {
 }
 
 resource "aws_ec2_traffic_mirror_filter_rule" "zeek_egress" {
-  count = var.enable_zeek ? 1 : 0
+  count = local.enable_network_mirror ? 1 : 0
 
   description              = "Mirror all outbound traffic"
   traffic_mirror_filter_id = aws_ec2_traffic_mirror_filter.zeek[0].id
@@ -50,7 +54,7 @@ resource "aws_ec2_traffic_mirror_filter_rule" "zeek_egress" {
 }
 
 resource "aws_ec2_traffic_mirror_session" "windows" {
-  for_each = var.enable_zeek ? local.machines_by_name : {}
+  for_each = local.enable_network_mirror ? local.machines_by_name : {}
 
   description              = "PurpleForge Zeek mirror session for ${each.key}"
   network_interface_id     = aws_network_interface.windows[each.key].id
@@ -61,7 +65,7 @@ resource "aws_ec2_traffic_mirror_session" "windows" {
 }
 
 resource "aws_ec2_traffic_mirror_session" "linux" {
-  for_each = var.enable_zeek ? local.linux_machines_by_name : {}
+  for_each = local.enable_network_mirror ? local.linux_machines_by_name : {}
 
   description              = "PurpleForge Zeek mirror session for ${each.key}"
   network_interface_id     = aws_network_interface.linux[each.key].id

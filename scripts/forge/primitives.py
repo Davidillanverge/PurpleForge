@@ -34,16 +34,40 @@ def ps_quote(val: Any) -> str:
 
 
 def normalize_ad_container(dn: str, domain_dn: str) -> tuple[str, bool]:
-    """Qualify relative container DNs with ``domain_dn`` and rewrite built-in containers to ``CN=...``."""
+    """Qualify relative container DNs with ``domain_dn`` and rewrite built-in containers to ``CN=...``.
+
+    Also converts bare or slash-delimited OU paths (e.g. ``"Corp"``, ``"Corp/Users/IT"``)
+    into proper LDAP Distinguished Names (``"OU=Corp,DC=..."``, ``"OU=IT,OU=Users,OU=Corp,DC=..."``).
+    """
     dn = dn.strip()
-    if dn and domain_dn and "dc=" not in dn.lower() and dn.upper().startswith(("OU=", "CN=")):
-        dn = f"{dn},{domain_dn}"
+    if dn and "dc=" not in dn.lower():
+        if dn.upper().startswith(("OU=", "CN=")):
+            dn = f"{dn},{domain_dn}" if domain_dn else dn
+        elif "=" not in dn:
+            segs = [s.strip() for s in dn.replace("\\", "/").split("/") if s.strip()]
+            if segs:
+                ou_prefix = ",".join(f"OU={s}" for s in reversed(segs))
+                dn = f"{ou_prefix},{domain_dn}" if domain_dn else ou_prefix
     parts = dn.split(",", 1)
-    if len(parts) == 2 and parts[1].strip().lower() == domain_dn.lower():
+    if len(parts) == 2 and domain_dn and parts[1].strip().lower() == domain_dn.lower():
         head = parts[0].strip()
         if head.upper().startswith(("OU=", "CN=")) and head[3:].lower() in BUILTIN_AD_CONTAINERS:
             return f"CN={head[3:]},{parts[1].strip()}", True
     return dn, False
+
+
+def _ps_ad_path_arg(raw_ou: str | None, domain: str | None = None) -> str:
+    """Return a PowerShell ``-Path ...`` argument for an AD OU/container, normalizing slash/bare paths."""
+    if not raw_ou or not str(raw_ou).strip():
+        return ""
+    domain_dn = ",".join(f"DC={part}" for part in str(domain).split(".")) if domain else ""
+    norm, _ = normalize_ad_container(str(raw_ou), domain_dn)
+    if not norm:
+        return ""
+    if "dc=" not in norm.lower():
+        # No domain in primitive params: append current domain DN dynamically in PowerShell
+        return f'-Path ("{ps_quote(norm)},$((Get-ADDomain).DistinguishedName)")'
+    return f"-Path '{ps_quote(norm)}'"
 
 
 def ps_set_spn_unique(identity: str, spn: str, *, op: str = "Add") -> str:
@@ -192,11 +216,10 @@ def _compile_create_user(p: dict[str, Any], label: str, os_family: str, *, secre
     username = ps_quote(p.get("username", ""))
     display = ps_quote(p.get("display_name") or username)
     desc = ps_quote(p.get("description", ""))
-    ou = ps_quote(p["ou"]) if p.get("ou") else ""
     pw = ps_quote(_resolve_password(p, secrets, scope="ad", key=str(p.get("username", ""))))
     enabled = "$true" if p.get("enabled", True) else "$false"
     never_exp = "$true" if p.get("password_never_expires", True) else "$false"
-    path_arg = f"-Path '{ou}'" if ou else ""
+    path_arg = _ps_ad_path_arg(p.get("ou"), p.get("domain"))
     desc_arg = f"-Description '{desc}'" if desc else ""
     lines = [
         "Import-Module ActiveDirectory",
@@ -215,7 +238,7 @@ def _compile_create_user(p: dict[str, Any], label: str, os_family: str, *, secre
 
 def _compile_create_group(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
     name, scope, cat, desc = ps_quote(p.get("name", "")), ps_quote(p.get("scope", "Global")), ps_quote(p.get("category", "Security")), ps_quote(p.get("description", ""))
-    path_arg = f"-Path '{ps_quote(p['ou'])}'" if p.get("ou") else ""
+    path_arg = _ps_ad_path_arg(p.get("ou"), p.get("domain"))
     script = (
         "Import-Module ActiveDirectory\n$ErrorActionPreference = 'Stop'\n"
         f"if (-not (Get-ADGroup -Filter \"Name -eq '{name}'\" -ErrorAction SilentlyContinue)) {{\n"

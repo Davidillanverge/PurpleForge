@@ -9,8 +9,12 @@ variable "enable_zeek" {
   default     = false
 }
 
+locals {
+  enable_network_mirror = var.enable_zeek || var.enable_suricata
+}
+
 resource "azurerm_route_table" "zeek_inter_segment" {
-  for_each = var.enable_zeek ? var.domains : {}
+  for_each = local.enable_network_mirror ? var.domains : {}
 
   name                = "${var.lab_name}-${replace(each.key, ".", "-")}-zeek-rt"
   location            = azurerm_resource_group.rg.location
@@ -28,7 +32,7 @@ resource "azurerm_route_table" "zeek_inter_segment" {
 }
 
 resource "azurerm_subnet_route_table_association" "zeek_inter_segment" {
-  for_each = var.enable_zeek ? var.domains : {}
+  for_each = local.enable_network_mirror ? var.domains : {}
 
   subnet_id      = azurerm_subnet.domain[each.key].id
   route_table_id = azurerm_route_table.zeek_inter_segment[each.key].id

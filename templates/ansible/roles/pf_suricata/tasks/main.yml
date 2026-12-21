@@ -1,0 +1,172 @@
+---
+# PurpleForge — Suricata Network IDS / NSM sensor role.
+# Runs on the WireGuard bastion (Ubuntu 22.04) receiving mirrored/routed lab traffic
+# (GCP Packet Mirroring, AWS VPC Traffic Mirroring VXLAN, Proxmox SPAN, Azure inter-segment).
+#
+# Outputs structured EVE JSON alerts & protocol logs to /var/log/suricata/eve.json
+# using Emerging Threats Open (ET Open) rules via suricata-update, and optionally
+# enrolls Linux Elastic Agent to Fleet to ship Suricata logs into Elasticsearch.
+#
+# Optional deploy-time extra-vars:
+#   pf_suricata_elastic_forward            (bool, default false)
+#   pf_suricata_elastic_enrollment_token   (string, falls back to pf_fleet_enrollment_token)
+#   pf_fleet_url                           (string, required if pf_suricata_elastic_forward=true)
+#   pf_elastic_agent_version               (string, default "9.0.1")
+#   pf_fleet_insecure                      (bool, default false)
+
+- name: "pf_suricata | install Suricata IDS/NSM on Ubuntu bastion (idempotent)"
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      export DEBIAN_FRONTEND=noninteractive
+      if command -v suricata >/dev/null 2>&1; then
+        echo "SURICATA_ALREADY_INSTALLED"
+        exit 0
+      fi
+      apt-get update -qq
+      apt-get install -y -qq software-properties-common curl gnupg2 ca-certificates ethtool >/dev/null
+      # Official OISF PPA for Suricata 7.x on Ubuntu 22.04 (falls back to distro package if unreachable)
+      if add-apt-repository -y ppa:oisf/suricata-stable >/dev/null 2>&1; then
+        apt-get update -qq
+        apt-get install -y -qq suricata >/dev/null
+      else
+        apt-get install -y -qq suricata suricata-update >/dev/null 2>&1 || apt-get install -y -qq suricata >/dev/null
+      fi
+      echo "SURICATA_INSTALLED"
+  register: pf_suricata_install
+  changed_when: "'SURICATA_INSTALLED' in pf_suricata_install.stdout"
+
+- name: "pf_suricata | configure AF_PACKET capture, checksum ignore, VXLAN, ET Open rules, and systemd"
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      WANIF="$(ip route show default | awk '{print $5; exit}')"
+      [ -n "$WANIF" ] || WANIF="eth0"
+
+      # Enable promiscuous mode + disable GRO/LRO offloads for clean mirrored packet capture
+      ip link set "$WANIF" promisc on || true
+      ethtool -K "$WANIF" gro off lro off >/dev/null 2>&1 || true
+
+      # Preserve pristine suricata.yaml for idempotent reconfiguration
+      CFG="/etc/suricata/suricata.yaml"
+      ORIG="/etc/suricata/suricata.yaml.pf-orig"
+      [ -f "$ORIG" ] || cp "$CFG" "$ORIG"
+
+      # Patch capture interface, checksum validation (required for cloud mirroring/VXLAN),
+      # and include VXLAN decapsulation override while preserving %YAML 1.1 header.
+      python3 - "$ORIG" "$CFG" "$WANIF" "{{ pf_supernet | default('10.0.0.0/8') }}" <<'PY'
+      import re
+      import sys
+      from pathlib import Path
+
+      orig_path, cfg_path, wanif, supernet = sys.argv[1:5]
+      text = Path(orig_path).read_text(encoding="utf-8")
+
+      # Point af-packet & pcap default eth0 interface to the bastion's active NIC
+      text = re.sub(r"(?m)^(\s*-\s*interface:\s*)eth0\b", r"\g<1>" + wanif, text)
+
+      # Disable TCP/UDP stream checksum validation (cloud packet mirroring & VXLAN produce offloaded/bad checksums)
+      text = re.sub(r"(?m)^(\s*)#?\s*checksum-validation:\s*\S+", r"\g<1>checksum-validation: no", text)
+      text = re.sub(r"(?m)^(\s*)#?\s*checksum-checks:\s*\S+", r"\g<1>checksum-checks: no", text)
+
+      # Ensure lab supernet is in HOME_NET if not already present
+      if supernet and supernet not in text:
+          text = re.sub(
+              r'(?m)^(\s*HOME_NET:\s*")\[([^\]]+)\](")',
+              lambda m: m.group(1) + "[" + m.group(2) + "," + supernet + "]" + m.group(3),
+              text,
+              count=1,
+          )
+
+      # Include drop-in for VXLAN decapsulation (AWS VPC Traffic Mirroring UDP 4789)
+      inc_line = "include: /etc/suricata/pf-suricata.yaml"
+      if inc_line not in text:
+          text = text.rstrip() + "\n\n# PurpleForge IDS/NSM drop-in\n" + inc_line + "\n"
+
+      Path(cfg_path).write_text(text, encoding="utf-8")
+      PY
+
+      cat > /etc/suricata/pf-suricata.yaml <<'EOF'
+      %YAML 1.1
+      ---
+      decoder:
+        vxlan:
+          enabled: true
+          ports: [4789]
+      EOF
+
+      if [ -f /etc/default/suricata ]; then
+        sed -i -E "s|^#?IFACE=.*|IFACE=$WANIF|" /etc/default/suricata
+        sed -i -E "s|^#?LISTENMODE=.*|LISTENMODE=af-packet|" /etc/default/suricata
+      fi
+
+      # Download ET Open rules (with graceful offline fallback)
+      mkdir -p /var/lib/suricata/rules /var/log/suricata
+      if command -v suricata-update >/dev/null 2>&1; then
+        timeout 120 suricata-update --no-test >/dev/null 2>&1 || true
+      fi
+      if [ ! -s /var/lib/suricata/rules/suricata.rules ]; then
+        cat > /var/lib/suricata/rules/suricata.rules <<'RULE'
+      # PurpleForge fallback baseline rule (when suricata-update could not reach ET Open)
+      alert icmp any any -> any any (msg:"PF ICMP Traffic Detected"; sid:9000001; rev:1;)
+      RULE
+      fi
+
+      if id suricata >/dev/null 2>&1; then
+        chown -R suricata:suricata /var/log/suricata /var/lib/suricata || true
+      fi
+
+      # Validate configuration before starting daemon
+      suricata -T -c "$CFG" >/dev/null
+
+      # Ensure interface promiscuous mode & offload settings persist across bastion reboots
+      mkdir -p /etc/systemd/system/suricata.service.d
+      cat > /etc/systemd/system/suricata.service.d/pf-override.conf <<EOF
+      [Service]
+      ExecStartPre=+/sbin/ip link set $WANIF promisc on
+      ExecStartPre=-+/sbin/ethtool -K $WANIF gro off lro off
+      EOF
+      systemctl daemon-reload
+      systemctl enable suricata.service >/dev/null 2>&1 || true
+      systemctl restart suricata.service
+      systemctl is-active --quiet suricata.service
+      echo "SURICATA_DEPLOYED iface=$WANIF"
+  register: pf_suricata_cfg
+
+- name: "pf_suricata | enroll Linux Elastic Agent to ship Suricata EVE JSON logs (optional)"
+  when:
+    - pf_suricata_elastic_forward | default(false) | bool
+    - pf_fleet_url | default('') | length > 0
+    - (pf_suricata_elastic_enrollment_token | default(pf_fleet_enrollment_token | default(''))) | length > 0
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      if systemctl is-active --quiet elastic-agent 2>/dev/null; then
+        echo "ELASTIC_AGENT_ALREADY_ACTIVE"
+        exit 0
+      fi
+      VER="{{ pf_elastic_agent_version | default('9.0.1') }}"
+      URL="{{ pf_fleet_url }}"
+      TOK="{{ pf_suricata_elastic_enrollment_token | default(pf_fleet_enrollment_token) }}"
+      INSEC="{% if pf_fleet_insecure | default(false) | bool %}--insecure{% endif %}"
+      mkdir -p /opt/pf-elastic
+      cd /opt/pf-elastic
+      TAR="elastic-agent-${VER}-linux-x86_64.tar.gz"
+      [ -f "$TAR" ] || curl -fsSL "https://artifacts.elastic.co/downloads/beats/elastic-agent/${TAR}" -o "$TAR"
+      tar -xzf "$TAR"
+      cd "elastic-agent-${VER}-linux-x86_64"
+      ./elastic-agent install --force --non-interactive --url="$URL" --enrollment-token="$TOK" $INSEC
+      echo "ELASTIC_AGENT_ENROLLED"
+  no_log: true
+  register: pf_suricata_elastic
+  changed_when: "'ELASTIC_AGENT_ENROLLED' in pf_suricata_elastic.stdout"
+
+- name: "pf_suricata | record sensor state"
+  ansible.builtin.debug:
+    msg: >-
+      Suricata IDS/NSM active on {{ inventory_hostname }} ({{ pf_suricata_cfg.stdout | trim }}).
+      EVE JSON logs: /var/log/suricata/eve.json.
+      Elastic Fleet forwarding: {{ 'ENABLED' if (pf_suricata_elastic_forward | default(false) | bool) else 'local-only' }}.
