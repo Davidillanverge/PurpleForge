@@ -8,7 +8,7 @@
     {% elif run.source == "mcp" %}
     <span class="text-xs text-term-dim">tokens: consumed by your MCP client (not visible here)</span>
     {% else %}
-    <span class="text-lg text-cyan-300 {{ 'animate-pulse' if active else '' }}" title="{{ "{:,}".format(run.input_tokens + run.output_tokens) }} tokens">Σ {{ (run.input_tokens + run.output_tokens)|tok }} tok</span>
+    {% include "partials/run_tokens.html" %}
     {% endif %}
     {% if active and run.source == "forge" %}
     <span class="ml-auto text-xs text-term-dim">forge operation in progress · cannot cancel mid-run (lab would be left in an unknown state)</span>
@@ -22,7 +22,6 @@
   <dl class="kv p-4">
     <dt>task</dt><dd>{{ run.task }}</dd>
     <dt>provider</dt><dd>{{ run.provider or "—" }} <span class="text-term-dim">{{ run.model or "" }}</span></dd>
-    <dt>tokens</dt><dd><span class="text-term-fg">{{ "{:,}".format(run.input_tokens + run.output_tokens) }}</span> <span class="text-term-dim">· in {{ "{:,}".format(run.input_tokens) }} · out {{ "{:,}".format(run.output_tokens) }} · {{ run.turns }} turn{{ "" if run.turns == 1 else "s" }}{% if active %} · live{% endif %}</span></dd>
     <dt>launched by</dt><dd>{{ run.created_by or "—" }} · {{ run.created_at|dt }}</dd>
     <dt>duration</dt><dd>{{ run.started_at|duration(run.finished_at) }}</dd>
     {% if run.error %}<dt>error</dt><dd class="text-red-300">{{ run.error }}</dd>{% endif %}

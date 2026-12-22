@@ -22,7 +22,7 @@ import socket
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -43,7 +43,12 @@ from db.session import transaction
 from db.states import LabState, RunState
 from llm.provider import LLMProvider
 
+if TYPE_CHECKING:
+    from crew.llm_bridge import RunLLMs
+
 log = logging.getLogger(__name__)
+
+USAGE_POLL_SECONDS = 1.0
 
 LLMFactory = Callable[[AsyncSession, str], Awaitable[LLMProvider]]
 
@@ -187,7 +192,7 @@ class AgentRunner:
             raise
 
         self._tasks[run.id] = asyncio.create_task(
-            self._execute(tenant, spec, prepared, run.id, lab_id, llm), name=f"agent-run-{run.id}"
+            self._execute(tenant, spec, prepared, run.id, lab_id, llm, llms), name=f"agent-run-{run.id}"
         )
         return run
 
@@ -206,9 +211,11 @@ class AgentRunner:
         run_id: uuid.UUID,
         lab_id: uuid.UUID | None,
         llm: LLMProvider,
+        llms: RunLLMs,
     ) -> None:
         result: AgentResult | None = None
         status, error = RunState.FAILED, None
+        meter = asyncio.create_task(self._meter_usage(tenant, run_id, llms), name=f"usage-{run_id}")
         try:
             result = await prepared.execute(str(run_id))
         except asyncio.CancelledError:
@@ -233,6 +240,16 @@ class AgentRunner:
                 )
             except Exception:  # noqa: BLE001
                 log.exception("waiting for background jobs of run %s failed", run_id)
+            meter.cancel()
+            await asyncio.gather(meter, return_exceptions=True)
+            try:
+                turns, usage = llms.usage()
+                if turns and result is not None:
+                    result = result.model_copy(update={"turns": turns, "usage": usage})
+                elif turns:
+                    await self._save_usage(tenant, run_id, llms)
+            except Exception:  # noqa: BLE001
+                log.exception("recording token usage of run %s failed", run_id)
             try:
                 await self._finalize(tenant, spec, run_id, lab_id, result, status, error)
             except Exception:  # noqa: BLE001
@@ -244,6 +261,26 @@ class AgentRunner:
             with contextlib.suppress(Exception):
                 await self.broker.close_run(str(run_id))
             self._tasks.pop(run_id, None)
+
+    async def _save_usage(self, tenant: str, run_id: uuid.UUID, llms: RunLLMs) -> None:
+        turns, usage = llms.usage()
+        async with transaction(self.sessionmaker) as s:
+            await repo.set_run_usage(
+                s, tenant, run_id, turns=turns, input_tokens=usage.input_tokens, output_tokens=usage.output_tokens
+            )
+
+    async def _meter_usage(self, tenant: str, run_id: uuid.UUID, llms: RunLLMs) -> None:
+        """Copy the run's live token counters to its row, so every UI total moves while it runs."""
+        saved: tuple[int, Any] | None = None
+        while True:
+            await asyncio.sleep(USAGE_POLL_SECONDS)
+            try:
+                current = llms.usage()
+                if current[0] and current != saved:
+                    await self._save_usage(tenant, run_id, llms)
+                    saved = current
+            except Exception:  # noqa: BLE001 - metering must never affect the run
+                log.exception("live token usage of run %s failed", run_id)
 
     async def _finalize(
         self,

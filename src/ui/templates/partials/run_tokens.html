@@ -1,0 +1,5 @@
+{% set live = not run.status.is_terminal and run.source not in ("forge", "mcp") %}
+<span {% if live %}hx-get="/ui/partials/runs/{{ run.id }}/tokens" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %} title="{{ "{:,}".format(run.input_tokens + run.output_tokens) }} tokens">
+  <span class="text-cyan-300 {{ 'animate-pulse' if live else '' }}">Σ {{ (run.input_tokens + run.output_tokens)|tok }} tok</span>
+  <span class="text-xs text-term-dim">· in {{ "{:,}".format(run.input_tokens) }} · out {{ "{:,}".format(run.output_tokens) }} · {{ run.turns }} turn{{ "" if run.turns == 1 else "s" }}{% if live %} · live{% endif %}</span>
+</span>

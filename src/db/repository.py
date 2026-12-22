@@ -455,6 +455,14 @@ async def delete_lab(session: AsyncSession, tenant_id: str, lab: Lab) -> None:
     await session.flush()
 
 
+async def set_run_usage(
+    session: AsyncSession, tenant_id: str, run_id: uuid.UUID | str, *, turns: int, input_tokens: int, output_tokens: int
+) -> None:
+    run = await get_run(session, tenant_id, run_id)
+    run.turns, run.input_tokens, run.output_tokens = turns, input_tokens, output_tokens
+    await session.flush()
+
+
 async def fail_run(
     session: AsyncSession, tenant_id: str, run_id: uuid.UUID | str, *, status: RunState, error: str | None
 ) -> AgentRun:

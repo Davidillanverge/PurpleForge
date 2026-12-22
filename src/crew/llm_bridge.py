@@ -11,6 +11,8 @@ The same object serves agent runs and the UI "test" button. Tools stay in CrewAI
 
 from __future__ import annotations
 
+import json
+import logging
 import subprocess
 import tempfile
 from collections.abc import Sequence
@@ -22,6 +24,9 @@ from crewai import LLM, BaseLLM
 from db.crypto import SecretCipher
 from db.models import AgentProviderMapping, ProviderConfig
 from db.states import ProviderKind
+from llm.provider import Usage
+
+log = logging.getLogger(__name__)
 
 _CLI_REACT_SYSTEM_PROMPT = (
     "You are a stateless LLM backend for CrewAI. Follow the user prompt's exact ReAct format "
@@ -35,10 +40,10 @@ _CLI_REACT_SYSTEM_PROMPT = (
 CLI_COMMANDS: dict[ProviderKind, tuple[str, list[str]]] = {
     ProviderKind.CLAUDE_CODE: (
         "claude",
-        ["--tools", "", "--strict-mcp-config", "--system-prompt", _CLI_REACT_SYSTEM_PROMPT],
+        ["--tools", "", "--strict-mcp-config", "--output-format", "json", "--system-prompt", _CLI_REACT_SYSTEM_PROMPT],
     ),  # pure LLM: no built-in/MCP tools and no default Claude Code workspace system prompt
-    ProviderKind.COPILOT: ("copilot", ["-s"]),  # -s: print only the answer
-    ProviderKind.ANTIGRAVITY: ("agy", []),
+    ProviderKind.COPILOT: ("copilot", ["-s", "--output-format", "json"]),
+    ProviderKind.ANTIGRAVITY: ("agy", ["--output-format", "json"]),
 }
 DEFAULT_TIMEOUT = 600.0
 DEFAULT_LLM_PARAMS: dict[str, Any] = {"temperature": 0.2, "max_tokens": 8192}
@@ -79,13 +84,72 @@ class CliLLM(BaseLLM):
             raise RuntimeError(f"{self.binary!r} not found: install it or set its path in the provider") from exc
         except subprocess.TimeoutExpired as exc:
             raise RuntimeError(f"{self.binary} -p timed out after {self.timeout:.0f}s") from exc
-        out = proc.stdout.strip()
-        if proc.returncode != 0 or not out:
-            detail = (proc.stderr or proc.stdout).strip()[-500:]
+        reply = parse_cli_output(proc.stdout, prompt=cmd[2])
+        if reply.usage:
+            self._track_token_usage_internal(reply.usage)
+        else:
+            log.warning("%s reported no token usage: this call is not counted", self.binary)
+        out = reply.text
+        if proc.returncode != 0 or reply.error or not out:
+            detail = (reply.error or proc.stderr or proc.stdout).strip()[-500:]
             raise RuntimeError(f"{self.binary} -p exited {proc.returncode}: {detail or 'no output'}")
         for stop in self.stop or []:  # ReAct stop words ("\nObservation:")
             out = out.split(stop, 1)[0]
         return out
+
+
+@dataclass
+class CliReply:
+    text: str = ""
+    usage: dict[str, Any] | None = None
+    error: str = ""
+
+
+def parse_cli_output(stdout: str, *, prompt: str = "") -> CliReply:
+    """Answer + token usage from a CLI's JSON output; anything else is taken as the plain-text answer."""
+    raw = stdout.strip()
+    try:
+        doc = json.loads(raw)
+    except ValueError:
+        doc = None
+    if isinstance(doc, dict) and isinstance(doc.get("usage"), dict) and doc.get("type") in (None, "result"):
+        text = str(doc.get("result") or doc.get("response") or "").strip()  # claude | agy
+        failed = bool(doc.get("is_error")) or doc.get("status", "SUCCESS") != "SUCCESS"
+        error = (text or str(doc.get("error") or doc.get("subtype") or doc.get("status"))) if failed else ""
+        return CliReply(text=text, usage=doc["usage"], error=error)
+    return _parse_copilot_jsonl(raw, prompt) or CliReply(text=raw)
+
+
+def _parse_copilot_jsonl(raw: str, prompt: str) -> CliReply | None:
+    events = []
+    for line in raw.splitlines():
+        try:
+            ev = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(ev, dict) and isinstance(ev.get("data"), dict):
+            events.append((ev.get("type"), ev["data"]))
+    if not events:
+        return None
+    messages = [d for t, d in events if t == "assistant.message"]
+    calls = [d for t, d in events if t == "assistant.usage"]
+    usage = None
+    if calls:
+        usage = {
+            "input_tokens": sum(int(d.get("inputTokens") or 0) for d in calls),
+            "output_tokens": sum(int(d.get("outputTokens") or 0) for d in calls),
+        }
+    elif messages:
+        # without assistant.usage only the output is reported: estimate the input at ~4 chars per token
+        usage = {
+            "input_tokens": len(prompt) // 4,
+            "output_tokens": sum(int(d.get("outputTokens") or 0) for d in messages),
+        }
+    return CliReply(
+        text=next((str(d["content"]).strip() for d in reversed(messages) if d.get("content")), ""),
+        usage=usage,
+        error=next((str(d.get("message")) for t, d in reversed(events) if t == "session.error"), ""),
+    )
 
 
 def flatten_messages(messages: str | list[dict[str, Any]]) -> str:
@@ -137,6 +201,15 @@ class RunLLMs:
     provider: str | None = None
     model: str | None = None
     per_agent: dict[str, BaseLLM] = field(default_factory=dict)
+
+    def usage(self) -> tuple[int, Usage]:
+        """(LLM calls, tokens) so far. The LLMs are built for one run, so their lifetime counters are the run's."""
+        unique = {id(x): x for x in (self.llm, *self.per_agent.values()) if x is not None}
+        totals = [x.get_token_usage_summary() for x in unique.values()]
+        return sum(t.successful_requests for t in totals), Usage(
+            input_tokens=sum(t.prompt_tokens for t in totals),
+            output_tokens=sum(t.completion_tokens for t in totals),
+        )
 
 
 def resolve_run_llms(

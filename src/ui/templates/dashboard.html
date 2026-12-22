@@ -31,10 +31,10 @@
       ("live infra", infra|length, "text-orange-300" if infra else "text-term-fg", None),
       ("approvals", pending_count, "text-amber-300" if pending_count else "text-term-fg", "/approvals"),
       ("active runs", active_runs, "text-cyan-300" if active_runs else "text-term-fg", None),
-      ("total tokens", usage_total.total_tokens|tok, "text-cyan-300", None)] %}
+      ("total tokens", None, "text-cyan-300", None)] %}
   <div class="panel px-4 py-3">
     <div class="text-xs uppercase tracking-wider text-term-dim">{{ label }}</div>
-    <div class="mt-1 text-2xl {{ cls }}">{% if href %}<a href="{{ href }}" class="{{ cls }}">{{ value }}</a>{% else %}{{ value }}{% endif %}</div>
+    <div class="mt-1 text-2xl {{ cls }}">{% if value is none %}<span hx-get="/ui/partials/nav-tokens" hx-trigger="every 2s" hx-swap="innerHTML">{% with u = usage_total %}{% include "partials/nav_tokens.html" %}{% endwith %}</span>{% elif href %}<a href="{{ href }}" class="{{ cls }}">{{ value }}</a>{% else %}{{ value }}{% endif %}</div>
   </div>
   {% endfor %}
 </div>

@@ -1004,6 +1004,12 @@ async def pending_approvals(request: Request, session: SessionDep, principal: UI
     return render(request, "partials/pending_approvals.html", principal, lab_names=names, **ctx)
 
 
+@router.get("/ui/partials/runs/{run_id}/tokens", response_class=HTMLResponse)
+async def run_tokens(run_id: uuid.UUID, request: Request, session: SessionDep, principal: UIPrincipal):
+    run = await repo.get_run(session, principal.tenant, run_id)
+    return render(request, "partials/run_tokens.html", principal, run=run)
+
+
 @router.get("/ui/partials/nav-tokens", response_class=HTMLResponse)
 async def nav_tokens(request: Request, session: SessionDep, principal: UIPrincipal):
     return render(request, "partials/nav_tokens.html", principal, u=await repo.usage_total(session, principal.tenant))
