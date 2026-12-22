@@ -1,0 +1,21 @@
+{% if telemetry_wazuh or telemetry_suricata or telemetry_zeek %}
+  # Wazuh agent (telemetry.xdr) and/or Suricata/Zeek log forwarding to the operator's manager
+  local wazuh_on={{ 1 if telemetry_wazuh else 0 }}
+{% if telemetry_suricata %}
+  case "${PF_SURICATA_WAZUH_FORWARD:-}" in
+    1|true|TRUE|yes|YES|on|ON) wazuh_on=1; TELEMETRY_EV="$TELEMETRY_EV -e pf_suricata_wazuh_forward=true" ;;
+  esac
+{% endif %}
+{% if telemetry_zeek %}
+  case "${PF_ZEEK_WAZUH_FORWARD:-}" in
+    1|true|TRUE|yes|YES|on|ON) wazuh_on=1; TELEMETRY_EV="$TELEMETRY_EV -e pf_zeek_wazuh_forward=true" ;;
+  esac
+{% endif %}
+  if [ "$wazuh_on" = 1 ]; then
+    check_wazuh_env
+    TELEMETRY_EV="$TELEMETRY_EV -e pf_wazuh_manager=$PF_WAZUH_MANAGER -e pf_wazuh_agent_version=$PF_WAZUH_AGENT_VERSION"
+    [ -n "${PF_WAZUH_AGENT_GROUP:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_wazuh_agent_group=$PF_WAZUH_AGENT_GROUP"
+    # base64: TELEMETRY_EV is word-split, and the password may contain spaces or quotes
+    [ -n "${PF_WAZUH_REGISTRATION_PASSWORD:-}" ] && TELEMETRY_EV="$TELEMETRY_EV -e pf_wazuh_registration_password_b64=$(printf '%s' "$PF_WAZUH_REGISTRATION_PASSWORD" | base64 | tr -d '\n')"
+  fi
+{% endif %}

@@ -167,7 +167,7 @@ The server exposes 18 tools (`lab_list`, `lab_status`, `approvals_pending`, `lab
 
 ### 1. Five-Phase Guided Lab Creation & Checkpoint Resume
 
-Create a new lab either **from natural language** (AI-designed) or by **uploading an existing `spec.yml` / `spec.json`** (skips Design & Architecture agents and jumps straight to Deployment confirmation) with explicit cloud provider (**AWS, GCP, Azure, Proxmox VE**), region, daily auto-shutdown schedule, monthly budget alert threshold, and Telemetry/BAS toggles (**Elastic SIEM, MITRE Caldera, MDE, Cloudflare WARP**).
+Create a new lab either **from natural language** (AI-designed) or by **uploading an existing `spec.yml` / `spec.json`** (skips Design & Architecture agents and jumps straight to Deployment confirmation) with explicit cloud provider (**AWS, GCP, Azure, Proxmox VE**), region, daily auto-shutdown schedule, monthly budget alert threshold, and Telemetry/BAS toggles (**Elastic SIEM, Wazuh, MITRE Caldera, MDE, Cloudflare WARP**).
 
 ![New Lab Wizard](docs/images/ui-lab-create.png)
 
@@ -204,7 +204,7 @@ The reporting engine uses a **hybrid deterministic + LLM design**:
   5. Active Directory Inventory (domain, OUs, groups, domain users with passwords, SPNs, ACLs)
   6. Defenses & Controls (`pf_controls`, Windows account/audit/Defender policies, reconciled exclusions, EDR)
   7. BAS Tools (MITRE Caldera / Sandcat agent configuration)
-  8. Blue Team Tools (Elastic SIEM / MDE / Cloudflare WARP telemetry, Windows auditing, MITRE ATT&CK techniques to monitor)
+  8. Blue Team Tools (Elastic SIEM / Wazuh / MDE / Cloudflare WARP telemetry, Windows auditing, MITRE ATT&CK techniques to monitor)
   9. **Exploitation Guide (LLM-Enriched)**: A single-shot, tool-free LLM pass enriches Section 9 with concrete, runnable pentesting commands (`curl`, `evil-winrm`, `netexec`, `bloodyAD`, `impacket-GetUserSPNs`, `hashcat`, `impacket-secretsdump`) tailored to the lab's real hosts, credentials, and attack chains — with automatic fallback to the deterministic baseline if the LLM is unavailable.
 
 ### 5. Per-Agent LLM Routing & Encrypted Multi-Provider Config

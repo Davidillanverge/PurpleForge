@@ -200,7 +200,134 @@ def test_suricata_infra_ansible_and_deploy_generation(
 
     # Verify pf_suricata Ansible role parses as valid YAML
     role_tasks = yaml.safe_load((REPO / "templates/ansible/roles/pf_suricata/tasks/main.yml").read_text(encoding="utf-8"))
-    assert isinstance(role_tasks, list) and len(role_tasks) == 4
+    assert isinstance(role_tasks, list) and len(role_tasks) == 5
+
+
+_WAZUH_LINUX = {
+    "id": "lnx1", "os": {"family": "linux", "distro": "ubuntu-22.04"}, "role": "app-server", "segment": "dc-seg",
+}  # fmt: skip
+
+
+def _wazuh_lab(tmp_path: Path, provider: str, telemetry: dict) -> tuple[Path, str]:
+    from forge.ansible.phases import render_telemetry_and_bas
+    from forge.infra import generate_infrastructure
+    from forge.models import DeploymentProfile
+
+    raw = _minimal_spec()
+    raw["machines"] = [*raw["machines"], _WAZUH_LINUX]
+    parsed = parse_spec(raw)
+    region = {"aws": "eu-west-1", "gcp": "europe-west1", "azure": "westeurope", "proxmox": "pve1"}[provider]
+    profile = DeploymentProfile(provider=provider, region=region, telemetry=telemetry)  # type: ignore[arg-type]
+    generate_infrastructure(parsed, profile, tmp_path)
+    (tmp_path / "ansible" / "playbooks").mkdir(parents=True, exist_ok=True)
+    render_telemetry_and_bas(parsed, profile, tmp_path)
+    playbook = tmp_path / "ansible" / "playbooks" / "07-telemetry.yml"
+    return tmp_path / "deploy.sh", playbook.read_text(encoding="utf-8") if playbook.is_file() else ""
+
+
+def _telemetry_ev(deploy_sh: Path, env: dict[str, str]) -> tuple[int, str]:
+    """Run the generated run_site() with Ansible stubbed; returns (exit code, arguments it would pass)."""
+    import re
+    import subprocess
+
+    text = deploy_sh.read_text(encoding="utf-8")
+    funcs = [
+        m.group(0)
+        for name in ("check_wazuh_env", "run_site")
+        if (m := re.search(rf"^{name}\(\) \{{\n.*?^\}}$", text, re.S | re.M))
+    ]
+    script = "\n".join(
+        [
+            "set -uo pipefail",
+            'die() { echo "DIE $*"; exit 9; }; log() { :; }; warn() { :; }; _pf_ts() { :; }; sleep() { :; }',
+            'pf_ansible() { case "$*" in *site.yml*) printf "%s\\n" "$@"; exit 0;; esac; return 1; }',
+            *funcs,
+            "run_site",
+        ]
+    )
+    p = subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin", **env}, capture_output=True, text=True, timeout=30)
+    return p.returncode, p.stdout + p.stderr
+
+
+@pytest.mark.parametrize("provider", ["aws", "gcp", "azure", "proxmox"])
+def test_wazuh_generation_and_deploy_env(tmp_path: Path, provider: str) -> None:
+    import base64
+    import subprocess
+
+    xdr = {"provider": "wazuh", "enabled": True}
+    deploy_sh, tel = _wazuh_lab(tmp_path / "on", provider, {"xdr": xdr, "siem": {"provider": "elastic", "enabled": True}})
+    assert subprocess.run(["bash", "-n", str(deploy_sh)]).returncode == 0
+    assert "hosts: dc1:lnx1" in tel and "pf_wazuh_agent" in tel and "pf_elastic_agent" in tel  # both coexist
+
+    deploy_sh, _ = _wazuh_lab(tmp_path / "solo", provider, {"xdr": xdr})
+    env = {"PF_WAZUH_MANAGER": "wz.example", "PF_WAZUH_AGENT_VERSION": "4.14.12"}
+    pw = "it's a \"pass\" $HOME"
+    rc, out = _telemetry_ev(deploy_sh, {**env, "PF_WAZUH_REGISTRATION_PASSWORD": pw, "PF_WAZUH_AGENT_GROUP": "g1"})
+    assert rc == 0, out
+    args = out.splitlines()
+    assert {"pf_wazuh_manager=wz.example", "pf_wazuh_agent_version=4.14.12", "pf_wazuh_agent_group=g1"} <= set(args)
+    b64 = next(a for a in args if a.startswith("pf_wazuh_registration_password_b64=")).split("=", 1)[1]
+    assert base64.b64decode(b64).decode() == pw
+    for bad in ({}, {**env, "PF_WAZUH_MANAGER": "https://wz"}, {**env, "PF_WAZUH_AGENT_VERSION": "latest"}):
+        assert _telemetry_ev(deploy_sh, bad)[0] == 9
+
+    deploy_sh, tel = _wazuh_lab(tmp_path / "off", provider, {})
+    assert "wazuh" not in deploy_sh.read_text(encoding="utf-8").lower() and not tel
+
+
+def test_wazuh_sensor_forwarding_is_opt_in(tmp_path: Path) -> None:
+    deploy_sh, tel = _wazuh_lab(tmp_path, "aws", {"ids": {"provider": "suricata", "enabled": True}})
+    assert "wazuh-agent |" not in tel
+    rc, out = _telemetry_ev(deploy_sh, {})
+    assert rc == 0 and "wazuh" not in out
+    assert _telemetry_ev(deploy_sh, {"PF_SURICATA_WAZUH_FORWARD": "true"})[0] == 9  # manager missing
+    env = {"PF_SURICATA_WAZUH_FORWARD": "true", "PF_WAZUH_MANAGER": "10.0.0.5", "PF_WAZUH_AGENT_VERSION": "4.14.12"}
+    rc, out = _telemetry_ev(deploy_sh, env)
+    assert rc == 0 and "pf_suricata_wazuh_forward=true" in out and "pf_wazuh_manager=10.0.0.5" in out
+
+
+def test_wazuh_server_in_spec_is_rejected() -> None:
+    raw = _minimal_spec()
+    raw["machines"] = [{**_WAZUH_LINUX, "services": [{"name": "wazuh-manager", "type": "custom", "ports": [1514]}]}]
+    with pytest.raises(SpecValidationError):
+        parse_spec(raw)
+
+
+def test_build_flow_keeps_every_ui_checkbox(tmp_path: Path) -> None:
+    from crew.flows.build_flow import BuildLabFlow
+    from forge.models import DeploymentProfile
+
+    spec_file = tmp_path / "spec.yml"
+    spec_file.write_text("schema_version: '2.0'\nmetadata:\n  id: t1\n  name: T1\n", encoding="utf-8")
+    telemetry = {
+        "siem": {"provider": "elastic", "enabled": True},
+        "edr": {"provider": "microsoft-defender", "enabled": True},
+        "swg": {"provider": "cloudflare", "enabled": True},
+        "xdr": {"provider": "wazuh", "enabled": True},
+        "network": {"provider": "zeek", "enabled": True},
+        "ids": {"provider": "suricata", "enabled": True},
+    }
+    bas = {"caldera": {"enabled": True}}
+    for tel, b in ((telemetry, bas), ({}, {})):
+        profile = DeploymentProfile(provider="aws", region="eu-west-1", telemetry=tel, bas=b)
+        flow = BuildLabFlow(REPO, "t1", "Simple AD lab", profile=profile)
+        flow._sync_profile_telemetry_and_bas(spec_file)
+        assert (flow._profile.telemetry or {}) == tel and (flow._profile.bas or {}) == b
+
+
+def test_build_flow_syncs_wazuh_telemetry(tmp_path: Path) -> None:
+    from crew.flows.build_flow import BuildLabFlow
+    from forge.models import DeploymentProfile
+
+    spec_file = tmp_path / "spec.yml"
+    spec_file.write_text("schema_version: '2.0'\nmetadata:\n  id: t1\n  name: T1\n", encoding="utf-8")
+    want = {"xdr": {"provider": "wazuh", "enabled": True}}
+    for request, telemetry in (("Simple AD lab", want), ("AD lab with Wazuh", {})):
+        flow = BuildLabFlow(
+            REPO, "t1", request, profile=DeploymentProfile(provider="aws", region="eu-west-1", telemetry=telemetry)
+        )
+        flow._sync_profile_telemetry_and_bas(spec_file)
+        assert flow._profile.telemetry == want
 
 
 def test_build_flow_syncs_suricata_telemetry(tmp_path: Path) -> None:

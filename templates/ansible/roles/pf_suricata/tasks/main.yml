@@ -164,9 +164,17 @@
   register: pf_suricata_elastic
   changed_when: "'ELASTIC_AGENT_ENROLLED' in pf_suricata_elastic.stdout"
 
+- name: "pf_suricata | ship logs through a Wazuh agent (optional)"
+  when: pf_suricata_wazuh_forward | default(false) | bool
+  ansible.builtin.include_role:
+    name: pf_wazuh_agent
+  vars:
+    pf_wazuh_json_logs: ["/var/log/suricata/eve.json"]
+
 - name: "pf_suricata | record sensor state"
   ansible.builtin.debug:
     msg: >-
       Suricata IDS/NSM active on {{ inventory_hostname }} ({{ pf_suricata_cfg.stdout | trim }}).
       EVE JSON logs: /var/log/suricata/eve.json.
       Elastic Fleet forwarding: {{ 'ENABLED' if (pf_suricata_elastic_forward | default(false) | bool) else 'local-only' }}.
+      Wazuh forwarding: {{ 'ENABLED' if (pf_suricata_wazuh_forward | default(false) | bool) else 'off' }}.

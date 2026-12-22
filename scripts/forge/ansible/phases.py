@@ -11,6 +11,7 @@ import jinja2
 
 from forge.artifacts import ResolvedArtifact
 from forge.core import TEMPLATES_DIR, yaml_scalar
+from forge.infra import wazuh_enabled
 from forge.models import DeploymentProfile, LabSpecV2, MachineSpec, ParsedSpec
 from forge.primitives import (
     compile_primitive_step,
@@ -639,7 +640,8 @@ def render_telemetry_and_bas(parsed: ParsedSpec, profile: DeploymentProfile | No
         isinstance(d, dict) and d.get("provider") == "suricata" and d.get("enabled", True)
         for d in (ids_t, net_t)
     )
-    if elastic or warp or mde or zeek or suricata:
+    wazuh = wazuh_enabled(profile)
+    if elastic or warp or mde or wazuh or zeek or suricata:
         tpl_path = TEMPLATES_DIR / "ansible" / "playbooks" / "telemetry-provisioning.yml.j2"
         if tpl_path.is_file():
             tpl = jinja2.Template(tpl_path.read_text(encoding="utf-8"), keep_trailing_newline=True)
@@ -649,6 +651,7 @@ def render_telemetry_and_bas(parsed: ParsedSpec, profile: DeploymentProfile | No
                     elastic_agent_hosts=win_hosts if elastic else [],
                     warp_hosts=win_hosts if warp else [],
                     mde_hosts=win_hosts if mde else [],
+                    wazuh_hosts=[m.id for m in parsed.spec.machines] if wazuh else [],
                     zeek_hosts=["zeek_sensors"] if zeek else [],
                     suricata_hosts=["suricata_sensors"] if suricata else [],
                 ),

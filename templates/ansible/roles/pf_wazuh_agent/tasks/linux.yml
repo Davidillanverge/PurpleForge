@@ -1,0 +1,72 @@
+---
+- name: "pf_wazuh_agent | install the agent (Linux, deb or rpm)"
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      if [ -x /var/ossec/bin/wazuh-control ]; then
+        echo "WAZUH_ALREADY_INSTALLED"
+        exit 0
+      fi
+      VER="{{ pf_wazuh_agent_version }}"
+      REPO="{{ pf_wazuh_repo }}"
+      fetch() { if command -v curl >/dev/null 2>&1; then curl -fsSL --retry 3 "$1" -o "$2"; else wget -q "$1" -O "$2"; fi; }
+      TMP="$(mktemp -d)"
+      trap 'rm -rf "$TMP"' EXIT
+      chmod 755 "$TMP"
+      if command -v apt-get >/dev/null 2>&1; then
+        export DEBIAN_FRONTEND=noninteractive
+        ARCH="$(dpkg --print-architecture)"
+        fetch "$REPO/apt/pool/main/w/wazuh-agent/wazuh-agent_${VER}-1_${ARCH}.deb" "$TMP/wazuh-agent.deb"
+        apt-get -o DPkg::Lock::Timeout=180 update -qq
+        apt-get -o DPkg::Lock::Timeout=180 install -y -qq "$TMP/wazuh-agent.deb" >/dev/null
+      elif command -v rpm >/dev/null 2>&1; then
+        fetch "$REPO/yum/wazuh-agent-${VER}-1.$(uname -m).rpm" "$TMP/wazuh-agent.rpm"
+        rpm -i "$TMP/wazuh-agent.rpm"
+      else
+        echo "unsupported distribution: needs apt or rpm" >&2
+        exit 1
+      fi
+      echo "WAZUH_INSTALLED"
+  # read by the package's post-install script, which writes ossec.conf and authd.pass
+  environment:
+    WAZUH_MANAGER: "{{ pf_wazuh_manager }}"
+    WAZUH_REGISTRATION_SERVER: "{{ pf_wazuh_manager }}"
+    WAZUH_AGENT_NAME: "{{ pf_wazuh_agent_name }}"
+    WAZUH_AGENT_GROUP: "{{ pf_wazuh_agent_group | default('') }}"
+    WAZUH_REGISTRATION_PASSWORD: "{{ pf_wazuh_registration_password_b64 | default('') | b64decode }}"
+  no_log: true
+  register: pf_wz_install
+  changed_when: "'WAZUH_INSTALLED' in pf_wz_install.stdout"
+
+- name: "pf_wazuh_agent | ship extra JSON logs and start the service"
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      set -euo pipefail
+      CONF=/var/ossec/etc/ossec.conf
+      CHANGED=0
+      for LOG in {{ pf_wazuh_json_logs | default([]) | map('quote') | join(' ') }}; do
+        grep -qF "<location>$LOG</location>" "$CONF" && continue
+        printf '\n<ossec_config>\n  <localfile>\n    <log_format>json</log_format>\n    <location>%s</location>\n  </localfile>\n</ossec_config>\n' "$LOG" >> "$CONF"
+        CHANGED=1
+      done
+      systemctl daemon-reload
+      systemctl enable wazuh-agent >/dev/null 2>&1
+      if [ "$CHANGED" = 1 ]; then systemctl restart wazuh-agent; else systemctl start wazuh-agent; fi
+      echo "WAZUH_CONFIG changed=$CHANGED"
+  register: pf_wz_conf
+  changed_when: "'changed=1' in pf_wz_conf.stdout"
+
+- name: "pf_wazuh_agent | wait until the agent is connected to the manager"
+  ansible.builtin.shell:
+    executable: /bin/bash
+    cmd: |
+      grep -q "^status='connected'" /var/ossec/var/run/wazuh-agentd.state 2>/dev/null && { echo WAZUH_CONNECTED; exit 0; }
+      tail -n 15 /var/ossec/logs/ossec.log
+      exit 1
+  register: pf_wz_state
+  changed_when: false
+  retries: 12
+  delay: 10
+  until: pf_wz_state.rc == 0

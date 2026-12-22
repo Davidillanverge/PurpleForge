@@ -44,6 +44,7 @@ fi
 
 PROJECT=""
 
+{% include "partials/wazuh-check.sh.j2" %}
 preflight() {
   log "0. Preflight"
   for b in terraform gcloud docker wg openssl curl python3; do need "$b"; done
@@ -69,6 +70,9 @@ preflight() {
 {% endif %}
 {% if telemetry_mde %}
   [ -n "${MDE_WIN_ONBOARDING_PATH:-}" ] && [ -f "$MDE_WIN_ONBOARDING_PATH" ] || die "preflight telemetry: MDE_WIN_ONBOARDING_PATH unset or file not found"
+{% endif %}
+{% if telemetry_wazuh %}
+  check_wazuh_env
 {% endif %}
 {% if bas_caldera %}
   [ -n "${PF_CALDERA_SERVER:-}" ] || die "preflight bas: PF_CALDERA_SERVER unset (configure in Settings -> Integrations -> MITRE Caldera)"
@@ -290,6 +294,7 @@ run_site() {
       ;;
   esac
 {% endif %}
+{% include "partials/wazuh-telemetry.sh.j2" %}
 {% if bas_caldera %}
   [ -n "${PF_CALDERA_SERVER:-}" ] || die "bas: PF_CALDERA_SERVER unset"
   [ -n "${PF_CALDERA_GROUP:-}" ] || die "bas: PF_CALDERA_GROUP unset"

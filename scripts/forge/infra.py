@@ -150,6 +150,15 @@ def _machine_payloads(
     return windows, linux
 
 
+def wazuh_enabled(profile: DeploymentProfile) -> bool:
+    """Wazuh has its own ``xdr`` slot (coexists with Elastic/MDE); ``edr``/``siem`` are accepted too."""
+    tel = profile.telemetry or {}
+    return any(
+        isinstance(tel.get(k), dict) and tel[k].get("provider") == "wazuh" and tel[k].get("enabled", True)
+        for k in ("xdr", "edr", "siem")
+    )
+
+
 def _zeek_enabled(profile: DeploymentProfile) -> bool:
     tel = profile.telemetry or {}
     net = tel.get("network") if isinstance(tel.get("network"), dict) else {}
@@ -271,6 +280,7 @@ def render_lifecycle_scripts(
         "telemetry_elastic": telemetry_elastic,
         "telemetry_warp": swg.get("provider") == "cloudflare" and swg.get("enabled", True),
         "telemetry_mde": edr_tel.get("provider") == "microsoft-defender" and edr_tel.get("enabled", True),
+        "telemetry_wazuh": wazuh_enabled(profile),
         "telemetry_zeek": _zeek_enabled(profile),
         "telemetry_suricata": _suricata_enabled(profile),
         "bas_caldera": caldera is not None and caldera.get("enabled", True),

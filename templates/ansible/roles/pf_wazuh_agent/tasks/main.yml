@@ -1,0 +1,35 @@
+---
+# PurpleForge DETECT agent: Wazuh agent (telemetry.xdr), Windows + Linux.
+# Installs the agent and enrolls it with the OPERATOR's Wazuh manager; rules, groups
+# and centralized configuration (agent.conf) stay on the manager.
+#
+# Deploy-time extra-vars (never in the spec, not seed-derived):
+#   pf_wazuh_manager                     (required)  manager address, no scheme (TCP 1514 + 1515)
+#   pf_wazuh_agent_version               (required)  X.Y.Z, not newer than the manager
+#   pf_wazuh_agent_group                 (optional)  must already exist on the manager
+#   pf_wazuh_registration_password_b64   (optional)  base64 of the authd password
+# Caller vars:
+#   pf_lab_name            agent name prefix: names are unique per manager, "dc01" is not
+#   pf_wazuh_json_logs     extra JSON logs to ship (Suricata/Zeek sensors)
+- name: "pf_wazuh_agent | require the manager inputs (deploy-time env)"
+  ansible.builtin.assert:
+    that:
+      - pf_wazuh_manager | default('') | length > 0
+      - pf_wazuh_agent_version | default('') is match('^[0-9]+\.[0-9]+\.[0-9]+$')
+    fail_msg: "Wazuh agent needs PF_WAZUH_MANAGER and PF_WAZUH_AGENT_VERSION (X.Y.Z) at deploy time."
+
+- name: "pf_wazuh_agent | resolve agent name and package location"
+  ansible.builtin.set_fact:
+    pf_wazuh_agent_name: "{{ (pf_lab_name ~ '-' if pf_lab_name | default('') else '') ~ inventory_hostname }}"
+    pf_wazuh_repo: "https://packages.wazuh.com/{{ pf_wazuh_agent_version.split('.')[0] }}.x"
+
+- name: "pf_wazuh_agent | Windows"
+  ansible.builtin.include_tasks: windows.yml
+  when: pf_os_family == 'windows'
+
+- name: "pf_wazuh_agent | Linux"
+  ansible.builtin.include_tasks:
+    file: linux.yml
+    apply:
+      become: true
+  when: pf_os_family == 'linux'

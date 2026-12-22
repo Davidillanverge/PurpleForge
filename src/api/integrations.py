@@ -1,5 +1,5 @@
 """Deploy-time integrations configurable from the UI (AWS, Azure, Proxmox, Elastic,
-Cloudflare, Defender for Endpoint, Caldera...).
+Wazuh, Cloudflare, Defender for Endpoint, Caldera...).
 
 Each field IS the env var the generated scripts already read (deploy.sh & co., see the
 runbooks) — nothing in forge changes: the service only decides what env the deploy
@@ -210,6 +210,21 @@ async def check_elastic(env: Mapping[str, str]) -> CheckResult:
     return CheckResult(ok, f"Fleet Server: HTTP {r.status_code}, status {status} (token is validated on enroll)")
 
 
+async def check_wazuh(env: Mapping[str, str]) -> CheckResult:
+    if err := _req(env, "PF_WAZUH_MANAGER", "PF_WAZUH_AGENT_VERSION"):
+        return CheckResult(False, err)
+    host = env["PF_WAZUH_MANAGER"].strip()
+    if "/" in host:
+        return CheckResult(False, "PF_WAZUH_MANAGER must be a host or IP, without scheme or path")
+    for port, purpose in ((1515, "enrollment"), (1514, "events")):
+        try:
+            _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), CHECK_TIMEOUT)
+        except (OSError, TimeoutError) as exc:
+            return CheckResult(False, f"{host}:{port}/tcp ({purpose}) unreachable: {type(exc).__name__}: {exc}"[:400])
+        writer.close()
+    return CheckResult(True, f"Wazuh manager {host}: 1514/tcp and 1515/tcp reachable (password is validated on enroll)")
+
+
 async def check_cloudflare(env: Mapping[str, str]) -> CheckResult:
     if err := _req(env, "PF_CLOUDFLARE_TEAM", "PF_CLOUDFLARE_ENROLL_CLIENT_ID", "PF_CLOUDFLARE_ENROLL_CLIENT_SECRET"):
         return CheckResult(False, err)
@@ -239,6 +254,8 @@ async def check_mde(env: Mapping[str, str]) -> CheckResult:
 async def check_zeek(env: Mapping[str, str]) -> CheckResult:
     if not _true(env.get("PF_ZEEK_ENABLED")):
         return CheckResult(False, "PF_ZEEK_ENABLED is off — enable it to deploy the Zeek NSM sensor")
+    if _true(env.get("PF_ZEEK_WAZUH_FORWARD")) and (err := _req(env, "PF_WAZUH_MANAGER", "PF_WAZUH_AGENT_VERSION")):
+        return CheckResult(False, f"Wazuh forwarding enabled, but {err} (configure the Wazuh integration)")
     if _true(env.get("PF_ZEEK_ELASTIC_FORWARD")):
         url = env.get("PF_FLEET_URL", "").strip()
         tok = (env.get("PF_ZEEK_ELASTIC_ENROLLMENT_TOKEN") or env.get("PF_FLEET_ENROLLMENT_TOKEN") or "").strip()
@@ -254,6 +271,8 @@ async def check_zeek(env: Mapping[str, str]) -> CheckResult:
 async def check_suricata(env: Mapping[str, str]) -> CheckResult:
     if not _true(env.get("PF_SURICATA_ENABLED")):
         return CheckResult(False, "PF_SURICATA_ENABLED is off — enable it to deploy the Suricata IDS/NSM sensor")
+    if _true(env.get("PF_SURICATA_WAZUH_FORWARD")) and (err := _req(env, "PF_WAZUH_MANAGER", "PF_WAZUH_AGENT_VERSION")):
+        return CheckResult(False, f"Wazuh forwarding enabled, but {err} (configure the Wazuh integration)")
     if _true(env.get("PF_SURICATA_ELASTIC_FORWARD")):
         url = env.get("PF_FLEET_URL", "").strip()
         tok = (env.get("PF_SURICATA_ELASTIC_ENROLLMENT_TOKEN") or env.get("PF_FLEET_ENROLLMENT_TOKEN") or "").strip()
@@ -408,6 +427,20 @@ INTEGRATIONS: tuple[Integration, ...] = (
         test=check_elastic,
     ),
     Integration(
+        "wazuh",
+        "Wazuh",
+        "detect",
+        "telemetry.xdr: wazuh — Wazuh agent on every Windows and Linux host, enrolled with your own manager.",
+        (
+            Field("PF_WAZUH_MANAGER", "manager address", placeholder="wazuh.example (reachable from the lab)"),
+            Field("PF_WAZUH_AGENT_VERSION", "agent version", placeholder="4.14.12", help="not newer than the manager"),
+            Field("PF_WAZUH_REGISTRATION_PASSWORD", "enrollment password", secret=True, help="only if authd uses one"),
+            Field("PF_WAZUH_AGENT_GROUP", "agent group", placeholder="default", help="must already exist"),
+        ),
+        runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
+        test=check_wazuh,
+    ),
+    Integration(
         "cloudflare",
         "Cloudflare WARP",
         "detect",
@@ -445,7 +478,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "detect",
         "telemetry.network: zeek — passive network sensor on the bastion with native cloud traffic mirroring "
         "(GCP Packet Mirroring, AWS VPC Traffic Mirroring, Proxmox SPAN, Azure inter-segment routing). "
-        "Produces JSON logs (/opt/zeek/logs/current/) and optionally ships them to Elastic Fleet.",
+        "Produces JSON logs (/opt/zeek/logs/current/) and optionally ships them to Elastic Fleet or Wazuh.",
         (
             Field(
                 "PF_ZEEK_ENABLED",
@@ -465,6 +498,12 @@ INTEGRATIONS: tuple[Integration, ...] = (
                 secret=True,
                 help="optional dedicated Fleet policy token for the Zeek sensor; defaults to PF_FLEET_ENROLLMENT_TOKEN",
             ),
+            Field(
+                "PF_ZEEK_WAZUH_FORWARD",
+                "forward Zeek JSON logs to Wazuh",
+                kind="bool",
+                help="install a Wazuh agent on the sensor (uses the Wazuh integration)",
+            ),
         ),
         runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",
         test=check_zeek,
@@ -475,7 +514,7 @@ INTEGRATIONS: tuple[Integration, ...] = (
         "detect",
         "telemetry.ids: suricata — passive network IDS/NSM sensor on the bastion with native cloud traffic mirroring "
         "(GCP Packet Mirroring, AWS VPC Traffic Mirroring, Proxmox SPAN, Azure inter-segment routing). "
-        "Produces EVE JSON alerts & protocol logs (/var/log/suricata/eve.json) with ET Open rules and optionally ships them to Elastic Fleet.",
+        "Produces EVE JSON alerts & protocol logs (/var/log/suricata/eve.json) with ET Open rules and optionally ships them to Elastic Fleet or Wazuh.",
         (
             Field(
                 "PF_SURICATA_ENABLED",
@@ -494,6 +533,12 @@ INTEGRATIONS: tuple[Integration, ...] = (
                 "Suricata Fleet enrollment token (optional)",
                 secret=True,
                 help="optional dedicated Fleet policy token for the Suricata sensor; defaults to PF_FLEET_ENROLLMENT_TOKEN",
+            ),
+            Field(
+                "PF_SURICATA_WAZUH_FORWARD",
+                "forward EVE JSON logs to Wazuh",
+                kind="bool",
+                help="install a Wazuh agent on the sensor (uses the Wazuh integration)",
             ),
         ),
         runbook="docs/runbooks/TELEMETRY-DEPLOY-RUNBOOK.md",

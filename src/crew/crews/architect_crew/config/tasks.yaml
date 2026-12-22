@@ -19,7 +19,7 @@ validate_design_compatibility:
     4. Verify platform-topology hygiene in InfraDesign: ensure no redundant WireGuard bastion /
        jumpbox VM is declared (PurpleForge provisions the WireGuard bastion automatically at
        `<management_cidr>.10`, so no lab machine may use that IP), and no standalone VMs are
-       declared for platform-managed telemetry/BAS backends (Elastic/Kibana/Fleet, Caldera, Zeek, Suricata).
+       declared for platform-managed telemetry/BAS backends (Elastic/Kibana/Fleet, Wazuh, Caldera, Zeek, Suricata).
        If any are present, report them in `conflicts` or `required_defense_adjustments` so
        `spec_creator` omits them.
     5. Return a structured `DesignValidationReport` with `compatible: true/false`, any
@@ -110,7 +110,7 @@ create_lab_specification:
         baseline: baseline-controls
         apply_to: all
         controls: {{ laps: true, smb_signing: enable, ldap_signing: enable }}
-      edr: []                       # ONLY host-local products (defender-av, sysmon); Elastic/MDE/Caldera come from the deploy profile, NOT here
+      edr: []                       # ONLY host-local products (defender-av, sysmon); Elastic/Wazuh/MDE/Caldera come from the deploy profile, NOT here
     vulnerabilities:
       - id: vuln-1
         name: "..."
@@ -181,23 +181,23 @@ create_lab_specification:
        `vulnerabilities: []` and `attack_chains: []`. Omit `active_directory` unless the
        InfraDesign explicitly includes domain controllers. Do NOT invent services, artifacts,
        or custom_configs for tools that the deployment profile already provisions (Elastic,
-       Caldera, MDE, WireGuard are deployed by the platform from profile settings, not from
+       Wazuh, Caldera, MDE, WireGuard are deployed by the platform from profile settings, not from
        the spec).
     10. **`defense.edr` vs platform telemetry**: The `defense.edr` list is ONLY for
        host-local security products baked into the spec (e.g. `defender-av`, `sysmon`).
        Use short machine-readable slugs for `product` — NEVER human-readable names like
        "Microsoft Defender for Endpoint" or "Elastic Security".
-       Elastic Agent, MDE telemetry, Caldera agent, and Cloudflare WARP are provisioned
+       Elastic Agent, Wazuh agent, MDE telemetry, Caldera agent, and Cloudflare WARP are provisioned
        automatically by the platform from deployment-profile settings — do NOT add them
-       to `defense.edr`. If the lab request mentions Elastic or Caldera, those belong in
+       to `defense.edr`. If the lab request mentions Elastic, Wazuh or Caldera, those belong in
        the deployment profile, not in the spec's `defense` section.
     11. NEVER declare a WireGuard bastion / jumpbox VM in `machines[]` and NEVER assign `.10` of
        the management subnet (e.g. `10.42.0.10` for `10.42.0.0/24`) to any machine — PurpleForge
        provisions the WireGuard bastion automatically at `<management_cidr>.10`, so declaring
        one or using that IP causes an IP collision at deploy time.
     12. NEVER declare standalone VMs, `machines[].services`, or `artifacts` for Elasticsearch,
-       Kibana, Fleet, Logstash, Caldera, Zeek, or Suricata (nor open ports 9200/9300/5601/8888 in
-       `routing_rules`). Elastic/Caldera servers are operator-run outside the lab, and Zeek NSM /
+       Kibana, Fleet, Logstash, Wazuh, Caldera, Zeek, or Suricata (nor open ports 9200/9300/5601/8888 in
+       `routing_rules`). Elastic/Wazuh/Caldera servers are operator-run outside the lab, and Zeek NSM /
        Suricata IDS run automatically on the WireGuard bastion from the deployment profile.
   expected_output: >
     A structured SpecCreationResult with `lab_id`, `spec_path`, `resolved_inconsistencies`,

@@ -94,6 +94,7 @@ pf_load_env() {
   fi
 }
 
+{% include "partials/wazuh-check.sh.j2" %}
 preflight() {
   log "0. Preflight"
   for b in terraform wg openssl curl python3 docker ssh; do need "$b"; done
@@ -114,6 +115,9 @@ preflight() {
 {% endif %}
 {% if telemetry_mde %}
   [ -n "${MDE_WIN_ONBOARDING_PATH:-}" ] && [ -f "$MDE_WIN_ONBOARDING_PATH" ] || die "preflight telemetry: MDE_WIN_ONBOARDING_PATH unset or file not found"
+{% endif %}
+{% if telemetry_wazuh %}
+  check_wazuh_env
 {% endif %}
 {% if bas_caldera %}
   [ -n "${PF_CALDERA_SERVER:-}" ] || die "preflight bas: PF_CALDERA_SERVER unset (configure in Settings -> Integrations -> MITRE Caldera)"
@@ -388,6 +392,7 @@ run_site() {
       ;;
   esac
 {% endif %}
+{% include "partials/wazuh-telemetry.sh.j2" %}
 {% if bas_caldera %}
   # BAS (adversary emulation) — MITRE Caldera sandcat beacon. The Caldera server is
   # operator-run: a cloud server (agents reach it via bastion egress) or a local

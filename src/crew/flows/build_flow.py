@@ -613,11 +613,7 @@ class BuildLabFlow(Flow[BuildFlowState]):
         self.state.vuln_result = res.model_dump(mode="json")
 
     def _sync_profile_telemetry_and_bas(self, spec_file: Path) -> None:
-        """Declaratively derive telemetry/BAS from the user request + spec.
-
-        Rebuilds ``telemetry`` and ``bas`` from scratch each time so stale
-        entries from earlier runs or checkpoints don't persist.
-        """
+        """Telemetry/BAS = what the profile already enables (UI checkboxes) + what the request or spec mentions."""
         corpus_parts = [self._request or ""]
         try:
             raw_spec = spec_file.read_text(encoding="utf-8")
@@ -642,13 +638,28 @@ class BuildLabFlow(Flow[BuildFlowState]):
         tel: dict[str, Any] = {}
         bas: dict[str, Any] = {}
 
-        if "elastic" in text or "fleet" in text:
-            tel["siem"] = {"provider": "elastic", "enabled": True}
-        if "defender for endpoint" in text or "microsoft-defender" in text or " mde" in text:
-            tel["edr"] = {"provider": "microsoft-defender", "enabled": True}
-        if "cloudflare warp" in text or "warp" in text:
-            tel["swg"] = {"provider": "cloudflare", "enabled": True}
         existing_tel = self._profile.telemetry if isinstance(self._profile.telemetry, dict) else {}
+        existing_bas = self._profile.bas if isinstance(self._profile.bas, dict) else {}
+
+        def already(slot: str, provider: str) -> bool:
+            cfg = existing_tel.get(slot)
+            return isinstance(cfg, dict) and cfg.get("provider") == provider and bool(cfg.get("enabled", True))
+
+        if already("edr", "elastic"):
+            tel["edr"] = {"provider": "elastic", "enabled": True}
+        if already("siem", "elastic") or "elastic" in text or "fleet" in text:
+            tel["siem"] = {"provider": "elastic", "enabled": True}
+        if (
+            already("edr", "microsoft-defender")
+            or "defender for endpoint" in text
+            or "microsoft-defender" in text
+            or " mde" in text
+        ):
+            tel["edr"] = {"provider": "microsoft-defender", "enabled": True}
+        if already("swg", "cloudflare") or "warp" in text:
+            tel["swg"] = {"provider": "cloudflare", "enabled": True}
+        if already("xdr", "wazuh") or "wazuh" in text:
+            tel["xdr"] = {"provider": "wazuh", "enabled": True}
         existing_net = existing_tel.get("network") if isinstance(existing_tel.get("network"), dict) else {}
         existing_ids = existing_tel.get("ids") if isinstance(existing_tel.get("ids"), dict) else {}
         zeek_already = existing_net.get("provider") == "zeek" and bool(existing_net.get("enabled", True))
@@ -665,7 +676,9 @@ class BuildLabFlow(Flow[BuildFlowState]):
         ) and "suricata" not in text
         if zeek_already or zeek_env or "zeek" in text or generic_net_tel:
             tel["network"] = {"provider": "zeek", "enabled": True}
-        if "caldera" in text or "sandcat" in text:
+        caldera = existing_bas.get("caldera")
+        caldera_already = isinstance(caldera, dict) and bool(caldera.get("enabled", True))
+        if caldera_already or "caldera" in text or "sandcat" in text:
             bas["caldera"] = {"enabled": True}
 
         self._profile = self._profile.model_copy(update={"telemetry": tel or None, "bas": bas or None})

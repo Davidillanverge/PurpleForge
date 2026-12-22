@@ -5,7 +5,7 @@
   Fleet policy + Elastic Defend/winlog integrations + detection rules; Cloudflare
   Zero Trust org + Gateway + split-tunnel) are operator-configured; this harness
   only lands the agents. Backend credentials are deploy-time extra-vars
-  (PF_FLEET_URL / PF_FLEET_ENROLLMENT_TOKEN / PF_ELASTIC_AGENT_VERSION;
+  (PF_FLEET_URL / PF_FLEET_ENROLLMENT_TOKEN / PF_ELASTIC_AGENT_VERSION; PF_WAZUH_*;
   PF_CLOUDFLARE_TEAM / PF_CLOUDFLARE_ENROLL_CLIENT_ID / _SECRET), never in the spec
   (not seed-derived — the one deliberate exception to account-independence).
 
@@ -60,11 +60,28 @@
         - ansible.builtin.debug:
             msg: "PF-TELEMETRY-FAILED mde on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
 {% endif %}
+{% if wazuh_hosts %}
+- name: "PurpleForge | telemetry | wazuh-agent ({{ wazuh_hosts | length }} host(s))"
+  hosts: {{ wazuh_hosts | join(':') }}
+  gather_facts: false
+  vars:
+    pf_lab_name: "{{ lab_name }}"
+  tasks:
+    - name: "wazuh-agent | provision"
+      block:
+        - ansible.builtin.include_role:
+            name: pf_wazuh_agent
+      rescue:
+        - ansible.builtin.debug:
+            msg: "PF-TELEMETRY-FAILED wazuh-agent on {{ '{{' }} inventory_hostname {{ '}}' }} — see error above; other layers/hosts continue."
+{% endif %}
 {% if zeek_hosts %}
 - name: "PurpleForge | telemetry | zeek NSM ({{ zeek_hosts | length }} sensor group(s))"
   hosts: {{ zeek_hosts | join(':') }}
   become: true
   gather_facts: false
+  vars:
+    pf_lab_name: "{{ lab_name }}"
   tasks:
     - name: "zeek | provision"
       block:
@@ -79,6 +96,8 @@
   hosts: {{ suricata_hosts | join(':') }}
   become: true
   gather_facts: false
+  vars:
+    pf_lab_name: "{{ lab_name }}"
   tasks:
     - name: "suricata | provision"
       block:

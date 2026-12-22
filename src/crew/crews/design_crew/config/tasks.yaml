@@ -27,8 +27,8 @@ design_infrastructure:
       provisions the WireGuard bastion automatically at `.10` of the management
       subnet (e.g. `10.42.0.10`), so never assign that IP to any lab machine.
     - Do NOT include standalone VMs for platform-managed telemetry/BAS services
-      (Elastic/Kibana/Fleet, Caldera, Zeek, Suricata): Zeek NSM and Suricata IDS
-      run automatically on the WireGuard bastion when enabled, and Elastic/Caldera
+      (Elastic/Kibana/Fleet, Wazuh, Caldera, Zeek, Suricata): Zeek NSM and Suricata IDS
+      run automatically on the WireGuard bastion when enabled, and Elastic/Wazuh/Caldera
       servers are operator-run outside the lab (only their agents are installed
       from the deployment profile).
   expected_output: >

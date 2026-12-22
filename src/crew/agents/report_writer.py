@@ -385,7 +385,7 @@ def _render_lab_guide_markdown(
         for k, v in sorted(tel.items()):
             lines.append(f"- **{k.upper()}**: `{json.dumps(v)}`")
     else:
-        lines.append("- **External telemetry (Elastic SIEM / MDE / Cloudflare WARP / Zeek / Suricata)**: *Not enabled in `deployment-profile.json`.*")
+        lines.append("- **External telemetry (Elastic SIEM / Wazuh / MDE / Cloudflare WARP / Zeek / Suricata)**: *Not enabled in `deployment-profile.json`.*")
     lines.append("- **Native Windows auditing (`pf_controls`)**: enabled for `Logon/Logoff` (4624/4625/4769), `Account Management` (4720/4728/4738), `Policy Change` (4719), and `Process Creation` (4688) events.")
     if parsed:
         mitres = sorted({t for v in parsed.spec.vulnerabilities for t in v.mitre_attack})

@@ -122,9 +122,17 @@
   register: pf_zeek_elastic
   changed_when: "'ELASTIC_AGENT_ENROLLED' in pf_zeek_elastic.stdout"
 
+- name: "pf_zeek | ship logs through a Wazuh agent (optional)"
+  when: pf_zeek_wazuh_forward | default(false) | bool
+  ansible.builtin.include_role:
+    name: pf_wazuh_agent
+  vars:
+    pf_wazuh_json_logs: ["/opt/zeek/logs/current/*.log"]
+
 - name: "pf_zeek | record sensor state"
   ansible.builtin.debug:
     msg: >-
       Zeek NSM active on {{ inventory_hostname }} ({{ pf_zeek_cfg.stdout | trim }}).
       JSON logs: /opt/zeek/logs/current/*.log.
       Elastic Fleet forwarding: {{ 'ENABLED' if (pf_zeek_elastic_forward | default(false) | bool) else 'local-only' }}.
+      Wazuh forwarding: {{ 'ENABLED' if (pf_zeek_wazuh_forward | default(false) | bool) else 'off' }}.

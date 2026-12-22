@@ -343,3 +343,40 @@ async def test_lab_create_ui_shows_suricata_checkbox(ui):
     assert 'name="enable_zeek"' in page
     assert 'name="enable_suricata"' in page
     assert "Suricata (Network IDS)" in page
+
+
+async def test_wazuh_check_and_storage(client, monkeypatch):
+    assert "PF_WAZUH_MANAGER" in (await integrations.check_wazuh({})).message
+    env = {"PF_WAZUH_MANAGER": "wz.example", "PF_WAZUH_AGENT_VERSION": "4.14.12"}
+    assert not (await integrations.check_wazuh({**env, "PF_WAZUH_MANAGER": "https://wz.example"})).ok
+
+    ports = []
+
+    class Writer:
+        def close(self):
+            pass
+
+    async def connect(host, port):
+        ports.append(port)
+        if port == closed:
+            raise ConnectionRefusedError("refused")
+        return None, Writer()
+
+    monkeypatch.setattr(integrations.asyncio, "open_connection", connect)
+    closed = None
+    assert (await integrations.check_wazuh(env)).ok and ports == [1515, 1514]
+    closed = 1514
+    res = await integrations.check_wazuh(env)
+    assert not res.ok and "1514" in res.message
+
+    fwd = {"PF_SURICATA_ENABLED": "true", "PF_SURICATA_WAZUH_FORWARD": "true"}
+    assert not (await integrations.check_suricata(fwd)).ok
+    assert (await integrations.check_suricata({**fwd, **env})).ok
+
+    await _save(client.app, "wazuh", values=env, secrets={"PF_WAZUH_REGISTRATION_PASSWORD": "s3cret"})
+    overlay = await _overlay(client.app)
+    assert overlay["PF_WAZUH_MANAGER"] == "wz.example" and overlay["PF_WAZUH_REGISTRATION_PASSWORD"] == "s3cret"
+
+
+async def test_lab_create_ui_shows_wazuh_checkbox(ui):
+    assert 'name="enable_wazuh"' in (await ui.get("/labs/new")).text

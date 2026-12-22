@@ -1,0 +1,8 @@
+{% if telemetry_wazuh or telemetry_suricata or telemetry_zeek %}
+check_wazuh_env() {
+  [[ "${PF_WAZUH_MANAGER:-}" =~ ^[A-Za-z0-9._:-]+$ ]] || die "telemetry: PF_WAZUH_MANAGER unset or invalid (host or IP without scheme; Settings -> Integrations -> Wazuh)"
+  [[ "${PF_WAZUH_AGENT_VERSION:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "telemetry: PF_WAZUH_AGENT_VERSION unset or not X.Y.Z (must not be newer than your manager)"
+  [[ "${PF_WAZUH_AGENT_GROUP:-}" =~ ^[A-Za-z0-9._,-]*$ ]] || die "telemetry: PF_WAZUH_AGENT_GROUP has invalid characters"
+}
+
+{% endif %}
