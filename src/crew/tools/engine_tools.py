@@ -334,7 +334,7 @@ class PFHotChangeTool(BaseTool):
                 "step_count": len(typed_steps),
                 "run_hint": (
                     f"docker exec pf-ansible ansible-playbook "
-                    f"-i /repo/generated/{parsed.spec.metadata.id}/ansible/inventory.ini "
+                    f"-i /repo/generated/{parsed.spec.metadata.id}/ansible/inventory/hosts.yml "
                     f"/repo/{rel_apply}"
                 ),
             },
