@@ -22,7 +22,7 @@ from api import attachments, integrations, services
 from api.auth import CSRF_COOKIE, Principal, authenticate, end_session, start_session, user_for_token
 from api.deps import ForgeJobsDep, RunnerDep, SessionDep, SettingsDep
 from api.forge_jobs import ACTIONS as FORGE_ACTIONS
-from api.forge_jobs import available_actions
+from api.forge_jobs import ForgeActionError, available_actions
 from api.lab_report import load_lab_report
 from api.registry import _resolve_lab_spec
 from api.run_steps import forge_steps
@@ -865,6 +865,42 @@ async def forge_action(
             return flash_response(f"type the lab name ({lab.name}) to confirm teardown")
     run = await jobs.start(principal, lab_id, action)
     return hx_redirect(f"/runs/{run.id}")
+
+
+def _tunnel_fragment(request: Request, principal: Principal, lab_id: uuid.UUID, code: int, output: str) -> HTMLResponse:
+    """Render the tunnel-status partial from a `forge tunnel` exit code + output."""
+    verdict = {0: "up", 3: "down", 4: "other"}.get(code, "error")
+    detail = next(
+        (ln.strip() for ln in reversed(output.splitlines()) if ln.strip().startswith(("UP", "DOWN", "OTHER"))),
+        next((ln.strip() for ln in reversed(output.splitlines()) if ln.strip()), ""),
+    )
+    return render(
+        request,
+        "partials/tunnel_status.html",
+        principal,
+        lab_id=lab_id,
+        tunnel={"verdict": verdict, "detail": detail or "no output"},
+    )
+
+
+@router.get("/ui/labs/{lab_id}/tunnel", response_class=HTMLResponse)
+async def tunnel_status(lab_id: uuid.UUID, request: Request, principal: UIPrincipal, jobs: ForgeJobsDep) -> Response:
+    """Report whether the lab's WireGuard tunnel is up (read-only, no network to the lab)."""
+    try:
+        code, output = await jobs.tunnel(principal, lab_id, bring_up=False)
+    except ForgeActionError as exc:
+        return flash_response(str(exc))
+    return _tunnel_fragment(request, principal, lab_id, code, output)
+
+
+@router.post("/ui/labs/{lab_id}/tunnel/up", response_class=HTMLResponse)
+async def tunnel_up(lab_id: uuid.UUID, request: Request, principal: UIPrincipal, jobs: ForgeJobsDep) -> Response:
+    """Bring the lab's WireGuard tunnel up (local session state; no infrastructure changes)."""
+    try:
+        code, output = await jobs.tunnel(principal, lab_id, bring_up=True)
+    except ForgeActionError as exc:
+        return flash_response(str(exc))
+    return _tunnel_fragment(request, principal, lab_id, code, output)
 
 
 @router.get("/labs/{lab_id}/export")

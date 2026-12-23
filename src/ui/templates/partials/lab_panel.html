@@ -36,6 +36,18 @@
     </div>
     {% endif %}
 
+    {% if st in ("deployed", "validated") %}
+    <div class="rounded border border-term-line p-3">
+      <div class="mb-2 flex items-center gap-2 text-xs uppercase tracking-wider text-term-dim">
+        WireGuard tunnel
+        <span class="normal-case tracking-normal text-term-dim/70">— needed to reach or validate the lab; local session state, no cost</span>
+      </div>
+      <div id="tunnel-status" hx-get="/ui/labs/{{ lab.id }}/tunnel" hx-trigger="load" hx-swap="outerHTML">
+        <span class="text-xs text-term-dim">checking tunnel…</span>
+      </div>
+    </div>
+    {% endif %}
+
     {% if validation and st in ("deployed", "validated") %}
     <div class="pf-validation {{ 'pf-validation-ok' if validation.all_ok else 'pf-validation-ko' }}">
       <div class="pf-validation-head">

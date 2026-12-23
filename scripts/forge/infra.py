@@ -289,7 +289,7 @@ def render_lifecycle_scripts(
     suffix = {"proxmox": "-proxmox", "aws": "-aws", "gcp": "-gcp"}.get(provider, "")
     env = jinja2.Environment(loader=jinja2.FileSystemLoader(str(TEMPLATES_DIR)), keep_trailing_newline=True)
     written: list[Path] = []
-    for name in ("deploy.sh", "start.sh", "stop.sh", "reset.sh", "rollback.sh", "restart.sh", "teardown.sh"):
+    for name in ("deploy.sh", "start.sh", "stop.sh", "reset.sh", "rollback.sh", "restart.sh", "tunnel.sh", "teardown.sh"):
         stem = name[:-3]
         tpl_name = f"{stem}{suffix}.sh.j2"
         if not (TEMPLATES_DIR / tpl_name).exists():

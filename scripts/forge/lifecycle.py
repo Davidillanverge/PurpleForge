@@ -454,6 +454,41 @@ def cmd_restart(args: argparse.Namespace) -> int:
     return _run_power_script(args, "restart.sh", "RESTART {lab} — reboot every VM (unstick a hung machine)")
 
 
+def cmd_tunnel(args: argparse.Namespace) -> int:
+    """Report the WireGuard tunnel (``status``, the default) or bring it up (``--up``).
+
+    Local session state only (the pf-lab interface) — never touches Terraform
+    state or cloud infrastructure. Exit: 0 up (this lab) · 3 down · 4 up for
+    another lab · 1 bring-up failed · 2 no tunnel.sh.
+    """
+    resolved = _resolve_lab_id_and_dir(args)
+    if resolved is None:
+        return 2
+    lab_name, lab_dir, _ = resolved
+    tunnel_sh = lab_dir / "tunnel.sh"
+    if not tunnel_sh.exists():
+        if getattr(args, "if_present", False):
+            # validate's auto-ensure path on a lab generated before tunnel.sh existed:
+            # skip quietly (a down tunnel then surfaces as unable_to_verify, not a false pass).
+            print(
+                f"note: {tunnel_sh} not found — skipping tunnel management "
+                f"(regenerate {lab_name} to manage its tunnel from here).",
+                file=sys.stderr,
+            )
+            return 0
+        print(
+            f"error: {tunnel_sh} not found — run `forge generate {args.spec}` first "
+            "(tunnel.sh is rendered alongside deploy.sh/start.sh).",
+            file=sys.stderr,
+        )
+        return 2
+    mode = "up" if getattr(args, "up", False) else "status"
+    env = dict(os.environ)
+    env["PF_TUNNEL_MODE"] = mode
+    print(f"=== TUNNEL {lab_name} — {mode} ===")
+    return subprocess.run(["bash", str(tunnel_sh), str(lab_dir)], env=env).returncode
+
+
 def cmd_destroy(args: argparse.Namespace) -> int:
     resolved = _resolve_lab_id_and_dir(args)
     if resolved is None:

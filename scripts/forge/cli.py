@@ -6,7 +6,6 @@ import argparse
 import json
 import sys
 from pathlib import Path
-from typing import Any
 
 from .core import GENERATED_DIR, REPO_ROOT, SpecError
 from .export import export_lab, had_downloads, has_live_deployment, retarget_profile
@@ -18,13 +17,13 @@ from .lifecycle import (
     cmd_start,
     cmd_stop,
     cmd_teardown,
+    cmd_tunnel,
 )
 from .models import DeploymentProfile
 from .spec import SpecValidationError, parse_deployment_profile, parse_spec
 from .state import discover_actual_state, reconcile_states, save_actual_state
 from .translator import translate_lab
 from .validation import ValidationExecutor
-
 
 _DEFAULT_REGION: dict[str, str] = {
     "aws": "eu-west-1",
@@ -272,6 +271,17 @@ def build_parser() -> argparse.ArgumentParser:
         p.add_argument("spec")
         p.add_argument("--out-dir", default=None)
         p.set_defaults(func=fn)
+
+    p_tunnel = sub.add_parser("tunnel", help="Report the WireGuard tunnel (default) or bring it up (--up)")
+    p_tunnel.add_argument("spec")
+    p_tunnel.add_argument("--out-dir", default=None)
+    p_tunnel.add_argument("--up", action="store_true", help="bring the tunnel up if it is not already up for this lab")
+    p_tunnel.add_argument(
+        "--if-present",
+        action="store_true",
+        help="skip quietly (exit 0) when the lab has no tunnel.sh (for validate's auto-ensure of older labs)",
+    )
+    p_tunnel.set_defaults(func=cmd_tunnel)
 
     p_destroy = sub.add_parser("destroy", help="Low-level terraform destroy + cost-zero verification")
     p_destroy.add_argument("spec")

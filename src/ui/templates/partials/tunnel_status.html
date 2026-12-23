@@ -1,0 +1,26 @@
+{# WireGuard tunnel status + control for one lab (swapped in by outerHTML).
+   verdict: up | down | other | error. Local session state only — no infra change. #}
+{% set v = tunnel.verdict %}
+<div id="tunnel-status" class="flex flex-wrap items-center gap-2">
+  <span class="badge {{ 'border-green-600/60 text-green-300' if v == 'up'
+                        else ('border-amber-500/60 text-amber-200' if v == 'other'
+                        else ('border-red-600/60 text-red-300' if v == 'down'
+                        else 'border-term-line text-term-dim')) }}"
+        title="{{ tunnel.detail }}">
+    {{ '● tunnel up' if v == 'up'
+       else ('● tunnel: another lab' if v == 'other'
+       else ('○ tunnel down' if v == 'down' else '? tunnel unknown')) }}
+  </span>
+  <span class="text-xs text-term-dim">{{ tunnel.detail }}</span>
+
+  {% if v == 'up' %}
+  <button class="pf-btn-secondary pf-btn-xs" hx-get="/ui/labs/{{ lab_id }}/tunnel"
+          hx-target="#tunnel-status" hx-swap="outerHTML" hx-disabled-elt="this"
+          title="Re-check the tunnel">↻ recheck</button>
+  {% else %}
+  <button class="pf-btn-primary pf-btn-xs" hx-post="/ui/labs/{{ lab_id }}/tunnel/up"
+          hx-target="#tunnel-status" hx-swap="outerHTML" hx-disabled-elt="this"
+          {% if v == 'other' %}hx-confirm="The pf-lab interface is in use by another lab. Bringing this lab's tunnel up will take over that interface (disconnecting the other lab's tunnel). Continue?"{% endif %}
+          title="Bring the WireGuard tunnel up (forge tunnel --up — local, no infrastructure change)">↑ bring up</button>
+  {% endif %}
+</div>

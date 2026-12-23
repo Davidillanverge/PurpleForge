@@ -31,10 +31,10 @@ from typing import Any
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from core.events import EventType
 from api import integrations
 from api.auth import Principal
 from api.forge_ops import resolve_spec
+from core.events import EventType
 from core.outcomes import (
     EventLike,
     Outcome,
@@ -96,7 +96,10 @@ ACTIONS: dict[str, ForgeAction] = {
             allowed_states=frozenset({A.DEPLOYED, A.VALIDATED}),
             running_state=A.VALIDATING,
             orphan_state=A.DEPLOYED,
-            commands=lambda spec: [("validate", [spec])],
+            # auto-ensure the tunnel is up first (local, idempotent; --if-present skips
+            # labs generated before tunnel.sh existed), so validation never probes a lab
+            # over a tunnel that is simply down — the false-negative that reads as failure.
+            commands=lambda spec: [("tunnel", [spec, "--up", "--if-present"]), ("validate", [spec])],
             outcome=lambda ev, _prev, lab_dir, since: validate_outcome(ev, lab_dir, since),
             infra=False,  # read-only probes over the WireGuard tunnel (isolated lab)
             needs=("lab-manifest-v2.json",),
@@ -278,6 +281,43 @@ class ForgeJobs:
         if task is not None:
             await asyncio.gather(task, return_exceptions=True)
 
+    # ------------------------------------------------------------------ tunnel
+    async def tunnel(self, principal: Principal, lab_id: uuid.UUID, *, bring_up: bool) -> tuple[int, str]:
+        """Report (or, with ``bring_up``, bring up) the lab's WireGuard tunnel.
+
+        Local session state only (the pf-lab interface): no AgentRun, no lab-state
+        transition, no cloud infrastructure touched — so it stays orthogonal to the
+        lifecycle state machine. Returns ``(exit_code, output)`` from ``forge tunnel``:
+        0 up (this lab) · 3 down · 4 up for another lab · 1 bring-up failed · 2 no tunnel.sh.
+        """
+        async with transaction(self.sessionmaker) as s:
+            lab = await repo.get_lab(s, principal.tenant, lab_id)
+            if lab.state not in (LabState.DEPLOYED, LabState.VALIDATED):
+                raise ForgeActionError(f"the tunnel control needs a deployed lab (this one is {lab.state.value})")
+            if not lab.spec_path:
+                raise ForgeActionError("lab has no spec_path")
+            resolve_spec(self.repo_root, lab.spec_path, lab.name)  # SpecError → 422
+            spec_path = lab.spec_path
+        overlay = await integrations.load_tenant_env(self.sessionmaker, principal.tenant, self.cipher)
+        env = integrations.apply(scrub_env(os.environ, allow_cloud=True), overlay or {})
+        env["PYTHONPATH"] = forge_pythonpath(env)
+        env["PYTHONUNBUFFERED"] = "1"
+        args = [spec_path, "--up"] if bring_up else [spec_path]
+        proc = await asyncio.create_subprocess_exec(
+            self.python, "-m", "forge", "tunnel", *args,
+            cwd=str(self.repo_root), env=env,
+            stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+            start_new_session=True,
+        )
+        try:
+            out_b, _ = await asyncio.wait_for(proc.communicate(), timeout=240.0 if bring_up else 30.0)
+        except TimeoutError:
+            self._kill(proc)
+            with contextlib.suppress(Exception):
+                await asyncio.wait_for(proc.wait(), timeout=10)
+            return 1, "tunnel operation timed out"
+        return (proc.returncode or 0), _clean(out_b.decode("utf-8", errors="replace"))
+
     # ------------------------------------------------------------------ execution
     async def _execute(
         self,
@@ -376,7 +416,7 @@ class ForgeJobs:
                     break
                 try:
                     line = await asyncio.wait_for(proc.stdout.readline(), timeout=min(remaining, self.flush_seconds))
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     await flush()
                     continue
                 if not line:
