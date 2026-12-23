@@ -122,6 +122,26 @@ pf_ansible() {
   docker exec "${PF_ANSIBLE_ENV[@]}" -w "/repo/$LAB_REL/ansible" pf-ansible "$bin" -f "$PF_ANSIBLE_FORKS" "$@"
 }
 
+# Vulnerability tasks rescue their own errors so one failure doesn't stop the rest;
+# Ansible then exits 0. Keep the output and let pf_config_gate turn it into a failure.
+pf_run_site() {
+  PF_SITE_LOG="${PF_SITE_LOG:-$(mktemp)}"
+  pf_ansible ansible-playbook -i inventory/hosts.yml playbooks/site.yml "$@" | tee "$PF_SITE_LOG"
+  return "${PIPESTATUS[0]}"
+}
+pf_config_gate() {
+  local failed
+  failed="$(grep -o 'PF-CONFIG-FAILED [^{"]* on [A-Za-z0-9._-]*' "$PF_SITE_LOG" | sort -u)"
+  rm -f "$PF_SITE_LOG"; PF_SITE_LOG=""
+  [ -z "$failed" ] && return 0
+  printf '%s\n' "$failed" >&2
+  if [ "${PF_ALLOW_CONFIG_FAILURES:-0}" = "1" ]; then
+    warn "vulnerability tasks failed (listed above) — continuing because PF_ALLOW_CONFIG_FAILURES=1"
+    return 0
+  fi
+  die "vulnerability tasks failed (listed above): the lab is up but incomplete, no clean snapshot taken. Fix and re-deploy, or set PF_ALLOW_CONFIG_FAILURES=1 to accept it"
+}
+
 # ---- Ansible control node (cached image) ----------------------------------------
 # The toolchain (ansible-core 2.12.6 + pywinrm + collections — Python 3.10, what
 # GOAD needs) is installed ONCE and committed to a local image; every later

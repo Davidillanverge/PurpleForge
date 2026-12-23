@@ -12,6 +12,8 @@ monitor_initial_deploy:
        `failure_category: "timeout"`, `failed_phase` set to the last active phase/task, and
        `root_cause` explaining where it timed out so the orchestrator can ask human approval to
        restart the deployment.
+       Exit code 0 is not enough: any `PF-CONFIG-FAILED` line or `rescued=` count above 0 in the output means a
+       vulnerability was NOT configured. Return `deployed_ok: false`, `failure_category: "vulnerability_error"`.
     4. If ANY Terraform or Ansible phase fails (non-timeout), inspect the exact error output and generated
        artifacts in `generated/{lab_id}/` (and `scripts/forge/` if needed) to determine the root cause:
        - `spec_error`: invalid network/segment/IP/OS/AD/machine topology or missing base resource in the spec,
@@ -70,6 +72,12 @@ validate_laboratory:
        - Never mutate infrastructure or leave artifacts behind (read-only verification only).
 
     STRICT SCORING RULES:
+    - If `validation_probe` reports "Lab unreachable", STOP: return its report unchanged with
+      `overall_status: "unable_to_verify"`. A down tunnel says nothing about the vulnerabilities.
+    - Keep the status and summary of every `effect-*` probe exactly as returned: they check that each step
+      really took effect. A vulnerability whose `effect-*` probe failed has `config_status: "failed"`.
+    - A failed chain-level check is not evidence against any single vulnerability: never lower a
+      vulnerability's status because of a probe that does not test that vulnerability.
     - NEVER report `overall_status: "passed"` unless Level 1, Level 2, AND Level 3 checks were
       actually executed with concrete command output confirming every machine, user/password,
       service, and vulnerability works.

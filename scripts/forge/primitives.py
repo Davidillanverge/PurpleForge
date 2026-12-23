@@ -394,7 +394,7 @@ def ps_apply_ad_acl_lines(
             rule_lines.append(
                 f"$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
                 f"[System.DirectoryServices.ActiveDirectoryRights]::{r}, "
-                f"[System.Security.AccessControl.AccessControlType]::{acc}{guid_arg}); $acl.AddAccessRule($rule)"
+                f"[System.Security.AccessControl.AccessControlType]::{acc}{guid_arg}, $inh); $acl.AddAccessRule($rule)"
             )
     return [
         "$sid = $null",
@@ -409,6 +409,8 @@ def ps_apply_ad_acl_lines(
         "}",
         "if (-not $sid) { throw \"Could not resolve SID for principal '$prRaw'\" }",
         *ps_resolve_dn_lines(target_dn),
+        # Rights granted on an OU are meant for the objects inside it.
+        "$inh = [System.DirectoryServices.ActiveDirectorySecurityInheritance]$(if ($targetDn -match '^OU=') { 'All' } else { 'None' })",
         '$acl = Get-Acl ("AD:$targetDn")',
         *rule_lines,
         'Set-Acl -Path ("AD:$targetDn") -AclObject $acl',

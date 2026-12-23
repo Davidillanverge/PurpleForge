@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import shutil
 import socket
+import ssl
 import subprocess
 import time
 from collections.abc import Callable
@@ -18,6 +19,7 @@ from pathlib import Path
 import httpx
 
 from forge.core import WINRM_PORT
+from forge.effects import EFFECT_MISSING, effect_probes
 from forge.models import (
     ParsedSpec,
     ProbeEvidence,
@@ -26,6 +28,11 @@ from forge.models import (
     ValidationReport,
     ValidationStatus,
     VulnerabilityValidationResult,
+)
+
+LAB_UNREACHABLE = (
+    "Lab unreachable: no host answers on its management port, so nothing was verified. "
+    "Bring the WireGuard tunnel up (./start.sh in the lab directory) and validate again."
 )
 
 ProbeRunner = Callable[[ValidationProbeSpec, ParsedSpec, Path], ProbeEvidence]
@@ -54,6 +61,62 @@ def _tcp_connect(host: str, port: int, timeout: float = 3.0) -> tuple[bool, str]
             return True, f"tcp://{host}:{port} reachable"
     except OSError as exc:
         return False, f"tcp://{host}:{port} unreachable ({exc})"
+
+
+def _ldap_endpoint(probe: ValidationProbeSpec, parsed: ParsedSpec) -> tuple[str, str]:
+    """Return ``(server_ip, domain)`` for an LDAP probe.
+
+    Only DCs serve LDAP, so a probe aimed at a member server (e.g. the CA host)
+    is sent to a DC of that machine's own domain.
+    """
+    machines = parsed.spec.machines
+    target = next((m for m in machines if m.id == probe.target), None)
+    ad = parsed.spec.active_directory
+    domain = (
+        probe.params.get("domain")
+        or (target.domain if target else None)
+        or (ad.domains[0].fqdn if ad and ad.domains else "")
+    )
+    server = target
+    if target is not None and target.role != "domain-controller":
+        server = next((m for m in machines if m.role == "domain-controller" and m.domain == domain), target)
+    host = server.id if server else (probe.target or "")
+    return parsed.resolved_ips.get(host, host), domain
+
+
+def _ldap_search(
+    host: str, port: int | None, user: str, password: str, base_dn: str | None, domain_dn: str,
+    ldap_filter: str, attributes: list[str],
+) -> list[str]:
+    """Search over LDAPS, falling back to plain LDAP only when TLS is unavailable.
+
+    DCs that require LDAP signing reject simple binds on 389; DCs without a
+    certificate cannot serve 636. Without an explicit base DN, an empty domain
+    search is retried in the Configuration partition, where AD CS templates live.
+    """
+    import ldap3  # type: ignore[import-untyped]
+    from ldap3.core.exceptions import LDAPSocketOpenError  # type: ignore[import-untyped]
+
+    def search(ldap_port: int, use_ssl: bool) -> list[str]:
+        tls = ldap3.Tls(validate=ssl.CERT_NONE) if use_ssl else None  # isolated lab, self-issued certs
+        srv = ldap3.Server(host, port=ldap_port, use_ssl=use_ssl, tls=tls, get_info=ldap3.DSA, connect_timeout=5)
+        with ldap3.Connection(srv, user=user, password=password, auto_bind=True, receive_timeout=15) as conn:
+            conn.search(base_dn or domain_dn, ldap_filter, attributes=attributes)
+            if not conn.entries and not base_dn:
+                config_nc = (srv.info.other.get("configurationNamingContext") or [None])[0] if srv.info else None
+                if config_nc:
+                    conn.search(config_nc, ldap_filter, attributes=attributes)
+            return [str(e.entry_dn) for e in conn.entries]
+
+    if port is not None:
+        return search(port, port in (636, 3269))
+    try:
+        return search(636, True)
+    except LDAPSocketOpenError as tls_exc:
+        try:
+            return search(389, False)
+        except Exception as exc:
+            raise RuntimeError(f"LDAPS 636: {tls_exc}; LDAP 389: {exc}") from exc
 
 
 def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_dir: Path) -> ProbeEvidence:
@@ -109,7 +172,7 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
         if not target_ip or not probe.ldap_filter:
             return done("unable_to_verify", "ldap_query requires target and ldap_filter")
         try:
-            import ldap3  # type: ignore[import-untyped]
+            import ldap3  # type: ignore[import-untyped]  # noqa: F401
         except ImportError:
             return done("unable_to_verify", "ldap3 library not installed")
         secrets_file = lab_dir / "ansible" / "inventory" / "group_vars" / "all" / "secrets.yml"
@@ -117,20 +180,16 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
             return done("unable_to_verify", f"credentials not found at {secrets_file}")
         creds = json.loads(secrets_file.read_text(encoding="utf-8"))
         pw = creds.get("pf_admin_password") or ""
-        dom = probe.params.get("domain") or (
-            parsed.spec.active_directory.domains[0].fqdn
-            if parsed.spec.active_directory and parsed.spec.active_directory.domains
-            else ""
-        )
-        base_dn = probe.params.get("base_dn") or ",".join(f"DC={p}" for p in dom.split(".") if p)
+        ldap_host, dom = _ldap_endpoint(probe, parsed)
+        domain_dn = ",".join(f"DC={p}" for p in dom.split(".") if p)
         user = probe.params.get("username") or (f"Administrator@{dom}" if dom else "Administrator")
         try:
-            srv = ldap3.Server(target_ip, port=probe.port or 389, connect_timeout=5)
-            with ldap3.Connection(srv, user=user, password=pw, auto_bind=True) as conn:
-                conn.search(base_dn, probe.ldap_filter, attributes=probe.params.get("attributes") or ["cn"])
-                entries = [str(e.entry_dn) for e in conn.entries]
+            entries = _ldap_search(
+                ldap_host, probe.port, user, pw, probe.params.get("base_dn"), domain_dn,
+                probe.ldap_filter, probe.params.get("attributes") or ["cn"],
+            )
         except Exception as exc:
-            return done("failed", f"LDAP query error: {exc}", error=str(exc))
+            return done("unable_to_verify", f"LDAP query error: {exc}", error=str(exc))
         raw_out = "\n".join(entries)
         if probe.expect_non_empty and not entries:
             return done("failed", "LDAP query returned zero entries", raw=raw_out)
@@ -193,7 +252,7 @@ def _default_probe_runner(probe: ValidationProbeSpec, parsed: ParsedSpec, lab_di
                     return done("failed", f"expected output {probe.expect_output_contains!r} not found", raw=out)
                 return done("passed", "winrm_ps check matched", raw=out)
             except Exception as exc:
-                return done("failed", f"winrm_ps HTTPS 5986 error: {exc}", error=str(exc))
+                return done("unable_to_verify", f"winrm_ps HTTPS 5986 error: {exc}", error=str(exc))
         # Fallback to nxc/netexec if pywinrm is not installed
         nxc = shutil.which("nxc") or shutil.which("netexec")
         if not nxc:
@@ -272,7 +331,20 @@ class ValidationExecutor:
     ) -> None:
         self.lab_dir = Path(lab_dir)
         self.parsed = parsed
-        self._run_probe = probe_runner or _default_probe_runner
+        self._probe_runner = probe_runner or _default_probe_runner
+        self._unreachable = False
+
+    def _run_probe(self, probe: ValidationProbeSpec, parsed: ParsedSpec, lab_dir: Path) -> ProbeEvidence:
+        if self._unreachable:
+            return ProbeEvidence(
+                probe_id=probe.id, level=probe.level, target=probe.target, driver=probe.driver,
+                status="unable_to_verify", summary=LAB_UNREACHABLE,
+            )
+        ev = self._probe_runner(probe, parsed, lab_dir)
+        if ev.status == "failed" and EFFECT_MISSING in ev.raw_output:
+            reason = ev.raw_output.split(EFFECT_MISSING + ": ", 1)[-1].splitlines()[0]
+            ev = ev.model_copy(update={"summary": f"step had no effect: {reason}"})
+        return ev
 
     def run(self, *, phase: str = "ad_hoc") -> ValidationReport:
         spec = self.parsed.spec
@@ -308,7 +380,15 @@ class ValidationExecutor:
                             )
                         )
 
-        infra_ev = [self._run_probe(p, self.parsed, self.lab_dir) for p in infra_probes]
+        # No host answering means the tunnel (or the lab) is down, not that the lab is misconfigured.
+        reach = {
+            p.id: self._run_probe(p, self.parsed, self.lab_dir) for p in infra_probes if p.driver == "reachability"
+        }
+        self._unreachable = bool(reach) and all(e.status != "passed" for e in reach.values())
+        infra_ev = [
+            reach[p.id] if p.id in reach and not self._unreachable else self._run_probe(p, self.parsed, self.lab_dir)
+            for p in infra_probes
+        ]
 
         # 2. Configuration & 3. Scenario levels (global + per-vulnerability)
         config_ev = [self._run_probe(p, self.parsed, self.lab_dir) for p in spec.validation_criteria.configuration]
@@ -319,7 +399,7 @@ class ValidationExecutor:
         for v in spec.vulnerabilities:
             v_cfg_ev = [
                 self._run_probe(p.model_copy(update={"level": "configuration"}), self.parsed, self.lab_dir)
-                for p in v.validation.config_checks
+                for p in (*v.validation.config_checks, *effect_probes(self.parsed, v))
             ]
             v_scn_ev = [
                 self._run_probe(p.model_copy(update={"level": "scenario"}), self.parsed, self.lab_dir)
@@ -329,6 +409,8 @@ class ValidationExecutor:
             scenario_ev.extend(v_scn_ev)
 
             cfg_st = aggregate_statuses([e.status for e in v_cfg_ev]) if v_cfg_ev else "unable_to_verify"
+            if any(e.probe_id.startswith("effect-") and e.status == "failed" for e in v_cfg_ev):
+                cfg_st = "failed"  # the step did nothing: no declared probe can make up for that
             scn_st = aggregate_statuses([e.status for e in v_scn_ev]) if v_scn_ev else "unable_to_verify"
             evaluated = ([cfg_st] if v_cfg_ev else []) + ([scn_st] if v_scn_ev else [])
             ov = aggregate_statuses(evaluated) if evaluated else "unable_to_verify"
@@ -365,7 +447,8 @@ class ValidationExecutor:
         passed = sum(1 for e in all_ev if e.status == "passed")
         failed = sum(1 for e in all_ev if e.status == "failed")
         unver = sum(1 for e in all_ev if e.status == "unable_to_verify")
-        summary = f"overall={overall} ({passed}/{len(all_ev)} passed, {failed} failed, {unver} unable_to_verify)"
+        prefix = f"{LAB_UNREACHABLE} " if self._unreachable else ""
+        summary = f"{prefix}overall={overall} ({passed}/{len(all_ev)} passed, {failed} failed, {unver} unable_to_verify)"
 
         report = ValidationReport(
             lab_id=spec.metadata.id,

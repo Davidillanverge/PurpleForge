@@ -104,7 +104,8 @@ class PFSpecSchemaCheckTool(BaseTool):
 
     name: str = "spec_schema_check"
     description: str = (
-        "Check YAML syntax and LabSpecV2 Pydantic field names/types (no static defense or business-rule blocking). "
+        "Check YAML syntax and LabSpecV2 Pydantic field names/types plus design mistakes that would leave a "
+        "vulnerability unexploitable or a probe unable to fail. "
         "Always call this after writing or editing specs/<lab_id>.spec.yml and fix any reported field errors."
     )
     args_schema: type[BaseModel] = SpecValidateInput
@@ -126,6 +127,7 @@ class PFSpecSchemaCheckTool(BaseTool):
             parsed = load_spec_unvalidated(resolved)
         except Exception as exc:  # noqa: BLE001
             return f"SCHEMA_ERROR:\n{format_schema_errors(exc)}"
+        from forge.effects import design_findings
         from forge.primitives import KNOWN_PRIMITIVES
 
         bad_prims: list[str] = []
@@ -138,6 +140,9 @@ class PFSpecSchemaCheckTool(BaseTool):
         if bad_prims:
             avail = ", ".join(sorted(KNOWN_PRIMITIVES))
             return "SCHEMA_ERROR:\n" + "\n".join(bad_prims) + f"\nAvailable primitives: {avail}"
+        findings = design_findings(parsed.spec)
+        if findings:
+            return "SCHEMA_ERROR:\n" + "\n".join(f"- {f}" for f in findings)
         return json.dumps(
             {
                 "schema_ok": True,

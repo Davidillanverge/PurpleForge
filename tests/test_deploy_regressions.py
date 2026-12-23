@@ -233,7 +233,7 @@ def _telemetry_ev(deploy_sh: Path, env: dict[str, str]) -> tuple[int, str]:
     text = deploy_sh.read_text(encoding="utf-8")
     funcs = [
         m.group(0)
-        for name in ("check_wazuh_env", "run_site")
+        for name in ("check_wazuh_env", "pf_run_site", "pf_config_gate", "run_site")
         if (m := re.search(rf"^{name}\(\) \{{\n.*?^\}}$", text, re.S | re.M))
     ]
     script = "\n".join(

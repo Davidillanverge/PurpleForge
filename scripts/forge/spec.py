@@ -18,6 +18,7 @@ from pydantic import ValidationError
 
 from .core import SpecError
 from .defense import reconcile_defense
+from .effects import design_findings
 from .models import (
     DeploymentProfile,
     LabSpecV2,
@@ -248,7 +249,7 @@ def load_spec(source: Path | str | dict[str, Any], *, validate: bool = False) ->
         resolved_ips=resolved_ips,
         dependency_graph={v.id: list(v.depends_on) for v in spec.vulnerabilities},
         reconciliation=recon,
-        warnings=[w.detail for w in recon.warnings],
+        warnings=[*(w.detail for w in recon.warnings), *design_findings(spec, population=True)],
     )
 
 

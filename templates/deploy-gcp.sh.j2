@@ -320,7 +320,7 @@ run_site() {
   while true; do
     local t_att; t_att="$(date +%s)"
     log "6.$((tries+1)) Ansible site.yml — attempt $((tries+1))/$max"
-    if pf_ansible ansible-playbook -i inventory/hosts.yml playbooks/site.yml $TELEMETRY_EV; then
+    if pf_run_site $TELEMETRY_EV; then
       echo "  [$(_pf_ts)] [PHASE Ansible] site.yml completed on attempt $((tries+1))/$max ($(( $(date +%s) - t_site ))s total)"
       break
     fi
@@ -332,6 +332,7 @@ run_site() {
     docker exec pf-ansible true >/dev/null 2>&1 || { warn "pf-ansible container unresponsive — recreating"; ansible_up; }
     sleep 15
   done
+  pf_config_gate
   echo "  provisioning complete"
 }
 
