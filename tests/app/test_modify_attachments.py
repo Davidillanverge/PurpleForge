@@ -96,6 +96,35 @@ async def test_modify_form_stores_files_and_tells_the_agent(ui, repo_root, monke
     assert not list((repo_root / "generated").glob("*/uploads/*/z.txt"))
 
 
+async def test_gc_sweeps_ended_runs_and_stale_orphans(tmp_path):
+    import os
+    import time
+
+    _, [a] = await att.save_attachments(tmp_path, "lab", [up("live.bin", b"x")])
+    _, [b] = await att.save_attachments(tmp_path, "lab", [up("dead.bin", b"x")])
+    _, [c] = await att.save_attachments(tmp_path, "lab", [up("fresh.bin", b"x")])
+    live_batch = (tmp_path / a.path).parent
+    dead_batch = (tmp_path / b.path).parent
+    fresh_batch = (tmp_path / c.path).parent
+    att.link_run(live_batch, "run-live")
+    att.link_run(dead_batch, "run-dead")
+    # an unclaimed-but-fresh batch (no sidecar) is kept; a stale one is swept
+    stale = (tmp_path / "generated" / "lab" / "uploads" / "staleorphan")
+    stale.mkdir()
+    (stale / "x").write_bytes(b"x")
+    old = time.time() - 40 * 60
+    os.utime(stale, (old, old))
+
+    async def is_live(run_id):
+        return run_id == "run-live"
+
+    removed = await att.gc_uploads(tmp_path, "lab", is_live)
+    assert removed == 2
+    assert live_batch.is_dir() and fresh_batch.is_dir()
+    assert not dead_batch.exists() and not stale.exists()
+    assert await att.gc_uploads(tmp_path, "nosuchlab", is_live) == 0
+
+
 def test_copy_file_primitive_compiles_per_os():
     src = "generated/lab/uploads/abc123/tool.exe"
     win = compile_primitive_step("copy_file", {"src": src, "path": "C:\\Tools\\tool.exe"}, label="t", os_family="windows")

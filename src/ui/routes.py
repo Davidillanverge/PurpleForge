@@ -336,11 +336,11 @@ async def start_lab_creation(
     spec_file: UploadFile | None = File(default=None),
 ) -> Response:
     import yaml
+    from forge.models import DeploymentProfile
+    from forge.translator import translate_lab
 
     from api.schemas import LabCreate
     from core.checkpoints import save_build_checkpoint
-    from forge.models import DeploymentProfile
-    from forge.translator import translate_lab
 
     provider = cloud.strip().lower()
     if provider not in ("aws", "azure", "gcp", "proxmox"):
@@ -640,6 +640,7 @@ async def lab_modify_page(
     run: uuid.UUID | None = None,
 ):
     lab = await repo.get_lab(session, principal.tenant, lab_id)
+    await _gc_lab_uploads(session, principal, settings, lab)
     runs = await repo.list_runs(session, principal.tenant, lab_id=lab_id)
     mod_runs = [r for r in runs if r.agent == "lab-manager"]
     selected_run = None
@@ -693,6 +694,7 @@ async def start_lab_modify(
         batch, saved = await attachments.save_attachments(settings.repo_root, lab_dir_name, files or [])
     except attachments.AttachmentError as exc:
         return flash_response(str(exc))
+    await _gc_lab_uploads(session, principal, settings, lab)  # sweep prior cancelled/refused attempts
     note = attachments.describe_attachments(saved)
     try:
         run = await runner.start(
@@ -704,7 +706,30 @@ async def start_lab_modify(
     except BaseException:
         attachments.discard_attachments(batch)
         raise
+    attachments.link_run(batch, run.id)  # tie the batch to its run so it's swept once that run ends
     return hx_redirect(f"/labs/{lab_id}/modify?run={run.id}")
+
+
+async def _gc_lab_uploads(session: Any, principal: Principal, settings: Any, lab: Any) -> None:
+    """Best-effort sweep of a lab's orphaned upload batches (never fails the request)."""
+    if not lab.spec_path:
+        return
+    try:
+        _, lab_dir_name, _ = _resolve_lab_spec(settings.repo_root, lab.spec_path)
+    except Exception:
+        lab_dir_name = lab.name
+
+    async def is_live(run_id: str) -> bool:
+        try:
+            run = await repo.get_run(session, principal.tenant, run_id)
+        except Exception:
+            return False
+        return not run.status.is_terminal
+
+    try:
+        await attachments.gc_uploads(settings.repo_root, lab_dir_name, is_live)
+    except Exception:
+        pass
 
 
 @router.get("/labs/{lab_id}", response_class=HTMLResponse)
