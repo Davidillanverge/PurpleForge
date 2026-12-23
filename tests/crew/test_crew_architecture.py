@@ -21,6 +21,8 @@ from pathlib import Path
 
 import httpx
 import yaml
+from forge.models import DeploymentProfile, MachineSpec, NetworkSegment, NetworkSpec, OSSpec
+from forge.validation import ProbeEvidence, ValidationReport
 
 from core.approvals import ApprovalDecision, ApprovalGate
 from core.events import EventEmitter, EventType
@@ -29,9 +31,9 @@ from crew.crews import ArchitectCrew, DeployCrew, DesignCrew, ValidationCrew
 from crew.flows import BuildLabFlow, OperateLabFlow
 from crew.llm_bridge import CliLLM, build_llm, resolve_run_llms
 from crew.schemas import (
-    CTFDesign,
     ChangePlan,
     ChangeStep,
+    CTFDesign,
     DesignConflict,
     DesignValidationReport,
     ExecutionEvidence,
@@ -58,11 +60,8 @@ from crew.toolsets import (
 from db.crypto import SecretCipher
 from db.models import ProviderConfig
 from db.states import ProviderKind
-from forge.models import DeploymentProfile, LabSpecV2, MachineSpec, NetworkSegment, NetworkSpec, OSSpec
-from forge.validation import ProbeEvidence, ValidationExecutor, ValidationReport
 
 from .test_engine_v2 import sample_hybrid_spec
-
 
 # --------------------------------------------------------------------------- Security Lanes & Primitives Tools
 
@@ -546,6 +545,7 @@ def test_build_flow_deploy_and_validation_confirmation_gates_skip_to_reporting(t
 
 def test_build_flow_repairs_invalid_spec_schema_via_bounded_retry(tmp_path):
     from types import SimpleNamespace
+
     from core.events import EventEmitter
     from crew.callbacks import make_step_callback, make_task_callback
 
@@ -751,6 +751,69 @@ def test_operate_flow_primitive_hot_change_and_revalidation(tmp_path):
     assert flow.state.status == "completed"
     assert flow.state.final_validation["overall_status"] == "passed"
     assert flow.state.report["report_type"] == "configuration_change"
+
+
+def test_deploy_operator_is_told_the_gate_already_approved(tmp_path, monkeypatch):
+    """Regression: the operator refused an APPROVED plan because it never saw the gate's
+    verdict and hunted for an on-disk approval artifact. The flow must hand the decision
+    (approver + 'already approved, do not seek an artifact') to the operator crew."""
+    from types import SimpleNamespace
+
+    import crew.flows.operate_flow as of
+
+    spec_rel = _write_primitive_spec(tmp_path, "citadel-hybrid")
+    lab_dir = tmp_path / "generated" / "citadel-hybrid"
+    lab_dir.mkdir(parents=True, exist_ok=True)
+    (lab_dir / "terraform-outputs.json").write_text(
+        json.dumps({"hosts": {"web01": "10.42.10.10"}}), encoding="utf-8"
+    )
+
+    def fake_manager(ctx):
+        return ChangePlan(
+            plan_id="plan-appr-1",
+            lab_id=ctx["lab_id"],
+            request_summary="Drop a beacon on web01",
+            feasible=True,
+            change_kind="hot_only",
+            steps=[
+                ChangeStep(id="s1", scope="hot_change", target="web01", action="primitive_action",
+                           primitive="create_file", params={"path": "/opt/x", "content": "y\n"}, description="x")
+            ],
+            requires_human_approval=True,
+        )
+
+    captured: dict = {}
+
+    class _FakeOperatorCrew:
+        def kickoff(self, *, inputs):
+            captured.update(inputs)
+            return SimpleNamespace(pydantic=ExecutionEvidence(
+                plan_id="plan-appr-1", lab_id="citadel-hybrid", overall_status="succeeded",
+                step_results=[ExecutionStepResult(step_id="s1", scope="hot_change", action="primitive_action", status="succeeded", exit_code=0)],
+                summary="done"))
+
+    class _FakeDeployCrew:
+        def __init__(self, *a, **k): ...
+        def operator_crew(self): return _FakeOperatorCrew()
+
+    monkeypatch.setattr(of, "DeployCrew", _FakeDeployCrew)
+
+    gate = ApprovalGate(
+        run_id="r1", agent="deploy_operator",
+        approver=lambda _req: ApprovalDecision(approved=True, by="user:david", comment="go"),
+    )
+    flow = OperateLabFlow(
+        tmp_path, spec_rel, mode="modify", change_request="Drop a beacon on web01",
+        probe_runner=lambda p, _parsed, _dir: ProbeEvidence(
+            probe_id=p.id, level=p.level, target=p.target, driver=p.driver, status="passed", summary="ok"),
+        manager_runner=fake_manager, approval_gate=gate,
+    )
+    flow.kickoff()
+
+    assert flow.state.status == "completed"
+    note = captured.get("approval_note", "")
+    assert "user:david" in note and "plan-appr-1" in note
+    assert "already approved" in note.lower() and "artifact" in note.lower()
 
 
 def test_report_writer_never_invents_missing_evidence():

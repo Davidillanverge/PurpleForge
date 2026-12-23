@@ -284,6 +284,14 @@ class OperateLabFlow(Flow[OperateFlowState]):
         plan = ChangePlan.model_validate(self.state.change_plan)
 
         # Enforce fail-closed human approval gate on the ChangePlan before executing!
+        # The human approval gate is enforced HERE, before deploy_operator runs. The
+        # operator never sees the decision unless we tell it, so a safety-tuned model
+        # faced with a plan flagged "requires_human_approval" hunts for a sign-off
+        # record, finds none, and fail-closes. approval_note carries the gate's verdict
+        # into the operator's task so it knows approval already happened.
+        approval_note = (
+            "This ChangePlan does not require human approval; proceed to execute it."
+        )
         if plan.requires_human_approval:
             if self._approval_gate is None:
                 self.state.execution_evidence = ExecutionEvidence(
@@ -338,6 +346,13 @@ class OperateLabFlow(Flow[OperateFlowState]):
                 self.state.status = "refused"
                 self.state.error = decision.comment or "change plan denied"
                 return "report"
+            approval_note = (
+                f"The platform's human approval gate ALREADY APPROVED this ChangePlan "
+                f"(plan_id={plan.plan_id}) — approved by {decision.by}"
+                + (f": {decision.comment}" if decision.comment else "")
+                + ". Do NOT look for any approval file/artifact and do NOT re-request "
+                "approval; proceed to execute the approved steps."
+            )
 
         try:
             if self._operator_runner is not None:
@@ -362,6 +377,7 @@ class OperateLabFlow(Flow[OperateFlowState]):
                             "lab_id": self.state.lab_id,
                             "spec_rel": self._spec_rel,
                             "change_plan_json": plan.model_dump_json(indent=2),
+                            "approval_note": approval_note,
                         }
                     )
                 )

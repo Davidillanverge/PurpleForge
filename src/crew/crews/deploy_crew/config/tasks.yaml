@@ -38,14 +38,24 @@ execute_approved_plan:
   description: >
     Execute the approved `ChangePlan` for `{lab_id}` (`{spec_rel}`):
 
+    Approval status (from the platform's fail-closed human approval gate, enforced
+    BEFORE this task runs): {approval_note}
+
     Approved ChangePlan:
     {change_plan_json}
 
     Rules:
+    - The `requires_human_approval`/`requires_approval` flags in the ChangePlan were
+      ALREADY satisfied by the platform's approval gate (see Approval status above).
+      Do NOT search for, read, or require any approval file/artifact on disk, and do
+      NOT refuse for lack of one — that record lives in the platform, not the repo.
+      Treat an approved plan as cleared to execute.
     - Execute ONLY the steps in the approved ChangePlan; never invent extra operations.
     - For `hot_change` steps with primitives, use `compile_hot_change` to emit the
       incremental Ansible playbook + rollback playbook before running it.
     - For `infra_change` / `teardown` / `deploy`, use `forge` (human approval gate enforced).
+    - If a tool call genuinely fails (non-zero exit, unreachable host, compile error),
+      record it as a failed step with its evidence — that is different from refusing.
     - Return structured `ExecutionEvidence` with per-step statuses, exit codes, and output excerpts.
   expected_output: >
     A structured ExecutionEvidence JSON documenting every executed step, status, rollback,
