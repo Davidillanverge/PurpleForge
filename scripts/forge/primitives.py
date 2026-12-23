@@ -260,37 +260,119 @@ def _compile_add_group_member(p: dict[str, Any], label: str, os_family: str, **_
     return [{"name": f"{label} | add_group_member {group}", "ansible.windows.win_shell": "\n".join(lines)}]
 
 
+# Canonical .NET System.DirectoryServices.ActiveDirectoryRights enum members
+# (lowercase -> exact PascalCase name).
+_VALID_AD_RIGHTS: dict[str, str] = {
+    name.lower(): name
+    for name in (
+        "AccessSystemSecurity",
+        "CreateChild",
+        "Delete",
+        "DeleteChild",
+        "DeleteTree",
+        "ExtendedRight",
+        "GenericAll",
+        "GenericExecute",
+        "GenericRead",
+        "GenericWrite",
+        "ListChildren",
+        "ListObject",
+        "ReadControl",
+        "ReadProperty",
+        "Self",
+        "Synchronize",
+        "WriteDacl",
+        "WriteOwner",
+        "WriteProperty",
+    )
+}
+
+# Specificity order when extracting a valid enum member from an LLM-generated
+# descriptive phrase (e.g. "Write GenericAll on computer objects" -> GenericAll).
+_AD_RIGHT_PRECEDENCE: tuple[str, ...] = (
+    "genericall",
+    "writedacl",
+    "writeowner",
+    "genericwrite",
+    "writeproperty",
+    "extendedright",
+    "self",
+    "createchild",
+    "deletechild",
+    "deletetree",
+    "delete",
+    "genericread",
+    "readproperty",
+    "readcontrol",
+    "genericexecute",
+    "listchildren",
+    "listobject",
+    "accesssystemsecurity",
+    "synchronize",
+)
+
 # Common BloodHound / AD attack-path right names that are NOT .NET
 # System.DirectoryServices.ActiveDirectoryRights enum members -> list of
-# (enum_name, optional_object_type_guid) pairs.
+# (enum_name, optional_object_type_guid) pairs. Keys are compact (lowercase,
+# spaces/hyphens/underscores stripped).
 _AD_RIGHT_ALIASES: dict[str, list[tuple[str, str | None]]] = {
     "writemembers": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
     "addmember": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
     "addmembers": [("WriteProperty", "bf9679c0-0de6-11d0-a285-00aa003049e2")],
     "forcechangepassword": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
     "resetpassword": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
-    "user-force-change-password": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
+    "userforcechangepassword": [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")],
     "allextendedrights": [("ExtendedRight", None)],
     "dcsync": [
         ("ExtendedRight", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2"),
         ("ExtendedRight", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2"),
     ],
-    "ds-replication-get-changes": [("ExtendedRight", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")],
+    "dsreplicationgetchanges": [("ExtendedRight", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")],
     "getchanges": [("ExtendedRight", "1131f6aa-9c07-11d1-f79f-00c04fc2dcd2")],
-    "ds-replication-get-changes-all": [("ExtendedRight", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")],
+    "dsreplicationgetchangesall": [("ExtendedRight", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")],
     "getchangesall": [("ExtendedRight", "1131f6ad-9c07-11d1-f79f-00c04fc2dcd2")],
     "writespn": [("WriteProperty", "f3a64788-5306-11d1-a9c5-0000f80367c1")],
     "writeaccountrestrictions": [("WriteProperty", "3f78c3e5-f79a-46bd-a0b8-9d18116ddc79")],
     "addkeycredentiallink": [("WriteProperty", "5b47d60f-6090-40b2-9f37-2a4de88f3063")],
+    "enroll": [("ExtendedRight", "0e10c968-78fb-11d2-90d4-00c04f79dc55")],
+    "enrollcertificate": [("ExtendedRight", "0e10c968-78fb-11d2-90d4-00c04f79dc55")],
+    "enrollcertificates": [("ExtendedRight", "0e10c968-78fb-11d2-90d4-00c04f79dc55")],
+    "certificateenrollment": [("ExtendedRight", "0e10c968-78fb-11d2-90d4-00c04f79dc55")],
+    "autoenroll": [("ExtendedRight", "a05b8cc2-17bc-4802-a710-e7c15ab866a2")],
+    "autoenrollcertificate": [("ExtendedRight", "a05b8cc2-17bc-4802-a710-e7c15ab866a2")],
+    "autoenrollcertificates": [("ExtendedRight", "a05b8cc2-17bc-4802-a710-e7c15ab866a2")],
+    "managecertificatetemplates": [("GenericWrite", None)],
+    "manageca": [("GenericWrite", None)],
+    "managecertificates": [("GenericWrite", None)],
+    "fullcontrol": [("GenericAll", None)],
+    "writeallproperties": [("WriteProperty", None)],
 }
 
 
 def normalize_ad_right(right: str, guid: str | None = None) -> list[tuple[str, str | None]]:
     """Map BloodHound/friendly AD right aliases to valid .NET ActiveDirectoryRights + GUID."""
-    key = right.strip().lower()
-    if key in _AD_RIGHT_ALIASES:
-        return [(enum_name, guid or alias_guid) for enum_name, alias_guid in _AD_RIGHT_ALIASES[key]]
-    return [(right.strip(), guid)]
+    raw = right.strip()
+    compact = re.sub(r"[\s_-]+", "", raw.lower())
+    if compact in _AD_RIGHT_ALIASES:
+        return [(enum_name, guid or alias_guid) for enum_name, alias_guid in _AD_RIGHT_ALIASES[compact]]
+    if compact in _VALID_AD_RIGHTS:
+        return [(_VALID_AD_RIGHTS[compact], guid)]
+
+    # Descriptive phrases (e.g. "GenericAll on computer objects",
+    # "Write GenericAll on computer objects", "Reset Password on users"):
+    # extract a known enum token or alias rather than emitting invalid PowerShell.
+    tokens = {tok.lower() for tok in re.findall(r"[A-Za-z]+", raw)}
+    for candidate in _AD_RIGHT_PRECEDENCE:
+        if candidate in tokens:
+            return [(_VALID_AD_RIGHTS[candidate], guid)]
+    for alias_key, mapped in _AD_RIGHT_ALIASES.items():
+        if len(alias_key) >= 6 and alias_key in compact:
+            return [(enum_name, guid or alias_guid) for enum_name, alias_guid in mapped]
+
+    raise ValueError(
+        f"Unsupported ActiveDirectoryRights value {right!r}: must be a .NET "
+        f"ActiveDirectoryRights enum member or known BloodHound/AD alias"
+    )
 
 
 def ps_apply_ad_acl_lines(
@@ -321,8 +403,8 @@ def ps_apply_ad_acl_lines(
         "if ($prRaw.Contains($bs)) { try { $sid = ([System.Security.Principal.NTAccount]$prRaw).Translate([System.Security.Principal.SecurityIdentifier]) } catch { $sid = $null } }",
         "if (-not $sid) {",
         "  $prSam = ($prRaw -split [regex]::Escape($bs))[-1]",
-        "  $sidObj = Get-ADObject -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Select-Object -First 1",
-        "  if (-not $sidObj) { try { $gc = \"$((Get-ADForest).RootDomain):3268\"; $sidObj = Get-ADObject -Server $gc -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Select-Object -First 1 } catch { $sidObj = $null } }",
+        "  $sidObj = Get-ADObject -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Where-Object { $_.objectSid } | Select-Object -First 1",
+        "  if (-not $sidObj) { try { $gc = \"$((Get-ADForest).RootDomain):3268\"; $sidObj = Get-ADObject -Server $gc -Filter \"SamAccountName -eq '$prSam' -or Name -eq '$prSam'\" -Properties objectSid -ErrorAction SilentlyContinue | Where-Object { $_.objectSid } | Select-Object -First 1 } catch { $sidObj = $null } }",
         "  if ($sidObj) { $sid = $sidObj.objectSid }",
         "}",
         "if (-not $sid) { throw \"Could not resolve SID for principal '$prRaw'\" }",
@@ -371,9 +453,27 @@ def _compile_configure_trust(p: dict[str, Any], label: str, os_family: str, **_:
     src, tgt = ps_quote(p.get("source_domain", "")), ps_quote(p.get("target_domain", ""))
     twoway = "/twoway" if str(p.get("direction", "bidirectional")) == "bidirectional" else ""
     pw = ps_quote(p.get("trust_password") or "TrustPass#2026!")
+    lines = [
+        "Import-Module ActiveDirectory",
+        "$ErrorActionPreference = 'Stop'",
+        f"$existing = Get-ADTrust -Filter \"Name -eq '{tgt}'\" -ErrorAction SilentlyContinue",
+        "if (-not $existing) {",
+        f"  netdom trust '{src}' /domain:'{tgt}' /add {twoway} /passwordt:'{pw}'",
+        "  if ($LASTEXITCODE -ne 0) { throw \"netdom trust /add failed with exit $LASTEXITCODE\" }",
+        f"  $existing = Get-ADTrust -Filter \"Name -eq '{tgt}'\" -ErrorAction SilentlyContinue",
+        "}",
+    ]
+    if "sid_filtering" in p:
+        quarantine = "yes" if p.get("sid_filtering") else "no"
+        # Intra-forest parent-child trusts already omit SID filtering and reject /quarantine.
+        lines.extend([
+            "if ($existing -and -not $existing.IntraForest) {",
+            f"  netdom trust '{src}' /domain:'{tgt}' /quarantine:{quarantine}",
+            "}",
+        ])
     return [{
         "name": f"{label} | configure_trust {src} <-> {tgt}",
-        "ansible.windows.win_shell": f"netdom trust '{src}' /domain:'{tgt}' /add {twoway} /passwordt:'{pw}'",
+        "ansible.windows.win_shell": "\n".join(lines),
         "no_log": True,
         "vars": {
             "ansible_become": True,
@@ -406,27 +506,104 @@ def _compile_configure_gpo(p: dict[str, Any], label: str, os_family: str, **_: A
 
 def _compile_configure_adcs_template(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
     tpl = ps_quote(p.get("template_name", ""))
+    base_tpl = ps_quote(p.get("base_template") or "User")
     lines = [
         "Import-Module ActiveDirectory",
         "$ErrorActionPreference = 'Stop'",
-        "$cfg = (Get-ADRootDSE).configurationNamingContext",
-        f"$dn = \"CN={tpl},CN=Certificate Templates,CN=Public Key Services,CN=Services,$cfg\"",
+        "$adServer = '{{ dns_domain_ip | default(domain_name | default(\"localhost\")) }}'",
+        "$cfg = (Get-ADRootDSE -Server $adServer).configurationNamingContext",
+        "$tplContainer = \"CN=Certificate Templates,CN=Public Key Services,CN=Services,$cfg\"",
+        f"$dn = \"CN={tpl},$tplContainer\"",
+        "if (-not (Get-ADObject -Server $adServer -Filter \"cn -eq '" + tpl + "'\" -SearchBase $tplContainer -ErrorAction SilentlyContinue)) {",
+        f"  $base = Get-ADObject -Server $adServer -Identity \"CN={base_tpl},$tplContainer\" -Properties *",
+        "  $oidBase = ($base.'msPKI-Cert-Template-OID' -replace '\\.\\d+$', '')",
+        "  $randSuffix = (Get-Random -Minimum 100000 -Maximum 9999999)",
+        "  $attrs = @{",
+        f"    'displayName' = '{tpl}'",
+        "    'flags' = [int]$base.flags",
+        "    'revision' = [int]$base.revision",
+        "    'pKIDefaultKeySpec' = [int]$base.pKIDefaultKeySpec",
+        "    'pKIKeyUsage' = [byte[]]$base.pKIKeyUsage",
+        "    'pKIMaxIssuingDepth' = [int]$base.pKIMaxIssuingDepth",
+        "    'pKIExpirationPeriod' = [byte[]]$base.pKIExpirationPeriod",
+        "    'pKIOverlapPeriod' = [byte[]]$base.pKIOverlapPeriod",
+        "    'msPKI-Cert-Template-OID' = \"$oidBase.$randSuffix\"",
+        "    'msPKI-RA-Signature' = 0",
+        "    'msPKI-Minimal-Key-Size' = [int]($base.'msPKI-Minimal-Key-Size')",
+        "    'msPKI-Template-Schema-Version' = 2",
+        "    'msPKI-Template-Minor-Revision' = 0",
+        "    'msPKI-Certificate-Name-Flag' = [int]($base.'msPKI-Certificate-Name-Flag')",
+        "    'msPKI-Enrollment-Flag' = [int]($base.'msPKI-Enrollment-Flag')",
+        "    'msPKI-Private-Key-Flag' = [int]($base.'msPKI-Private-Key-Flag')",
+        "  }",
+        "  if ($base.pKIExtendedKeyUsage) { $attrs['pKIExtendedKeyUsage'] = @($base.pKIExtendedKeyUsage) }",
+        "  if ($base.'msPKI-Certificate-Application-Policy') { $attrs['msPKI-Certificate-Application-Policy'] = @($base.'msPKI-Certificate-Application-Policy') }",
+        f"  New-ADObject -Server $adServer -Name '{tpl}' -Type pKICertificateTemplate -Path $tplContainer -OtherAttributes $attrs | Out-Null",
+        "}",
     ]
-    if p.get("enrollee_supplies_subject"):
-        lines.append("Set-ADObject -Identity $dn -Replace @{'msPKI-Certificate-Name-Flag'=1}")
+    name_flag = p.get("name_flag")
+    if name_flag is None and p.get("enrollee_supplies_subject"):
+        name_flag = 1
+    if name_flag is not None:
+        lines.append(f"Set-ADObject -Server $adServer -Identity $dn -Replace @{{'msPKI-Certificate-Name-Flag'={int(name_flag)}}}")
+    if p.get("enrollment_flag") is not None:
+        lines.append(f"Set-ADObject -Server $adServer -Identity $dn -Replace @{{'msPKI-Enrollment-Flag'={int(p['enrollment_flag'])}}}")
     if p.get("client_auth_eku", True):
-        lines.append("Set-ADObject -Identity $dn -Replace @{'pKIExtendedKeyUsage'=@('1.3.6.1.5.5.7.3.2')}")
-    if p.get("enroll_principal"):
-        pr = ps_quote(p["enroll_principal"])
         lines.append(
-            f"$sid = (Get-ADObject -Filter \"SamAccountName -eq '{pr}'\" -Properties objectSid).objectSid; "
-            "$acl = Get-Acl (\"AD:$dn\"); "
-            "$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sid, "
-            "[System.DirectoryServices.ActiveDirectoryRights]::ExtendedRight, "
-            "[System.Security.AccessControl.AccessControlType]::Allow, [Guid]'0e10c968-78fb-11d2-90d4-00c04f79dc55'); "
-            "$acl.AddAccessRule($rule); Set-Acl -Path (\"AD:$dn\") -AclObject $acl"
+            "Set-ADObject -Server $adServer -Identity $dn -Replace @{"
+            "'pKIExtendedKeyUsage'=@('1.3.6.1.5.5.7.3.2');"
+            "'msPKI-Certificate-Application-Policy'=@('1.3.6.1.5.5.7.3.2')}"
         )
-    return [{"name": f"{label} | configure_adcs_template {tpl}", "ansible.windows.win_shell": "\n".join(lines)}]
+    principals: list[str] = []
+    if p.get("enroll_principals"):
+        principals.extend(str(x) for x in p["enroll_principals"])
+    if p.get("enroll_principal"):
+        principals.append(str(p["enroll_principal"]))
+    if principals:
+        lines.append("if (-not (Get-PSDrive -Name PFAD -ErrorAction SilentlyContinue)) { New-PSDrive -Name PFAD -PSProvider ActiveDirectory -Server $adServer -Root '' | Out-Null }")
+    for raw_pr in principals:
+        pr = ps_quote(raw_pr)
+        lines.extend([
+            f"$prName = '{pr}'",
+            "$sidObj = Get-ADObject -Server $adServer -Filter \"SamAccountName -eq '$prName' -or Name -eq '$prName'\" -Properties objectSid -ErrorAction SilentlyContinue | Where-Object { $_.objectSid } | Select-Object -First 1",
+            "if (-not $sidObj) { $gc = \"$((Get-ADForest -Server $adServer).RootDomain):3268\"; $sidObj = Get-ADObject -Server $gc -Filter \"SamAccountName -eq '$prName' -or Name -eq '$prName'\" -Properties objectSid -ErrorAction SilentlyContinue | Where-Object { $_.objectSid } | Select-Object -First 1 }",
+            "if (-not $sidObj) { throw \"Could not resolve ADCS enroll principal '$prName'\" }",
+            "$acl = Get-Acl (\"PFAD:$dn\")",
+            "$rule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sidObj.objectSid, "
+            "[System.DirectoryServices.ActiveDirectoryRights]::ExtendedRight, "
+            "[System.Security.AccessControl.AccessControlType]::Allow, [Guid]'0e10c968-78fb-11d2-90d4-00c04f79dc55')",
+            "$acl.AddAccessRule($rule)",
+            "$readRule = New-Object System.DirectoryServices.ActiveDirectoryAccessRule($sidObj.objectSid, "
+            "[System.DirectoryServices.ActiveDirectoryRights]::GenericRead, "
+            "[System.Security.AccessControl.AccessControlType]::Allow)",
+            "$acl.AddAccessRule($readRule)",
+            "Set-Acl -Path (\"PFAD:$dn\") -AclObject $acl",
+        ])
+    if p.get("publish", True):
+        lines.extend([
+            "try {",
+            f"  Add-CATemplate -Name '{tpl}' -Force -ErrorAction Stop | Out-Null",
+            "} catch {",
+            "  $esContainer = \"CN=Enrollment Services,CN=Public Key Services,CN=Services,$cfg\"",
+            "  Get-ADObject -Server $adServer -Filter \"objectClass -eq 'pKIEnrollmentService'\" -SearchBase $esContainer -Properties certificateTemplates | ForEach-Object {",
+            f"    if ($_.certificateTemplates -notcontains '{tpl}') {{",
+            f"      Set-ADObject -Server $adServer -Identity $_.DistinguishedName -Add @{{certificateTemplates='{tpl}'}}",
+            "    }",
+            "  }",
+            "}",
+        ])
+    return [{
+        "name": f"{label} | configure_adcs_template {tpl}",
+        "ansible.windows.win_shell": "\n".join(lines),
+        "become": True,
+        "vars": {
+            "ansible_become": True,
+            "ansible_become_method": "runas",
+            "ansible_become_user": "{{ domain_username }}",
+            "ansible_become_password": "{{ domain_password }}",
+            "ansible_become_flags": "logon_type=new_credentials logon_flags=netcredentials_only",
+        },
+    }]
 
 
 def _compile_modify_registry(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:

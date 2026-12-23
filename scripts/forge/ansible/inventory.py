@@ -76,7 +76,7 @@ def build_inventory(parsed: ParsedSpec, *, provider: str = "aws") -> tuple[dict[
                 hvars["parent_domain_netbios"] = netbios_by_fqdn.get(parent_fqdn, parent_fqdn.split(".")[0].upper())
                 if parent_fqdn in dc_ip_by_domain:
                     hvars["parent_domain_ip"] = dc_ip_by_domain[parent_fqdn]
-            if m.role in ("member-server", "workstation"):
+            if m.role not in ("domain-controller", "standalone"):
                 hvars["member_domain"] = m.domain
 
         if m.os.family == "windows":
@@ -92,12 +92,14 @@ def build_inventory(parsed: ParsedSpec, *, provider: str = "aws") -> tuple[dict[
                     ad_groups["domain_controllers_additional"].append(m.id)
                 if m.domain in trust_domains and m.id not in ad_groups["trust_anchors"]:
                     ad_groups["trust_anchors"].append(m.id)
-            elif m.role == "member-server" and m.domain:
-                ad_groups["member_servers"].append(m.id)
-            elif m.role == "workstation" and m.domain:
-                ad_groups["workstations"].append(m.id)
             elif m.role == "standalone" or not m.domain:
                 ad_groups["standalone_servers"].append(m.id)
+            elif m.role == "workstation":
+                ad_groups["workstations"].append(m.id)
+            else:
+                # Any domain-joined non-DC Windows server (member-server, app-server,
+                # database-server, pivot) joins AD via the member_servers group.
+                ad_groups["member_servers"].append(m.id)
         else:
             linux_hosts[m.id] = hvars
 

@@ -29,6 +29,10 @@ _BUILTIN_WIN_SERVICES: dict[str, str] = {
     "web-server": "iis-install.yml",
     "mssql": "mssql-install.yml",
     "mssqlserver": "mssql-install.yml",
+    "adcs": "adcs-install.yml",
+    "ad-cs": "adcs-install.yml",
+    "certsvc": "adcs-install.yml",
+    "ca": "adcs-install.yml",
 }
 
 
@@ -135,6 +139,15 @@ def _host_needs_mssql(spec: LabSpecV2, host_id: str) -> bool:
     return False
 
 
+def _host_needs_adcs(spec: LabSpecV2, host_id: str) -> bool:
+    for v in spec.vulnerabilities:
+        for step in v.steps:
+            t = step.target or (v.targets[0] if v.targets else "")
+            if t == host_id and step.primitive == "configure_adcs_template":
+                return True
+    return False
+
+
 def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, Any]]:
     plays: list[dict[str, Any]] = []
     services_dst = out_dir / "ansible" / "services"
@@ -197,6 +210,21 @@ def render_services_and_apps(spec: LabSpecV2, out_dir: Path) -> list[dict[str, A
                         "hosts": m.id,
                         "gather_facts": False,
                         "tasks": [{"name": "install mssql", "ansible.builtin.include_tasks": "../services/mssql-install.yml"}],
+                    }
+                )
+        # Auto-install ADCS Enterprise Root CA if a Windows host configures ADCS certificate templates
+        if m.os.family == "windows" and "adcs-install.yml" not in installed_tpls and _host_needs_adcs(spec, m.id):
+            src = TEMPLATES_DIR / "ansible" / "services" / "adcs-install.yml"
+            if src.is_file():
+                installed_tpls.add("adcs-install.yml")
+                services_dst.mkdir(parents=True, exist_ok=True)
+                shutil.copy(src, services_dst / "adcs-install.yml")
+                plays.append(
+                    {
+                        "name": f"PurpleForge | service | adcs (auto-detected) -> {m.id}",
+                        "hosts": m.id,
+                        "gather_facts": False,
+                        "tasks": [{"name": "install adcs", "ansible.builtin.include_tasks": "../services/adcs-install.yml"}],
                     }
                 )
     return plays
@@ -508,7 +536,11 @@ def _already_in_ad_principals(spec: LabSpecV2, primitive: str, params: dict[str,
 
 
 def _coalesce_ad_win_shell(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Merge consecutive ActiveDirectory win_shell tasks on the same host into one PowerShell session."""
+    """Merge consecutive ActiveDirectory win_shell tasks on the same host into one PowerShell session.
+
+    Only plain name + win_shell tasks are merged: any other key (become, vars,
+    no_log, environment...) changes how the task runs and would be lost.
+    """
     out: list[dict[str, Any]] = []
     ad_buf: list[tuple[str, list[str]]] = []
 
@@ -530,8 +562,7 @@ def _coalesce_ad_win_shell(tasks: list[dict[str, Any]]) -> list[dict[str, Any]]:
         shell = t.get("ansible.windows.win_shell")
         if (
             isinstance(shell, str)
-            and not t.get("no_log")
-            and not t.get("environment")
+            and t.keys() <= {"name", "ansible.windows.win_shell"}
             and "Import-Module ActiveDirectory" in shell
         ):
             body = [

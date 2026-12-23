@@ -1,0 +1,55 @@
+---
+# PurpleForge service provisioning: Active Directory Certificate Services (ADCS),
+# Enterprise Root CA baseline. Idempotent: skips CA installation when CertSvc is
+# already configured.
+
+- name: "adcs-install | install ADCS Certification Authority & AD PowerShell tools"
+  ansible.windows.win_feature:
+    name:
+      - AD-Certificate
+      - ADCS-Cert-Authority
+      - RSAT-AD-PowerShell
+    state: present
+    include_management_tools: true
+  register: adcs_feature
+
+- name: "adcs-install | reboot if the feature install requires it"
+  ansible.windows.win_reboot:
+  when: adcs_feature.reboot_required | default(false)
+
+- name: "adcs-install | configure Enterprise Root CA (idempotent)"
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $active = (Get-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Services\CertSvc\Configuration' -Name Active -ErrorAction SilentlyContinue).Active
+    if ($active) {
+      Write-Output "ALREADY_CONFIGURED:$active"
+      exit 0
+    }
+    Import-Module ADCSDeployment
+    Install-AdcsCertificationAuthority `
+      -CAType EnterpriseRootCA `
+      -CryptoProviderName "RSA#Microsoft Software Key Storage Provider" `
+      -KeyLength 2048 `
+      -HashAlgorithmName SHA256 `
+      -ValidityPeriod Years `
+      -ValidityPeriodUnits 5 `
+      -Force | Out-Null
+    Write-Output "CONFIGURED"
+  register: adcs_ca_install
+  changed_when: "'CONFIGURED' in adcs_ca_install.stdout and 'ALREADY_CONFIGURED' not in adcs_ca_install.stdout"
+  vars:
+    ansible_become: true
+    ansible_become_method: runas
+    ansible_become_user: "{{ domain_username }}"
+    ansible_become_password: "{{ domain_password }}"
+
+- name: "adcs-install | ensure CertSvc service is started"
+  ansible.windows.win_service:
+    name: CertSvc
+    state: started
+    start_mode: auto
+
+- name: "adcs-install | record baseline state"
+  ansible.builtin.debug:
+    msg: >-
+      ADCS Enterprise Root CA installed on {{ inventory_hostname }} (CertSvc running).

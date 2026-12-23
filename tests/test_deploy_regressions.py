@@ -498,3 +498,191 @@ def test_normalize_ad_container_handles_slash_and_bare_ou_paths() -> None:
         os_family="windows",
     )
     assert '-Path ("OU=IT,OU=Users,OU=Corp,$((Get-ADDomain).DistinguishedName)")' in t_no_domain[0]["ansible.windows.win_shell"]
+
+
+def test_windows_app_and_db_servers_join_ad_member_servers() -> None:
+    """Domain-joined Windows servers with role app-server/database-server/pivot
+    must be placed in ad_groups['member_servers'] with member_domain set so
+    00-ad-topology.yml joins them to AD."""
+    from forge.ansible.inventory import build_inventory
+
+    raw = _minimal_spec(
+        machines=[
+            {
+                "id": "dc1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "domain-controller",
+                "domain": "corp.local",
+                "segment": "dc-seg",
+            },
+            {
+                "id": "app1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "app-server",
+                "domain": "corp.local",
+                "segment": "dc-seg",
+            },
+            {
+                "id": "db1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "database-server",
+                "domain": "corp.local",
+                "segment": "dc-seg",
+            },
+            {
+                "id": "ws1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "workstation",
+                "domain": "corp.local",
+                "segment": "dc-seg",
+            },
+            {
+                "id": "solo1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "standalone",
+                "segment": "dc-seg",
+            },
+            {
+                "id": "nodom1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "app-server",
+                "segment": "dc-seg",
+            },
+        ]
+    )
+    parsed = parse_spec(raw)
+    inv, ad_groups = build_inventory(parsed, provider="gcp")
+
+    assert ad_groups["domain_controllers"] == ["dc1"]
+    assert ad_groups["member_servers"] == ["app1", "db1"]
+    assert ad_groups["workstations"] == ["ws1"]
+    assert ad_groups["standalone_servers"] == ["solo1", "nodom1"]
+
+    children = inv["all"]["children"]
+    assert set(children["member_servers"]["hosts"]) == {"app1", "db1"}
+    win_hosts = children["windows"]["hosts"]
+    assert win_hosts["app1"]["member_domain"] == "corp.local"
+    assert win_hosts["db1"]["member_domain"] == "corp.local"
+    assert win_hosts["ws1"]["member_domain"] == "corp.local"
+    assert "member_domain" not in win_hosts["dc1"]
+    assert "member_domain" not in win_hosts["solo1"]
+    assert "member_domain" not in win_hosts["nodom1"]
+
+
+def test_normalize_ad_right_handles_spaced_and_descriptive_phrases() -> None:
+    assert normalize_ad_right("Reset Password") == [("ExtendedRight", "00299570-246d-11d0-a768-00aa006e0529")]
+    assert normalize_ad_right("GenericAll on computer objects") == [("GenericAll", None)]
+    assert normalize_ad_right("Write GenericAll on computer objects") == [("GenericAll", None)]
+    assert normalize_ad_right("Manage Certificate Templates") == [("GenericWrite", None)]
+    assert normalize_ad_right("Enroll Certificates") == [("ExtendedRight", "0e10c968-78fb-11d2-90d4-00c04f79dc55")]
+    assert normalize_ad_right("genericwrite") == [("GenericWrite", None)]
+    with pytest.raises(ValueError, match="Unsupported ActiveDirectoryRights"):
+        normalize_ad_right("Totally Bogus Nonsense Right")
+
+
+def test_adcs_autodetect_and_configure_template_catalog_params(tmp_path: Path) -> None:
+    from forge.ansible.phases import render_services_and_apps
+    from forge.primitives import compile_primitive_step
+
+    raw = _minimal_spec(
+        machines=[
+            {
+                "id": "dc1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "domain-controller",
+                "domain": "corp.local",
+                "segment": "dc-seg",
+            },
+            {
+                "id": "adcs1",
+                "os": {"family": "windows", "distro": "windows-server-2022"},
+                "role": "app-server",
+                "domain": "corp.local",
+                "segment": "dc-seg",
+            },
+        ],
+        vulnerabilities=[
+            {
+                "id": "v-esc1",
+                "name": "ADCS ESC1",
+                "targets": ["adcs1"],
+                "mitigate": {"summary": "Disable CT_FLAG_ENROLLEE_SUPPLIES_SUBJECT"},
+                "steps": [
+                    {
+                        "primitive": "configure_adcs_template",
+                        "target": "adcs1",
+                        "params": {
+                            "template_name": "CorpAuthCert",
+                            "base_template": "User",
+                            "name_flag": 1,
+                            "enrollment_flag": 0,
+                            "enroll_principals": ["Domain Users"],
+                            "publish": True,
+                        },
+                    }
+                ],
+            }
+        ],
+    )
+    parsed = parse_spec(raw)
+    plays = render_services_and_apps(parsed.spec, tmp_path)
+    assert any(p["hosts"] == "adcs1" and "adcs" in p["name"] for p in plays)
+    assert (tmp_path / "ansible" / "services" / "adcs-install.yml").is_file()
+
+    tasks = compile_primitive_step(
+        "configure_adcs_template",
+        {
+            "template_name": "CorpAuthCert",
+            "base_template": "User",
+            "name_flag": 1,
+            "enrollment_flag": 0,
+            "enroll_principals": ["Domain Users"],
+            "publish": True,
+        },
+        label="test",
+        os_family="windows",
+    )
+    assert len(tasks) == 1
+    ps = tasks[0]["ansible.windows.win_shell"]
+    assert "Get-ADRootDSE -Server $adServer" in ps
+    assert "New-ADObject -Server $adServer -Name 'CorpAuthCert' -Type pKICertificateTemplate" in ps
+    assert "New-PSDrive -Name PFAD -PSProvider ActiveDirectory -Server $adServer" in ps
+    assert "'msPKI-Certificate-Name-Flag'=1" in ps
+    assert "'msPKI-Enrollment-Flag'=0" in ps
+    assert "$prName = 'Domain Users'" in ps
+    assert "Add-CATemplate -Name 'CorpAuthCert'" in ps
+    assert tasks[0]["become"] is True
+    assert tasks[0]["vars"]["ansible_become_method"] == "runas"
+    assert tasks[0]["vars"]["ansible_become_user"] == "{{ domain_username }}"
+    assert "netcredentials_only" in tasks[0]["vars"]["ansible_become_flags"]
+
+
+def test_configure_trust_is_idempotent() -> None:
+    from forge.primitives import compile_primitive_step
+
+    tasks = compile_primitive_step(
+        "configure_trust",
+        {
+            "source_domain": "arda.local",
+            "target_domain": "gondor.arda.local",
+            "trust_type": "forest",
+            "direction": "bidirectional",
+            "sid_filtering": False,
+        },
+        label="test",
+        os_family="windows",
+    )
+    ps = tasks[0]["ansible.windows.win_shell"]
+    assert "Get-ADTrust -Filter" in ps
+    assert "if (-not $existing)" in ps
+    assert "if ($existing -and -not $existing.IntraForest)" in ps
+    assert "/quarantine:no" in ps
+
+
+def test_ad_acl_sid_lookup_skips_objects_without_objectsid() -> None:
+    """When an OU shares the exact name of a security group (e.g. OU=Istari and
+    CN=Istari), SID resolution must filter for $_.objectSid so it never grabs the OU."""
+    from forge.primitives import ps_apply_ad_acl_lines
+
+    ps = "\n".join(ps_apply_ad_acl_lines("Istari", "OU=Servers,DC=arda,DC=local", ["GenericWrite"]))
+    assert "| Where-Object { $_.objectSid } | Select-Object -First 1" in ps
