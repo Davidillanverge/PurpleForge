@@ -316,6 +316,11 @@ class OperateLabFlow(Flow[OperateFlowState]):
                             "action": s.action,
                             "description": s.description,
                             "primitive": s.primitive,
+                            **(
+                                {"file": f"{s.params.get('src')} -> {s.params.get('path')}"}
+                                if s.primitive == "copy_file"
+                                else {}
+                            ),
                             "rollback_hint": s.rollback_hint,
                         }
                         for s in plan.steps

@@ -187,7 +187,7 @@ Each lab page displays the full `lab-manifest-v2.json` summary (estimated hourly
 
 ![Lab Detail & Manifest](docs/images/ui-lab-detail.png)
 
-From the dashboard or CLI, operators can **Deploy**, **Stop** (pause cloud compute costs), **Start**, **Reset** (re-apply Ansible or restore pre-attack AMI/snapshot), **Hot-Modify**, or **Teardown** (verified zero-cost destruction).
+From the dashboard or CLI, operators can **Deploy**, **Stop** (pause cloud compute costs), **Start**, **Reset** (re-apply Ansible or restore pre-attack AMI/snapshot), **Hot-Modify** (optionally attaching files the agent can read and copy to the VMs), or **Teardown** (verified zero-cost destruction).
 
 ### 4. Structured 9-Section Lab Guide (Deterministic + LLM Exploitation Walkthrough)
 

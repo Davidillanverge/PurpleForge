@@ -37,13 +37,21 @@
 {% if can_modify and not active %}
 <section class="panel mb-6">
   <div class="panel-title">request hot changes</div>
-  <form class="space-y-3 p-4" hx-post="/ui/labs/{{ lab.id }}/modify">
+  <form class="space-y-3 p-4" hx-post="/ui/labs/{{ lab.id }}/modify" enctype="multipart/form-data" hx-encoding="multipart/form-data">
     <div>
       <label class="label" for="instructions">describe the changes you want to make *</label>
       <textarea class="input" id="instructions" name="instructions" rows="4" required
                 placeholder="e.g. Add a Kerberoasting vulnerability on a new service account in DC01, enable a vulnerable HTTP service on WS01, or adjust defensive controls…"></textarea>
       <p class="mt-1 text-[11px] text-term-dim">
         The <b>lab-manager</b> agent will analyze actual vs desired state, check for conflicts, and generate an <b>Action Plan</b> for you to approve before applying any change.
+      </p>
+    </div>
+    <div>
+      <label class="label" for="files">attach files (optional)</label>
+      <input class="input" id="files" name="files" type="file" multiple>
+      <p class="mt-1 text-[11px] text-term-dim">
+        Scripts, configs, installers, web content… The agent can read text files and copy any file to the lab VMs.
+        Up to {{ max_files }} files, {{ max_file_mb }} MB each. Text files may be sent to the configured model: do not attach real secrets.
       </p>
     </div>
     <div class="flex flex-wrap items-center gap-3">

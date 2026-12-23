@@ -1,6 +1,6 @@
 """Unified Primitive Registry, AD/PowerShell Helpers, and Primitive-to-Ansible Compiler.
 
-Single source of truth for all 22 atomic primitives in ``catalog/primitives/``
+Single source of truth for all 23 atomic primitives in ``catalog/primitives/``
 (including ``exec_script``). No legacy drivers.
 """
 
@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import ntpath
 import posixpath
+import re
 from pathlib import Path
 from typing import Any
 
@@ -146,7 +147,7 @@ def get_primitive(primitive_id: str, primitives_dir: Path | None = None) -> dict
     return None
 
 
-# --------------------------------------------------------------------------- Primitive Handlers (22)
+# --------------------------------------------------------------------------- Primitive Handlers (23)
 
 
 def _resolve_password(params: dict[str, Any], secrets: dict[str, Any] | None, *, scope: str, key: str) -> str:
@@ -586,6 +587,29 @@ def _compile_create_file(p: dict[str, Any], label: str, os_family: str, **_: Any
     return tasks
 
 
+#: Operator uploads, repo-relative (written by api.attachments). No quotes, spaces or Jinja.
+UPLOAD_SRC_RE = re.compile(r"generated/[A-Za-z0-9._-]+/uploads/[A-Za-z0-9_-]+/[A-Za-z0-9_][A-Za-z0-9._-]*")
+#: Where the pf-ansible control container mounts the repo.
+CONTROL_REPO_ROOT = "/repo"
+
+
+def _compile_copy_file(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
+    """Copy an operator-uploaded file (binary-safe) from the control node to ``path``."""
+    src, path = str(p.get("src") or ""), str(p.get("path") or "")
+    if not UPLOAD_SRC_RE.fullmatch(src) or ".." in src.split("/"):
+        raise ValueError(f"copy_file: 'src' must be an uploaded file (generated/<lab>/uploads/<batch>/<file>), got {src!r}")
+    if not path or path.endswith(("/", "\\")):
+        raise ValueError(f"copy_file: 'path' must be the full destination path including the file name, got {path!r}")
+    # same parent-dir/owner/mode handling as create_file; only the source of the bytes differs
+    tasks = _compile_create_file({**p, "content": ""}, label, os_family)
+    copy = tasks[-1]
+    copy["name"] = f"{label} | copy_file {path}"
+    args = copy["ansible.windows.win_copy" if os_family == "windows" else "ansible.builtin.copy"]
+    del args["content"]
+    args["src"] = f"{CONTROL_REPO_ROOT}/{src}"
+    return tasks
+
+
 def _compile_set_file_permissions(p: dict[str, Any], label: str, os_family: str, **_: Any) -> list[dict[str, Any]]:
     path = str(p.get("path", ""))
     if os_family == "windows":
@@ -658,6 +682,7 @@ KNOWN_PRIMITIVES = {
     "configure_systemd_service": _compile_configure_systemd_service,
     "configure_cron": _compile_configure_cron,
     "create_file": _compile_create_file,
+    "copy_file": _compile_copy_file,
     "set_file_permissions": _compile_set_file_permissions,
     "expose_service": _compile_expose_service,
     "configure_dns": _compile_configure_dns,
@@ -689,9 +714,9 @@ def compile_primitive_rollback(primitive: str, params: dict[str, Any], *, label:
         if os_family == "linux":
             t["become"] = True
         return [t]
-    if primitive == "create_file" and params.get("path"):
+    if primitive in ("create_file", "copy_file") and params.get("path"):
         mod = "ansible.windows.win_file" if os_family == "windows" else "ansible.builtin.file"
-        t = {"name": f"{label} | rollback create_file", mod: {"path": str(params["path"]), "state": "absent"}}
+        t = {"name": f"{label} | rollback {primitive}", mod: {"path": str(params["path"]), "state": "absent"}}
         if os_family != "windows":
             t["become"] = True
         return [t]

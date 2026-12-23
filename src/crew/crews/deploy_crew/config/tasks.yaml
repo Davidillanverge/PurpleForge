@@ -25,6 +25,9 @@ plan_laboratory_changes:
          from `get_primitive_schema` with concrete values (exact domain FQDN, account/computer
          name, SPN, or complete PowerShell/Bash `script` + `justification`). NEVER emit
          `params: {}` or placeholder values for a `hot_change` step.
+       If the request lists FILES ATTACHED BY THE OPERATOR, read the text ones you need with
+       `read_file` and use `copy_file` (exact `src` path from the list) to place a file on a VM;
+       NEVER paste an attached file's content into `create_file` or `exec_script`.
     4. NEVER execute any change yourself.
   expected_output: >
     A structured ChangePlan JSON stating feasibility, conflicts_and_risks, ordered steps,

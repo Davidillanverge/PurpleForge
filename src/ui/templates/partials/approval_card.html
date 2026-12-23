@@ -70,6 +70,7 @@
               <span class="text-xs text-term-dim">target: <b class="text-term-fg">{{ st.get("target", "—") }}</b></span>
             </div>
             <div class="mt-1 text-xs text-term-fg/90">{{ st.get("description", "") }}</div>
+            {% if st.get("file") %}<div class="mt-0.5 text-[11px] text-cyan-200">file: {{ st.get("file") }}</div>{% endif %}
             {% if st.get("rollback_hint") %}<div class="mt-0.5 text-[11px] text-term-dim">rollback: {{ st.get("rollback_hint") }}</div>{% endif %}
           </li>
           {% endfor %}

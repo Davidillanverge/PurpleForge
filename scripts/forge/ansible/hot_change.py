@@ -21,6 +21,14 @@ class HotChangeStep:
     description: str = ""
 
 
+def _check_upload(src: str, step_id: str, lab_dir: Path) -> None:
+    """The upload must exist and belong to this lab (never another lab's files)."""
+    uploads = (lab_dir / "uploads").resolve()
+    full = (lab_dir.resolve().parents[1] / src).resolve()
+    if not full.is_relative_to(uploads) or not full.is_file():
+        raise ValueError(f"hot-change step '{step_id}': {src!r} is not a file uploaded for this lab")
+
+
 def generate_hot_change_playbook(
     plan_id: str,
     steps: list[HotChangeStep],
@@ -41,6 +49,8 @@ def generate_hot_change_playbook(
         m = machines.get(step.target_machine)
         if m is None:
             raise ValueError(f"hot-change step '{step.id}' targets unknown machine '{step.target_machine}'")
+        if step.primitive == "copy_file":
+            _check_upload(str(step.params.get("src") or ""), step.id, out_dir)
         tasks = compile_primitive_step(
             step.primitive, step.params,
             label=f"hot:{plan_id}:{step.id}:{step.primitive}",

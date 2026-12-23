@@ -18,12 +18,13 @@ from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, Resp
 from fastapi.responses import HTMLResponse, RedirectResponse, StreamingResponse
 from pydantic import ValidationError
 
-from api import integrations, services
+from api import attachments, integrations, services
 from api.auth import CSRF_COOKIE, Principal, authenticate, end_session, start_session, user_for_token
 from api.deps import ForgeJobsDep, RunnerDep, SessionDep, SettingsDep
 from api.forge_jobs import ACTIONS as FORGE_ACTIONS
 from api.forge_jobs import available_actions
 from api.lab_report import load_lab_report
+from api.registry import _resolve_lab_spec
 from api.run_steps import forge_steps
 from api.sse import StreamEnd, format_sse, iter_run_events
 from core.outcomes import load_validation_summary
@@ -666,24 +667,43 @@ async def lab_modify_page(
         version=_version(pending),
         lab_names={lab.id: lab.name},
         can_modify=lab.state in (LabState.DEPLOYED, LabState.VALIDATED),
+        max_files=attachments.MAX_FILES,
+        max_file_mb=attachments.MAX_FILE_BYTES // (1024 * 1024),
     )
 
 
 @router.post("/ui/labs/{lab_id}/modify")
 async def start_lab_modify(
     lab_id: uuid.UUID,
+    session: SessionDep,
+    settings: SettingsDep,
     runner: RunnerDep,
     principal: UIPrincipal,
     instructions: Annotated[str, Form()] = "",
+    files: Annotated[list[UploadFile] | None, File()] = None,
 ) -> Response:
     if not instructions.strip():
         return flash_response("describe the changes you want to apply to the lab")
-    run = await runner.start(
-        principal,
-        "lab-manager",
-        lab_id=lab_id,
-        instructions=instructions.strip()[:10_000],
-    )
+    lab = await repo.get_lab(session, principal.tenant, lab_id)  # 404s before anything touches the disk
+    # uploads live next to the artifacts the hot-change compiler writes: generated/<metadata.id>/
+    lab_dir_name = lab.name
+    if files and lab.spec_path:
+        _, lab_dir_name, _ = _resolve_lab_spec(settings.repo_root, lab.spec_path)
+    try:
+        batch, saved = await attachments.save_attachments(settings.repo_root, lab_dir_name, files or [])
+    except attachments.AttachmentError as exc:
+        return flash_response(str(exc))
+    note = attachments.describe_attachments(saved)
+    try:
+        run = await runner.start(
+            principal,
+            "lab-manager",
+            lab_id=lab_id,
+            instructions=instructions.strip()[: 10_000 - len(note)] + note,
+        )
+    except BaseException:
+        attachments.discard_attachments(batch)
+        raise
     return hx_redirect(f"/labs/{lab_id}/modify?run={run.id}")
 
 

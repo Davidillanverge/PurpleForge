@@ -14,6 +14,18 @@ primitives:
       group: { type: string, required: false }
       ensure_parent: { type: boolean, default: true }
 
+  - id: copy_file
+    description: Copy a file the operator attached to a hot-modification request (text or binary, byte for byte) to a VM. Only for attached files; never use it when designing a new lab.
+    os_families: [windows, linux]
+    idempotent: true
+    rollback_supported: true
+    params:
+      src: { type: string, required: true, description: "Exact attached path: generated/<lab>/uploads/<batch>/<file>" }
+      path: { type: string, required: true, description: "Absolute destination path including the file name" }
+      mode: { type: string, default: "0644", description: "POSIX mode on Linux (0755 for executables)" }
+      owner: { type: string, required: false, description: "Linux owner" }
+      group: { type: string, required: false, description: "Linux group" }
+
   - id: set_file_permissions
     description: Modify NTFS ACL permissions (Windows) or POSIX owner/group/mode bits (Linux) on a file or directory.
     os_families: [windows, linux]
