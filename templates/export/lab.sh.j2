@@ -1,0 +1,51 @@
+#!/usr/bin/env bash
+# {{ lab_name }} — entry point of this exported PurpleForge lab. Run ./lab.sh help
+set -euo pipefail
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+LAB="{{ lab_name }}"
+LAB_DIR="$ROOT/generated/$LAB"
+SPEC="$LAB_DIR/spec.yml"
+
+usage() {
+  cat <<EOF
+usage: ./lab.sh <command>
+
+  deploy                     create the lab in the account you are logged in to (COSTS MONEY)
+  stop | start | restart     pause / resume the VMs
+  reset [--snapshot]         re-apply the configuration, or roll back to the clean snapshot
+  validate                   check the vulnerabilities on the running lab
+  teardown [--force]         destroy everything and verify nothing billable is left
+
+  configure [--provider aws|azure|gcp|proxmox] [--region R] [--no-telemetry]
+                             re-target the lab before deploying it (needs Python 3.12+)
+EOF
+}
+
+# forge (configure/validate) needs a few Python packages: keep them in a local venv.
+forge() {
+  local py="$ROOT/.venv/bin/python"
+  if [ ! -f "$ROOT/.venv/.ready" ]; then
+    python3 -c 'import sys; sys.exit(sys.version_info < (3, 12))' || { echo "Python 3.12+ is required for this command" >&2; exit 1; }
+    python3 -m venv "$ROOT/.venv"
+    "$py" -m pip install --quiet --disable-pip-version-check -r "$ROOT/requirements.txt"
+    touch "$ROOT/.venv/.ready"
+  fi
+  PYTHONPATH="$ROOT/scripts" "$py" -m forge "$@"
+}
+
+if [ -f "$ROOT/.env" ]; then
+  set -a
+  # shellcheck disable=SC1091
+  . "$ROOT/.env"
+  set +a
+fi
+
+cmd="${1:-help}"
+[ $# -eq 0 ] || shift
+case "$cmd" in
+  deploy|start|stop|restart|reset|teardown) exec "$LAB_DIR/$cmd.sh" "$@" ;;
+  validate)  forge validate "$SPEC" --run "$@" ;;
+  configure) forge configure "$SPEC" "$@" ;;
+  help|-h|--help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

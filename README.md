@@ -189,6 +189,22 @@ Each lab page displays the full `lab-manifest-v2.json` summary (estimated hourly
 
 From the dashboard or CLI, operators can **Deploy**, **Stop** (pause cloud compute costs), **Start**, **Reset** (re-apply Ansible or restore pre-attack AMI/snapshot), **Hot-Modify** (optionally attaching files the agent can read and copy to the VMs), or **Teardown** (verified zero-cost destruction).
 
+#### Share a lab
+
+**⇩ export** on the lab page (or `GET /api/labs/{id}/export`, or the CLI) downloads `<lab_id>-lab.tar.gz`, a package anyone can deploy in their own account without installing PurpleForge:
+
+```bash
+forge export generated/<lab_id>/spec.yml                  # -> ./<lab_id>-lab.tar.gz
+
+# whoever receives it:
+tar xzf <lab_id>-lab.tar.gz && cd <lab_id>-lab            # README.md has the steps
+./lab.sh configure --provider aws --region eu-west-1      # optional: another cloud, or --no-telemetry
+./lab.sh deploy
+./lab.sh teardown
+```
+
+The package is compiled from `spec.yml` into a clean directory: it carries no Terraform state, keys, account ids or integration credentials. It keeps the lab's seed, so **its passwords and flags are the same as in your own lab**, and it includes `lab-report.md` (with your bastion's public IP removed) and a step-by-step guide to deploy it from a new AWS or GCP account (also the appendix of every lab report). Don't hand it to CTF players. `--new-passwords` exports it with different passwords and no report. Hot modifications that were never written to `spec.yml` are not included.
+
 ### 4. Structured 9-Section Lab Guide (Deterministic + LLM Exploitation Walkthrough)
 
 PurpleForge automatically generates a complete operator & student guide (`generated/<lab_id>/lab-report.md`) rendered directly in the UI with a navigable table of contents:

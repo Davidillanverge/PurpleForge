@@ -8,16 +8,20 @@ a flash message for htmx UI requests).
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 import time
 import uuid
 from pathlib import Path
 from typing import Any
 
+from fastapi.responses import FileResponse
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.background import BackgroundTask
 
 from api.auth import Principal
-from api.forge_ops import ForgeStep, SpecError, check_spec, compile_and_guardrail, generate, resolve_spec
+from api.forge_ops import ForgeStep, SpecError, check_spec, compile_and_guardrail, export, generate, resolve_spec
 from api.settings import AppSettings
 from db import repository as repo
 from db.crypto import SecretCipher
@@ -255,6 +259,36 @@ async def generate_lab(
     step, files = await generate(settings.repo_root, spec, lab.name, timeout=settings.forge_timeout_seconds)
     return lab, GenerateOutcome(
         steps=[step], ok=step.ok, files=files if step.ok else [], out_dir=f"generated/{lab.name}/"
+    )
+
+
+async def export_lab(
+    session: AsyncSession, principal: Principal, settings: AppSettings, lab_id: uuid.UUID
+) -> FileResponse:
+    """``forge export`` → download of a sanitized, self-contained .tar.gz (deleted once sent).
+
+    Read-only for the lab: it compiles into a temporary directory, so a deployed lab can be exported."""
+    lab = await repo.get_lab(session, principal.tenant, lab_id)
+    if lab.state is LabState.DESIGNING:
+        raise LabNotEditable("the lab is still being designed; export it when the design finishes")
+    if not lab.spec_path:
+        raise SpecError("lab has no spec_path")
+    spec, _ = resolve_spec(settings.repo_root, lab.spec_path, lab.name)
+    tmp = Path(tempfile.mkdtemp(prefix="pf-export-"))
+    try:
+        dest = tmp / f"{lab.name}-lab.tar.gz"
+        step = await export(settings.repo_root, spec, dest, timeout=settings.forge_timeout_seconds)
+        if not step.ok:
+            raise SpecError(f"export failed: {step.output.strip()[-2000:]}")
+    except BaseException:
+        shutil.rmtree(tmp, ignore_errors=True)
+        raise
+    return FileResponse(
+        dest,
+        filename=dest.name,
+        media_type="application/gzip",
+        headers={"Cache-Control": "no-store"},
+        background=BackgroundTask(shutil.rmtree, tmp, ignore_errors=True),
     )
 
 

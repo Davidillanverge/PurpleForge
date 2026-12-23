@@ -509,3 +509,20 @@ def test_pure_translator_translates_without_static_validation(tmp_path):
     assert "create_file" in (res.ansible_dir / "playbooks" / "05-vulnerabilities.yml").read_text()
 
 
+
+
+def test_lab_report_ends_with_the_cloud_account_guide(tmp_path):
+    from crew.agents.report_writer import run_report_writer
+    from forge.deploy_guide import REPORT_HEADING
+
+    lab = tmp_path / "generated" / "mini-lab"
+    lab.mkdir(parents=True)
+    (lab / "spec.yml").write_text(
+        'schema_version: "2.0"\nmetadata: {id: mini-lab, name: Mini}\n'
+        "network: {segments: [{id: app, cidr: 10.42.10.0/24}]}\n"
+        "machines: [{id: web01, os: {family: linux, distro: ubuntu-24.04}, role: app-server, segment: app}]\n"
+    )
+    md = run_report_writer(tmp_path, report_type="lab_design", lab_id="mini-lab", evidence={}, use_llm=False).markdown
+    assert md.count(REPORT_HEADING) == 1
+    assert md.index("## 9. Exploitation Guide") < md.index(REPORT_HEADING)
+    assert "mini-lab-lab.tar.gz" in md

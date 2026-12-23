@@ -1,0 +1,69 @@
+# {{ title }}
+
+Self-contained PurpleForge lab (`{{ lab_name }}`), exported for **{{ provider }} / {{ region }}**.
+You do not need PurpleForge installed, nor any AI provider, to deploy it.
+
+> **It is vulnerable on purpose.** Deploy it only in an account or host you own or are
+> authorized to use. The VMs are reachable only through the lab's WireGuard VPN.
+
+| Machine | Role | OS | IP |
+|---|---|---|---|
+{% for m in machines -%}
+| {{ m.id }} | {{ m.role }} | {{ m.os }} | {{ m.ip }} |
+{% endfor %}
+## Requirements
+
+Linux with `sudo`, and: `terraform`, `docker` (running), WireGuard (`wg`, `wg-quick`), `openssl`, `curl`, `ssh`, `python3`{{ cli }}.
+
+## Deploy
+
+1. Log in to **your** account{% if provider in ("aws", "gcp") %} (first time? follow [CLOUD-ACCOUNTS.md](CLOUD-ACCOUNTS.md)){% endif %}:
+
+{{ auth | indent(3, first=true) }}
+{% if env_vars %}
+2. This lab ships its telemetry to your own services. Fill in their settings:
+
+   ```bash
+   cp .env.example .env && $EDITOR .env
+   ```
+
+   No such services? Leave them out: `./lab.sh configure --no-telemetry`
+{% endif %}
+{{ 3 if env_vars else 2 }}. Deploy. This creates real, billable infrastructure:
+
+   ```bash
+   ./lab.sh deploy
+   ```
+
+It is safe to re-run if a step fails. When you finish, **`./lab.sh teardown`** destroys everything.
+`./lab.sh help` lists the other commands (stop, start, reset, validate).
+
+## Another cloud or region
+
+```bash
+./lab.sh configure --provider aws --region eu-west-1   # or azure, gcp, proxmox
+```
+
+Do this before deploying (or after a teardown). `PF_REGION` and `PF_VM_SIZE` can also override the
+region and VM size for one deploy; the header of `generated/{{ lab_name }}/deploy.sh` documents every override.
+
+## Good to know
+
+{% if report -%}
+- **Lab guide:** `generated/{{ lab_name }}/lab-report.md` has the connection steps, credentials, exploitation guide
+  and how to deploy from a new AWS or GCP account. Its validation results come from the author's deployment, not yours.
+{% endif -%}
+- **Spoilers:** `generated/{{ lab_name }}/spec.yml` and the playbooks contain the vulnerabilities, flags and
+  passwords. If this is a CTF, whoever deploys the lab should not hand this folder to the players.
+- **Passwords are shared:** they all derive from `metadata.seed` in `spec.yml`, so everyone with this
+  package gets the same ones, and they match the lab guide. For your own, change that number and run
+  `./lab.sh configure` before deploying (the guide's passwords and flags will then be wrong).
+- **Already use PurpleForge?** Create a lab by uploading `generated/{{ lab_name }}/spec.yml` in *New lab*.
+{%- if uploads %} This lab also
+  needs the files in `generated/{{ lab_name }}/uploads/`: copy that folder to the same path in your checkout.{% endif %}
+{% if warnings %}
+## Notes from the export
+{% for w in warnings %}
+- {{ w }}
+{%- endfor %}
+{% endif %}

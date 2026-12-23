@@ -26,6 +26,7 @@ from crewai import Agent, Crew, Process, Task
 
 from crew.schemas import ReportOutput, ReportType
 from crew.toolsets import report_writer_tools
+from forge.deploy_guide import with_deploy_guide
 from forge.core import WINDOWS_ADMIN_USERNAME, WINRM_AUTOMATION_USERNAME, WINRM_PORT
 from forge.models import DeploymentProfile, ParsedSpec
 from forge.secrets import derive_secrets
@@ -152,7 +153,8 @@ def _render_lab_guide_markdown(
     lines.append("### Step 1 — Bring up the WireGuard tunnel")
     lines.append("```bash")
     lines.append(f"cd generated/{lab_id}")
-    lines.append("./start.sh   # or if already running: sudo wg-quick up ./wg-client.conf")
+    tf_provider = profile.provider if profile else "<provider>"
+    lines.append(f"./start.sh   # or if already running: sudo wg-quick up ./terraform/{tf_provider}/ssh_keys/pf-lab.conf")
     lines.append("```")
     if bastion_pub:
         lines.append(f"- **WireGuard bastion public IP**: `{bastion_pub}:51820`")
@@ -624,6 +626,26 @@ def _splice_section_9(baseline_md: str, raw_sec9: str) -> str | None:
 
 
 def run_report_writer(
+    repo_root: Path,
+    *,
+    report_type: ReportType,
+    lab_id: str,
+    evidence: dict[str, Any],
+    llm: Any = None,
+    use_llm: bool = True,
+) -> ReportOutput:
+    """The full Lab Guide plus its appendix: how to deploy the lab in a new AWS or GCP account."""
+    rep = _run_report_writer(
+        repo_root, report_type=report_type, lab_id=lab_id, evidence=evidence, llm=llm, use_llm=use_llm
+    )
+    # Appended last: the LLM neither sees nor rewrites it, and splicing section 9 can't drop it.
+    parsed, _, profile, _ = _load_lab_context(repo_root, lab_id, evidence)
+    if parsed is not None:
+        rep.markdown = with_deploy_guide(rep.markdown, parsed.spec, profile)
+    return rep
+
+
+def _run_report_writer(
     repo_root: Path,
     *,
     report_type: ReportType,

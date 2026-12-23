@@ -9,6 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from .core import GENERATED_DIR, REPO_ROOT, SpecError
+from .export import export_lab, had_downloads, has_live_deployment, retarget_profile
 from .lifecycle import (
     cmd_deploy,
     cmd_destroy,
@@ -98,6 +99,52 @@ def cmd_generate(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_export(args: argparse.Namespace) -> int:
+    spec_path = Path(args.spec).resolve()
+    try:
+        lab_id = parse_spec(spec_path).spec.metadata.id
+        beside_spec = (spec_path.parent / "deployment-profile.json").is_file()
+        profile = _load_profile(args, out_dir=spec_path.parent if beside_spec else GENERATED_DIR / lab_id)
+        dest = Path(args.output).resolve() if args.output else Path.cwd() / f"{lab_id}-lab.tar.gz"
+        res = export_lab(spec_path, profile, dest, new_passwords=args.new_passwords, allow_network=args.allow_network)
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    print(json.dumps({
+        "ok": True,
+        "lab_id": res.lab_id,
+        "path": str(res.path),
+        "provider": profile.provider,
+        "region": profile.region,
+        "files": res.files,
+        "warnings": res.warnings,
+    }, indent=2))
+    return 0
+
+
+def cmd_configure(args: argparse.Namespace) -> int:
+    """Recompile a lab for another provider/region (what an exported lab's ``lab.sh configure`` runs)."""
+    spec_path = Path(args.spec).resolve()
+    try:
+        lab_id = parse_spec(spec_path).spec.metadata.id
+        out_dir = GENERATED_DIR / lab_id
+        if has_live_deployment(out_dir):
+            print("FAIL: this lab is (or may be) deployed: tear it down before reconfiguring it", file=sys.stderr)
+            return 1
+        current = _load_profile(argparse.Namespace(), out_dir=out_dir)
+        switching = args.provider and args.provider != current.provider
+        region = args.region or (_DEFAULT_REGION[args.provider] if switching else current.region)
+        profile = retarget_profile(current, provider=args.provider, region=region, no_telemetry=args.no_telemetry)
+        translate_lab(
+            spec_path, profile, out_dir, repo_root=REPO_ROOT, spec_path=spec_path, allow_network=had_downloads(out_dir)
+        )
+    except Exception as exc:  # noqa: BLE001
+        print(f"FAIL: {exc}", file=sys.stderr)
+        return 1
+    print(f"{lab_id} configured for {profile.provider} / {profile.region}")
+    return 0
+
+
 def cmd_guardrail(args: argparse.Namespace) -> int:
     spec_path = Path(args.spec).resolve()
     try:
@@ -163,6 +210,23 @@ def build_parser() -> argparse.ArgumentParser:
     p_gen.add_argument("--out-dir", default=None)
     p_gen.add_argument("--allow-network", action="store_true")
     p_gen.set_defaults(func=cmd_generate)
+
+    p_exp = sub.add_parser("export", help="Package a lab as a self-contained .tar.gz anyone can deploy")
+    p_exp.add_argument("spec")
+    p_exp.add_argument("-o", "--output", default=None, help="default: ./<lab>-lab.tar.gz")
+    p_exp.add_argument("--provider", choices=("aws", "azure", "gcp", "proxmox"), default=None)
+    p_exp.add_argument("--region", default=None)
+    p_exp.add_argument("--profile", default=None)
+    p_exp.add_argument("--new-passwords", action="store_true", help="give the package other passwords and flags (leaves the report out)")
+    p_exp.add_argument("--allow-network", action="store_true", help="download http artifacts into the package")
+    p_exp.set_defaults(func=cmd_export)
+
+    p_conf = sub.add_parser("configure", help="Recompile a lab for another provider/region (before deploying it)")
+    p_conf.add_argument("spec")
+    p_conf.add_argument("--provider", choices=("aws", "azure", "gcp", "proxmox"), default=None)
+    p_conf.add_argument("--region", default=None)
+    p_conf.add_argument("--no-telemetry", action="store_true", help="drop the telemetry and BAS agents")
+    p_conf.set_defaults(func=cmd_configure)
 
     p_guard = sub.add_parser("guardrail", help="Enforce deterministic security/cost invariants before deploy")
     p_guard.add_argument("spec")

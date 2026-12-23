@@ -867,6 +867,14 @@ async def forge_action(
     return hx_redirect(f"/runs/{run.id}")
 
 
+@router.get("/labs/{lab_id}/export")
+async def export_lab(
+    lab_id: uuid.UUID, session: SessionDep, principal: UIPrincipal, settings: SettingsDep
+) -> Response:
+    """Download the lab as a package anyone can deploy (a plain link: htmx can't save files)."""
+    return await services.export_lab(session, principal, settings, lab_id)
+
+
 @router.get("/labs/{lab_id}/report", response_class=HTMLResponse)
 async def lab_report(
     lab_id: uuid.UUID, request: Request, session: SessionDep, principal: UIPrincipal, settings: SettingsDep

@@ -85,3 +85,9 @@ async def generate(repo_root: Path, spec: Path, lab_name: str, *, timeout: float
         else []
     )
     return step, files
+
+
+async def export(repo_root: Path, spec: Path, dest: Path, *, timeout: float) -> ForgeStep:
+    """``forge export``: package the lab into ``dest`` (outside ``generated/``) without touching it."""
+    rel = str(spec.relative_to(repo_root.resolve()))
+    return await run_forge(repo_root, "export", rel, "--output", str(dest), timeout=timeout)

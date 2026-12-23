@@ -5,6 +5,7 @@ from __future__ import annotations
 import uuid
 
 from fastapi import APIRouter, Response, status
+from fastapi.responses import FileResponse
 
 from api import services
 from api.deps import ForgeJobsDep, PrincipalDep, SessionDep, SettingsDep
@@ -97,6 +98,13 @@ async def generate_lab(lab_id: uuid.UUID, session: SessionDep, principal: Princi
     return GenerateResult(
         lab=LabOut.model_validate(lab), steps=outcome.steps, ok=outcome.ok, out_dir=outcome.out_dir, files=outcome.files
     )
+
+
+@router.get("/{lab_id}/export", response_class=FileResponse)
+async def export_lab(lab_id: uuid.UUID, session: SessionDep, principal: PrincipalDep, settings: SettingsDep):
+    """``forge export``: a self-contained .tar.gz to deploy the lab in any account, without PurpleForge.
+    Same passwords and flags as this lab, plus its report; none of its state, keys or cloud credentials."""
+    return await services.export_lab(session, principal, settings, lab_id)
 
 
 @router.post("/{lab_id}/forge/{action}", response_model=RunOut, status_code=status.HTTP_202_ACCEPTED)

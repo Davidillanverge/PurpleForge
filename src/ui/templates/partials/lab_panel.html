@@ -17,6 +17,7 @@
       <a class="pf-btn-primary pf-btn-xs" href="/labs/{{ lab.id }}/create">phases / resume</a>
       {% if st in ("deployed", "validated") %}<a class="pf-btn-modify pf-btn-xs" href="/labs/{{ lab.id }}/modify">⚡ hot modify</a>{% endif %}
       {% if has_report %}<a class="pf-btn-secondary pf-btn-xs" href="/labs/{{ lab.id }}/report">📋 report</a>{% endif %}
+      {% if lab.spec_path and st != "designing" %}<a class="pf-btn-secondary pf-btn-xs" href="/labs/{{ lab.id }}/export" title="Download a package anyone can deploy in their own account (same passwords and report as this lab; without your state, keys or cloud credentials)">⇩ export</a>{% endif %}
     </div>
   </div>
 

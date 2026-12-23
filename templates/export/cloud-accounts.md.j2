@@ -1,0 +1,131 @@
+{{ h }} {{ title }}
+
+Everything needed to deploy this lab from scratch, starting without a cloud account. It uses the lab's
+exported package (`{{ lab_name }}-lab.tar.gz`): ask the lab's author for it, or get it with **⇩ export** in PurpleForge.
+
+Use an account or project dedicated to labs: these machines are vulnerable on purpose, and it keeps the
+cost easy to track. **This lab needs {{ vcpus }} vCPUs** ({{ machines }} machine(s) plus the VPN bastion, 2 each).
+
+{{ h }}# A. Prepare your computer
+
+You need Linux (Debian, Ubuntu or Kali; a VM works) with `sudo`.
+
+1. Install the tools:
+
+   ```bash
+   sudo apt update
+   sudo apt install -y docker.io wireguard-tools openssl curl openssh-client python3 python3-venv
+   sudo systemctl enable --now docker
+   sudo usermod -aG docker "$USER"      # then log out and back in
+   ```
+2. Install [Terraform](https://developer.hashicorp.com/terraform/install) and the command line of your cloud:
+   [AWS CLI](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) or
+   [gcloud](https://cloud.google.com/sdk/docs/install).
+3. Unpack the lab. Every `./lab.sh` command below runs from this folder:
+
+   ```bash
+   tar xzf {{ lab_name }}-lab.tar.gz && cd {{ lab_name }}-lab
+   ```
+4. The deploy uses `sudo` to bring up the VPN, and its connectivity check cannot ask for a password. If your
+   `sudo` asks for one, allow the WireGuard commands without it (this lets your user run them as root):
+
+   ```bash
+   echo "$USER ALL=(root) NOPASSWD: $(command -v wg), $(command -v wg-quick)" | sudo tee /etc/sudoers.d/pf-wireguard
+   sudo chmod 440 /etc/sudoers.d/pf-wireguard
+   ```
+
+{{ h }}# B. Set up a new AWS account
+
+1. **Create the account** at <https://aws.amazon.com/> with the **Paid plan**. The Free plan only allows a few
+   instance types, and the Windows VMs use `t3.medium`. Turn on MFA for the root user and stop using it after step 2.
+2. **Create a deploy user.** Console → *IAM → Users → Create user* (`pf-deployer`, no console access) →
+   *Attach policies directly*: `PowerUserAccess` and `IAMFullAccess` (the lab creates two small roles for its
+   daily auto-shutdown). Then open the user → *Security credentials → Create access key → CLI*.
+   These are close to administrator permissions: keep the key private and delete it when you are done.
+3. **Configure the CLI:**
+
+   ```bash
+   aws configure --profile pf-lab      # access key, secret key, region ({{ aws_region }}), json
+   export AWS_PROFILE=pf-lab           # repeat in every new terminal
+   aws sts get-caller-identity         # must print your account id
+   ```
+4. **Check the vCPU quota** (you need {{ vcpus }}). New accounts can start very low:
+
+   ```bash
+   aws service-quotas get-service-quota --service-code ec2 --quota-code L-1216C47A \
+     --region {{ aws_region }} --query Quota.Value
+   # too low? ask for more (approval can take from minutes to days):
+   aws service-quotas request-service-quota-increase --service-code ec2 --quota-code L-1216C47A \
+     --region {{ aws_region }} --desired-value {{ [vcpus, 32] | max }}
+   ```
+5. **Set a budget alert:** *Billing and Cost Management → Budgets → Create budget*. It warns you; it does not stop spending.
+6. **Point the lab at AWS:**
+
+   ```bash
+   ./lab.sh configure --provider aws --region {{ aws_region }}
+   ```
+
+{{ h }}# C. Set up a new GCP account
+
+1. **Create the account** at <https://console.cloud.google.com/> and **upgrade it to a paid account**
+   (*Billing → Upgrade*). The free trial cannot create Windows Server VMs or raise quotas.
+2. **Log in, create a project and link its billing:**
+
+   ```bash
+   gcloud auth login
+   gcloud auth application-default login     # Terraform uses this one: both are needed
+   PROJECT=pf-lab-$RANDOM$RANDOM             # must be unique across all of Google Cloud
+   gcloud projects create "$PROJECT"
+   gcloud config set project "$PROJECT"
+   gcloud auth application-default set-quota-project "$PROJECT"
+   gcloud billing accounts list
+   gcloud billing projects link "$PROJECT" --billing-account=<ACCOUNT_ID from the list>
+   ```
+3. **Enable the APIs:**
+
+   ```bash
+   gcloud services enable compute.googleapis.com storage.googleapis.com cloudresourcemanager.googleapis.com
+   ```
+4. **Let Google run the daily auto-shutdown.** Without this role the VMs may fail to create, or never stop:
+
+   ```bash
+   NUM=$(gcloud projects describe "$PROJECT" --format='value(projectNumber)')
+   gcloud projects add-iam-policy-binding "$PROJECT" --condition=None \
+     --member="serviceAccount:service-$NUM@compute-system.iam.gserviceaccount.com" \
+     --role=roles/compute.instanceAdmin.v1
+   ```
+
+   As the project's creator you are its owner. In someone else's project, you need
+   `roles/compute.admin`, `roles/storage.admin` and `roles/browser`.
+5. **Check the CPU quota** (you need {{ vcpus }}); request more in *IAM & Admin → Quotas*, metric `CPUS`:
+
+   ```bash
+   gcloud compute regions describe {{ gcp_region }} --flatten=quotas \
+     --filter="quotas.metric=CPUS" --format="table(quotas.metric,quotas.usage,quotas.limit)"
+   ```
+6. **Set a budget alert:** *Billing → Budgets & alerts*. It warns you; it does not stop spending.
+7. **Point the lab at GCP:**
+
+   ```bash
+   ./lab.sh configure --provider gcp --region {{ gcp_region }}
+   ```
+
+{{ h }}# D. Deploy, use and destroy the lab
+
+1. **Telemetry.** If the package has a `.env.example`, the lab reports to services such as Elastic or Caldera.
+   Fill in your own (`cp .env.example .env`), or remove those agents: `./lab.sh configure --no-telemetry`.
+2. **Deploy**, in the same terminal where you logged in. This starts the billing. It is safe to re-run if a step fails:
+
+   ```bash
+   ./lab.sh deploy
+   ```
+3. **Use it.** The deploy leaves the VPN connected. IPs and credentials are the ones in `generated/{{ lab_name }}/spec.yml`{% if report %} and in this report{% endif %}.
+4. **Pause it** between sessions with `./lab.sh stop` and `./lab.sh start`. Disks and the public IP keep costing a little.
+5. **Destroy it** when you finish:
+
+   ```bash
+   ./lab.sh teardown
+   ```
+
+   Only the small Terraform state storage remains (an S3 bucket and DynamoDB table, or a GCS bucket).
+   In GCP you can also delete the whole project: `gcloud projects delete <project>`.
